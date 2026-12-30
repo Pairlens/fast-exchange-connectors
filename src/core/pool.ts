@@ -17,7 +17,6 @@ import {
   isExchangeError,
   isTemporary,
 } from '../errors'
-import { gunzip, isGzip } from './inflate'
 import { readJson } from './json'
 import { createRequestLimiter } from './limiter'
 import { SocketSession } from './session'
@@ -523,7 +522,8 @@ export class TopicPool {
   private read(wire: Wire, data: SocketMessage): void {
     let news: Array<News>
     try {
-      news = this.opts.rule.read(parse(data), wire.line)
+      const { rule } = this.opts
+      news = rule.read(parse(data, rule.unpack), wire.line)
     } catch (cause) {
       this.opts.onError?.(
         new ExchangeError(
@@ -600,10 +600,10 @@ const utf8 = new TextDecoder()
 const isJson = (first: number, last: number): boolean =>
   (first === 123 && last === 125) || (first === 91 && last === 93)
 
-function parse(data: SocketMessage): unknown {
+function parse(data: SocketMessage, unpack?: SocketRule['unpack']): unknown {
   if (typeof data !== 'string') {
     const bytes = new Uint8Array(data)
-    if (isGzip(bytes)) return parse(utf8.decode(gunzip(bytes)))
+    if (unpack) return parse(unpack(bytes))
     // Some send plain JSON that way (KuCoin). Anything else is packed.
     return isJson(bytes[0], bytes[bytes.length - 1])
       ? readJson(utf8.decode(bytes))

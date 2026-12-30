@@ -27,7 +27,7 @@ const rows = readme
 const files = async (path: string): Promise<Array<ExchangeFile>> =>
   Object.values(await import(`../exchanges/${path}`)).filter(
     (value): value is ExchangeFile =>
-      typeof value === 'object' && value !== null && 'rest' in value,
+      typeof value === 'object' && value !== null && 'account' in value,
   )
 
 function inPage({ needsApp, account }: ExchangeFile) {

@@ -19,6 +19,7 @@
  * - A web page may read all of this, and nothing that needs a key.
  */
 
+import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import { gateAccount, gateAccountNews } from './gate-account'
 import {
@@ -35,7 +36,14 @@ import {
   theirNameOf,
 } from './gate-shared'
 import type { GateFrame } from './gate-shared'
-import type { ApiKey, ExchangeFile, News, Stream } from '../format'
+import type {
+  ApiKey,
+  ExchangeFile,
+  PriceFile,
+  News,
+  SocketRule,
+  Stream,
+} from '../format'
 import type { Candle, Level, Market, Ticker, Timeframe, Trade } from '../types'
 
 type GatePair = {
@@ -176,51 +184,73 @@ const BOOKS = 'spot.obu'
 /** The deeper of the two it has. It comes ten times a second, the other fifty. */
 const LEVELS = 400
 
-function news(frame: GateFrame): Array<News> {
-  const { channel, event, payload, result, error, time_ms: ts } = frame
-  if (channel === 'spot.pong') return ['pong']
-  if (event === 'subscribe') {
-    if (!payload) return []
-    const on = nameOf(channel, payload)
-    return [error ? { on, ...noOf(error) } : { on, joined: true }]
-  }
-  if (event !== 'update') return []
-  switch (channel) {
-    case TICKERS: {
-      const raw = result as GateTicker
-      const on = nameOf(channel, [raw.currency_pair])
-      return [{ on, ticker: { ...ticker(raw), ts } }]
+const news =
+  (hearsMine?: typeof gateAccountNews) =>
+  (frame: GateFrame): Array<News> => {
+    const { channel, event, payload, result, error, time_ms: ts } = frame
+    if (channel === 'spot.pong') return ['pong']
+    if (event === 'subscribe') {
+      if (!payload) return []
+      const on = nameOf(channel, payload)
+      return [error ? { on, ...noOf(error) } : { on, joined: true }]
     }
-    case TRADES: {
-      const raw = result as GateTrade
-      return [
-        { on: nameOf(channel, [raw.currency_pair]), trades: [trade(raw)] },
-      ]
-    }
-    case CANDLES: {
-      const raw = result as GateCandleNews
-      return [{ on: nameOf(channel, [raw.n]), candles: [candleNews(raw)] }]
-    }
-    case BOOKS: {
-      const raw = result as GateBookNews
-      return [
-        {
-          on: nameOf(channel, [raw.s]),
-          book: {
-            whole: raw.full,
-            bids: levels(raw.b),
-            asks: levels(raw.a),
-            from: raw.U,
-            seq: raw.u,
-            ts: raw.t,
+    if (event !== 'update') return []
+    switch (channel) {
+      case TICKERS: {
+        const raw = result as GateTicker
+        const on = nameOf(channel, [raw.currency_pair])
+        return [{ on, ticker: { ...ticker(raw), ts } }]
+      }
+      case TRADES: {
+        const raw = result as GateTrade
+        return [
+          { on: nameOf(channel, [raw.currency_pair]), trades: [trade(raw)] },
+        ]
+      }
+      case CANDLES: {
+        const raw = result as GateCandleNews
+        return [{ on: nameOf(channel, [raw.n]), candles: [candleNews(raw)] }]
+      }
+      case BOOKS: {
+        const raw = result as GateBookNews
+        return [
+          {
+            on: nameOf(channel, [raw.s]),
+            book: {
+              whole: raw.full,
+              bids: levels(raw.b),
+              asks: levels(raw.a),
+              from: raw.U,
+              seq: raw.u,
+              ts: raw.t,
+            },
           },
-        },
-      ]
+        ]
+      }
+      default:
+        return hearsMine?.(channel, result) ?? []
     }
-    default:
-      return gateAccountNews(channel, result)
   }
-}
+
+/** One for everything. What it says of an account is read when there is one. */
+const socket = (hearsMine?: typeof gateAccountNews): SocketRule => ({
+  url: ({ paper }) =>
+    paper
+      ? 'wss://ws-testnet.gate.com/v4/ws/spot'
+      : 'wss://api.gateio.ws/ws/v4/',
+  ping: {
+    everyMs: 15_000,
+    frame: () =>
+      JSON.stringify({
+        time: Math.floor(Date.now() / 1000),
+        channel: 'spot.ping',
+      }),
+  },
+  room: 100,
+  join,
+  leave,
+  read: news(hearsMine),
+})
 
 // Questions
 
@@ -248,7 +278,8 @@ const askTrades = (id: string) =>
     all.map(trade),
   )
 
-export const gate: ExchangeFile<ApiKey, 'code'> = {
+/** Its prices alone, for an app that places no orders. */
+export const gatePrices: PriceFile = {
   id: 'gate',
   name: 'Gate',
   kinds: ['spot'],
@@ -260,24 +291,7 @@ export const gate: ExchangeFile<ApiKey, 'code'> = {
   budget: { weight: 200, perMs: 10_000 },
   refusal,
   sockets: {
-    all: {
-      url: ({ paper }) =>
-        paper
-          ? 'wss://ws-testnet.gate.com/v4/ws/spot'
-          : 'wss://api.gateio.ws/ws/v4/',
-      ping: {
-        everyMs: 15_000,
-        frame: () =>
-          JSON.stringify({
-            time: Math.floor(Date.now() / 1000),
-            channel: 'spot.ping',
-          }),
-      },
-      room: 100,
-      join,
-      leave,
-      read: news,
-    },
+    all: socket(),
   },
 
   markets: () => [
@@ -345,6 +359,9 @@ export const gate: ExchangeFile<ApiKey, 'code'> = {
       }),
     ),
   watchBook: ({ id }) => topic(BOOKS, `ob.${id}.${LEVELS}`),
-
-  account: gateAccount,
 }
+
+export const gate: ExchangeFile<ApiKey, 'code'> = /* @__PURE__ */ withAccount(
+  gatePrices,
+  () => ({ account: gateAccount, sockets: { all: socket(gateAccountNews) } }),
+)

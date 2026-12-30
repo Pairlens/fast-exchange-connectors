@@ -19,6 +19,7 @@
  * - Its test network is for institutions it has invited.
  */
 
+import { withAccount } from '../core/connect'
 import { cryptocomAccount, cryptocomAccountSocket } from './cryptocom-account'
 import { above0, homeOf, refusal, socket } from './cryptocom-shared'
 import type {
@@ -26,6 +27,7 @@ import type {
   Ask,
   BookNews,
   ExchangeFile,
+  PriceFile,
   News,
   Stream,
 } from '../format'
@@ -200,7 +202,8 @@ const prices = socket('market', ({ subscription, channel, data }) =>
   read(subscription, channel, data),
 )
 
-export const cryptocom: ExchangeFile<ApiKey, 'code'> = {
+/** Its prices alone, for an app that places no orders. */
+export const cryptocomPrices: PriceFile = {
   id: 'cryptocom',
   name: 'Crypto.com',
   kinds: ['spot'],
@@ -213,7 +216,6 @@ export const cryptocom: ExchangeFile<ApiKey, 'code'> = {
     prices: { ...prices, room: 200, perFrame: 50 },
     // A busy book is a hundred frames a second.
     books: { ...prices, room: 30, perFrame: 30 },
-    account: cryptocomAccountSocket,
   },
 
   markets: () => [
@@ -276,6 +278,10 @@ export const cryptocom: ExchangeFile<ApiKey, 'code'> = {
     ...hear(`book.${id}.${DEPTH}`, 'books'),
     keep: Number(DEPTH),
   }),
-
-  account: cryptocomAccount,
 }
+
+export const cryptocom: ExchangeFile<ApiKey, 'code'> =
+  /* @__PURE__ */ withAccount(cryptocomPrices, () => ({
+    account: cryptocomAccount,
+    sockets: { account: cryptocomAccountSocket },
+  }))

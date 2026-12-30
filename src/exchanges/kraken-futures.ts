@@ -15,6 +15,7 @@
  * - No web page may read its answers.
  */
 
+import { withAccount } from '../core/connect'
 import {
   krakenFuturesAccount,
   krakenFuturesSockets,
@@ -32,7 +33,7 @@ import {
   watchTrades,
 } from './kraken-shared'
 import { refusal } from './kraken-refusal'
-import type { ApiKey, Ask, ExchangeFile } from '../format'
+import type { ApiKey, Ask, ExchangeFile, PriceFile } from '../format'
 import type {
   Candle,
   FundingRate,
@@ -210,7 +211,8 @@ const allTickers = <T>(
 const placesOf = ({ own }: Market) =>
   own ? { price: Number(own.pricePlaces), size: Number(own.sizePlaces) } : null
 
-export const krakenFutures: ExchangeFile<ApiKey, never> = {
+/** Its prices alone, for an app that places no orders. */
+export const krakenFuturesPrices: PriceFile = {
   id: 'kraken-futures',
   name: 'Kraken Futures',
   kinds: ['perp'],
@@ -220,7 +222,6 @@ export const krakenFutures: ExchangeFile<ApiKey, never> = {
   budget: { weight: 20, perMs: 10_000 },
   sockets: {
     prices: priceSocket(PRICES, 'derivatives'),
-    ...krakenFuturesSockets,
   },
   refusal,
 
@@ -337,5 +338,10 @@ export const krakenFutures: ExchangeFile<ApiKey, never> = {
         })),
     )
   },
-  account: krakenFuturesAccount,
 }
+
+export const krakenFutures: ExchangeFile<ApiKey, never> =
+  /* @__PURE__ */ withAccount(krakenFuturesPrices, () => ({
+    account: krakenFuturesAccount,
+    sockets: krakenFuturesSockets,
+  }))

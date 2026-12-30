@@ -42,13 +42,26 @@ function change(
   changes: Array<Level>,
   falling: boolean,
 ): void {
-  for (const [price, size] of changes) {
+  for (const level of changes) {
+    const [price, size] = level
+    const last = levels.at(-1)
+    // Most whole books come with the best first.
+    if (!last || (falling ? last[0] > price : last[0] < price)) {
+      if (size > 0) levels.push(level)
+      continue
+    }
     const at = placeOf(levels, price, falling)
-    const there = at < levels.length && levels[at][0] === price
-    if (size > 0) levels.splice(at, there ? 1 : 0, [price, size])
-    else if (there) levels.splice(at, 1)
+    const there = levels[at][0] === price
+    if (size > 0) {
+      if (there) levels[at] = level
+      else levels.splice(at, 0, level)
+    } else if (there) levels.splice(at, 1)
   }
 }
+
+/** Contracts in coins, without the dust that floating point leaves behind. */
+export const times = (contracts: number, size: number): number =>
+  Number((contracts * size).toPrecision(14))
 
 /**
  * The last price of a side somebody told us all of. What changes behind it is
@@ -69,6 +82,11 @@ const within = (
     ? changes
     : changes.filter(([price]) => (falling ? price >= edge : price <= edge))
 
+const inCoins = (levels: Array<Level>, units: number): Array<Level> =>
+  units === 1
+    ? levels
+    : levels.map(([price, size]): Level => [price, times(size, units)])
+
 function drop(levels: Array<Level>, places: Array<number>): void {
   // From the back, so that the places before it still count.
   for (const place of [...places].sort((a, b) => b - a)) levels.splice(place, 1)
@@ -77,6 +95,11 @@ function drop(levels: Array<Level>, places: Array<number>): void {
 export class BookKeeper {
   private bids: Array<Level> = []
   private asks: Array<Level> = []
+  /** What was handed out last, for as long as nothing changed on that side. */
+  private shown: { bids: Array<Level> | null; asks: Array<Level> | null } = {
+    bids: null,
+    asks: null,
+  }
   private loaded = false
   private ts = 0
   private seq: number | null = null
@@ -88,8 +111,10 @@ export class BookKeeper {
   /** With fewer levels than this on a side that goes on, we need to look again. */
   private enough = 0
 
+  /** Sizes come in contracts of so many coins, and go out in coins. */
   constructor(
     private readonly rule: Pick<BookStream, 'keep' | 'checksum' | 'whole'> = {},
+    private readonly units = 1,
   ) {}
 
   get ready(): boolean {
@@ -99,6 +124,7 @@ export class BookKeeper {
   reset(): void {
     this.bids = []
     this.asks = []
+    this.shown = { bids: null, asks: null }
     this.loaded = false
     this.seq = null
     this.overlaps = false
@@ -111,8 +137,8 @@ export class BookKeeper {
   take(news: BookNews): Taken {
     if (news.whole) {
       this.reset()
-      change(this.bids, news.bids, true)
-      change(this.asks, news.asks, false)
+      change(this.bids, this.read(news.bids), true)
+      change(this.asks, this.read(news.asks), false)
       this.loaded = true
       this.seq = news.seq ?? null
       this.overlaps = this.rule.whole !== undefined
@@ -148,9 +174,19 @@ export class BookKeeper {
       }
       drop(this.bids, bids)
       drop(this.asks, asks)
+      if (bids.length > 0) this.shown.bids = null
+      if (asks.length > 0) this.shown.asks = null
     }
-    change(this.bids, within(news.bids, this.lastBid, true), true)
-    change(this.asks, within(news.asks, this.lastAsk, false), false)
+    const bids = within(news.bids, this.lastBid, true)
+    const asks = within(news.asks, this.lastAsk, false)
+    if (bids.length > 0) {
+      change(this.bids, this.read(bids), true)
+      this.shown.bids = null
+    }
+    if (asks.length > 0) {
+      change(this.asks, this.read(asks), false)
+      this.shown.asks = null
+    }
     // The price has walked most of the way to where our knowledge ends.
     const isThin =
       (this.lastBid !== null && this.bids.length < this.enough) ||
@@ -159,15 +195,29 @@ export class BookKeeper {
   }
 
   /**
-   * A copy of the list. The levels in it are not copied: a level that changes
-   * becomes a new one, so nothing changes under whoever holds this.
+   * A copy of the list, and the same copy again for a side nothing happened on.
+   * The levels in it are not copied: a level that changes becomes a new one, so
+   * nothing changes under whoever holds this.
    */
   top(levels: number): Book {
-    return {
-      bids: this.bids.slice(0, levels),
-      asks: this.asks.slice(0, levels),
-      ts: this.ts,
-    }
+    const { shown } = this
+    shown.bids ??= this.write(this.bids, levels)
+    shown.asks ??= this.write(this.asks, levels)
+    return { bids: shown.bids, asks: shown.asks, ts: this.ts }
+  }
+
+  /**
+   * Counting in coins once, when a level comes in, is a hundred times less work
+   * than for the whole book each time it goes out. A checksum is over the sizes
+   * as they came, so such a book has to wait with it.
+   */
+  private read(levels: Array<Level>): Array<Level> {
+    return this.rule.checksum ? levels : inCoins(levels, this.units)
+  }
+
+  private write(levels: Array<Level>, most: number): Array<Level> {
+    const top = levels.slice(0, most)
+    return this.rule.checksum ? inCoins(top, this.units) : top
   }
 
   private settle(news: BookNews): Taken {

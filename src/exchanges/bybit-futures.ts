@@ -16,10 +16,11 @@
  * - ByBit EU has none of these. Prices are the same for everybody.
  */
 
+import { withAccount } from '../core/connect'
 import { accountSocket, bybitAccount } from './bybit-account'
 import { get, pages, plain, priceSocket, reads } from './bybit-shared'
 import type { BybitTicker, Fields } from './bybit-shared'
-import type { ApiKey, ExchangeFile } from '../format'
+import type { ApiKey, ExchangeFile, PriceFile } from '../format'
 import type { FundingRate, Market } from '../types'
 
 type BybitContract = {
@@ -96,14 +97,14 @@ function funding(raw: BybitTicker, ts: number): Array<FundingRate> {
   ]
 }
 
-export const bybitFutures: ExchangeFile<ApiKey, 'code'> = {
+/** Its prices alone, for an app that places no orders. */
+export const bybitFuturesPrices: PriceFile = {
   ...reads('linear'),
   id: 'bybit-futures',
   name: 'ByBit Futures',
   kinds: ['perp'],
   sockets: {
     prices: priceSocket('linear'),
-    account: accountSocket('linear'),
   },
   markets: () => [list({}), list({ status: 'PreLaunch' })],
 
@@ -148,5 +149,10 @@ export const bybitFutures: ExchangeFile<ApiKey, 'code'> = {
           ts: Number(raw.timestamp),
         })),
     ),
-  account: bybitAccount('linear'),
 }
+
+export const bybitFutures: ExchangeFile<ApiKey, 'code'> =
+  /* @__PURE__ */ withAccount(bybitFuturesPrices, () => ({
+    account: bybitAccount('linear'),
+    sockets: { account: accountSocket('linear') },
+  }))

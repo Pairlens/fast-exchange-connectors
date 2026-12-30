@@ -272,7 +272,15 @@ export function gateAccountNews(channel: string, result: any): Array<News> {
 
 const topic = (channel: string, key: Key): Topic => ({
   name: nameOf(channel, OF_ALL),
-  ask: { channel, payload: OF_ALL, key } satisfies GateTopic,
+  ask: {
+    channel,
+    payload: OF_ALL,
+    sign: (words) => ({
+      method: 'api_key',
+      KEY: key.apiKey,
+      SIGN: seal(key, words),
+    }),
+  } satisfies GateTopic,
 })
 
 // Requests

@@ -16,6 +16,7 @@
  *   1970.
  */
 
+import { withAccount } from '../core/connect'
 import { unpackText } from '../core/inflate'
 import { TIMEFRAME_MS } from '../format'
 import {
@@ -25,7 +26,7 @@ import {
   info,
   isAboutKey,
 } from './hyperliquid-account'
-import type { ExchangeFile, News } from '../format'
+import type { ExchangeFile, PriceFile, News } from '../format'
 import type { Candle, Level, Market, Ticker, Trade } from '../types'
 
 type HlLevel = { px: string; sz: string }
@@ -150,10 +151,8 @@ const topic = (name: string, ask: Record<string, string>) => ({
 const spell = (method: string) => (asks: Array<object>) =>
   asks.map((subscription) => JSON.stringify({ method, subscription }))
 
-export const hyperliquid: ExchangeFile<
-  'address' | 'privateKey',
-  'address' | 'feeBps'
-> = {
+/** Its prices alone, for an app that places no orders. */
+export const hyperliquidPrices: PriceFile = {
   id: 'hyperliquid',
   name: 'Hyperliquid',
   kinds: ['perp'],
@@ -326,6 +325,11 @@ export const hyperliquid: ExchangeFile<
         })),
     )
   },
-
-  account: hyperliquidAccount,
 }
+
+export const hyperliquid: ExchangeFile<
+  'address' | 'privateKey',
+  'address' | 'feeBps'
+> = /* @__PURE__ */ withAccount(hyperliquidPrices, () => ({
+  account: hyperliquidAccount,
+}))

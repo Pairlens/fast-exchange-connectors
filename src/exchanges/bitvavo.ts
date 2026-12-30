@@ -19,6 +19,7 @@
  * - Whoever asks too often is not answered for 15 minutes.
  */
 
+import { withAccount } from '../core/connect'
 import { bitvavoAccount, bitvavoAccountSocket } from './bitvavo-account'
 import { plain, refusal, says, socket } from './bitvavo-shared'
 import type {
@@ -26,6 +27,7 @@ import type {
   Ask,
   BookNews,
   ExchangeFile,
+  PriceFile,
   News,
   SocketRule,
 } from '../format'
@@ -276,7 +278,8 @@ const askBook = (id: string): Ask<BookNews> =>
     upTo: LEVELS,
   }))
 
-export const bitvavo: ExchangeFile<ApiKey, never> = {
+/** Its prices alone, for an app that places no orders. */
+export const bitvavoPrices: PriceFile = {
   id: 'bitvavo',
   name: 'Bitvavo',
   kinds: ['spot'],
@@ -285,7 +288,7 @@ export const bitvavo: ExchangeFile<ApiKey, never> = {
   // Half of what it allows, as others may ask from the same address.
   budget: { weight: 500, perMs: 60_000 },
   refusal,
-  sockets: { prices, account: bitvavoAccountSocket },
+  sockets: { prices },
 
   markets: () => [get('/markets', (all: Array<Listed>) => all.map(market))],
   guess: (base, quote, settle) =>
@@ -338,6 +341,12 @@ export const bitvavo: ExchangeFile<ApiKey, never> = {
     whole: askBook(id),
     keep: LEVELS,
   }),
-
-  account: bitvavoAccount,
 }
+
+export const bitvavo: ExchangeFile<ApiKey, never> = /* @__PURE__ */ withAccount(
+  bitvavoPrices,
+  () => ({
+    account: bitvavoAccount,
+    sockets: { account: bitvavoAccountSocket },
+  }),
+)

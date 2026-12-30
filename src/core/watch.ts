@@ -10,7 +10,7 @@
 
 import { isExchangeError, isTemporary } from '../errors'
 import { TIMEFRAME_MS } from '../format'
-import { BookKeeper } from './book'
+import { BookKeeper, times } from './book'
 import { tell } from './hears'
 import { CandleBuffer, sortCandlesAscending } from './candle-buffer'
 import type {
@@ -25,7 +25,6 @@ import type {
   Book,
   Candle,
   CandleNews,
-  Level,
   Market,
   Ticker,
   Timeframe,
@@ -249,10 +248,6 @@ export function listen(
   }
   return stop
 }
-
-/** Contracts in coins, without the dust that floating point leaves behind. */
-export const times = (contracts: number, size: number): number =>
-  Number((contracts * size).toPrecision(14))
 
 // Candles
 
@@ -735,26 +730,12 @@ export function tradeSource(
 
 // Books
 
-const scaleLevels = (
-  levels: ReadonlyArray<Level>,
-  units: number,
-): ReadonlyArray<Level> =>
-  units === 1
-    ? levels
-    : levels.map(([price, size]): Level => [price, times(size, units)])
-
 /** A whole book by request. */
 export function fullBook(news: BookNews, market: Market, levels: number): Book {
-  const keeper = new BookKeeper()
+  const keeper = new BookKeeper({}, market.contractSize)
   keeper.take({ ...news, whole: true })
-  return inCoins(keeper.top(levels), market)
+  return keeper.top(levels)
 }
-
-const inCoins = (book: Book, market: Market): Book => ({
-  bids: scaleLevels(book.bids, market.contractSize),
-  asks: scaleLevels(book.asks, market.contractSize),
-  ts: book.ts,
-})
 
 export function bookSource(
   deps: Deps,
@@ -762,7 +743,7 @@ export function bookSource(
   levels: number,
 ): Source<Book> {
   const stream: BookStream = deps.file.watchBook?.(market) ?? { topics: [] }
-  const keeper = new BookKeeper(stream)
+  const keeper = new BookKeeper(stream, market.contractSize)
   /** The last one told, which stays on screen while a hole is mended. */
   let shown: Book | null = null
 
@@ -779,7 +760,7 @@ export function bookSource(
       let early: Array<BookNews> = []
 
       const show = (): void => {
-        shown = inCoins(keeper.top(levels), market)
+        shown = keeper.top(levels)
         out.state({ is: 'live' })
         out.say(shown)
       }
