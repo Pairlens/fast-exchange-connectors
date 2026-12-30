@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="245" height="20" role="img" aria-label="dependencies: only noble, for signatures">
+  <path fill="#14110d" d="M0 0h89v20H0z"/>
+  <path fill="#ddb049" d="M89 0h156v20H89z"/>
+  <g font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11">
+    <text x="5" y="14" textLength="79" fill="#fff">dependencies</text>
+    <text x="94" y="14" textLength="146" fill="#14110d">only noble, for signatures</text>
+  </g>
+</svg>
