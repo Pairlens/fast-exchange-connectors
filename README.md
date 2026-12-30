@@ -131,25 +131,26 @@ Fifteen exchanges and two prediction markets. Each has an address of its own to 
 |                       &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;                        | Exchange    | Import                       | Markets           | In a web page           | With `paper: true`                         |
 | :-------------------------------------------------------------------------------: | ----------- | ---------------------------- | ----------------- | ----------------------- | ------------------------------------------ |
 |   <img src="docs/assets/logos/binance.webp" alt="" width="20" align="center" />   | Binance     | `binance`, `binance-futures` | coins, perpetuals | prices                  | its Demo Mode                              |
-|  <img src="docs/assets/logos/bitfinex.webp" alt="" width="20" align="center" />   | Bitfinex    | `bitfinex`                   | coins             | nothing                 | a paper sub-account of yours               |
+|  <img src="docs/assets/logos/bitfinex.webp" alt="" width="20" align="center" />   | Bitfinex    | `bitfinex`                   | coins             | live prices [1]         | a paper sub-account of yours               |
 |   <img src="docs/assets/logos/bitget.webp" alt="" width="20" align="center" />    | Bitget      | `bitget`                     | coins             | prices                  | its demo account                           |
 |   <img src="docs/assets/logos/bitvavo.webp" alt="" width="20" align="center" />   | Bitvavo     | `bitvavo`                    | coins             | prices and accounts     | not possible                               |
 |    <img src="docs/assets/logos/bybit.webp" alt="" width="20" align="center" />    | ByBit       | `bybit`, `bybit-futures`     | coins, perpetuals | prices and accounts     | its test network                           |
 |  <img src="docs/assets/logos/coinbase.webp" alt="" width="20" align="center" />   | Coinbase    | `coinbase`                   | coins             | prices                  | looks an order over                        |
 |  <img src="docs/assets/logos/cryptocom.webp" alt="" width="20" align="center" />  | Crypto.com  | `cryptocom`                  | coins             | prices and accounts     | its sandbox, for companies it invites      |
 |    <img src="docs/assets/logos/gate.webp" alt="" width="20" align="center" />     | Gate        | `gate`                       | coins             | prices                  | its test network                           |
-|     <img src="docs/assets/logos/htx.webp" alt="" width="20" align="center" />     | HTX         | `htx`                        | coins             | prices and accounts [1] | its Demo Trading, not from a web page      |
+|     <img src="docs/assets/logos/htx.webp" alt="" width="20" align="center" />     | HTX         | `htx`                        | coins             | prices and accounts [2] | its Demo Trading, not from a web page      |
 | <img src="docs/assets/logos/hyperliquid.webp" alt="" width="20" align="center" /> | Hyperliquid | `hyperliquid`                | perpetuals        | prices and accounts     | its test network                           |
 |   <img src="docs/assets/logos/kalshi.webp" alt="" width="20" align="center" />    | Kalshi      | `kalshi`                     | questions         | nothing                 | its demo site                              |
 |   <img src="docs/assets/logos/kraken.webp" alt="" width="20" align="center" />    | Kraken      | `kraken`                     | coins             | prices                  | looks an order over                        |
-|                                                                                   |             | `kraken-futures`             | perpetuals        | nothing                 | looks an order over                        |
-|   <img src="docs/assets/logos/kucoin.webp" alt="" width="20" align="center" />    | KuCoin      | `kucoin`, `kucoin-futures`   | coins, perpetuals | nothing                 | looks an order over, classic accounts only |
-|    <img src="docs/assets/logos/mexc.webp" alt="" width="20" align="center" />     | MEXC        | `mexc`                       | coins             | nothing                 | looks an order over                        |
-|     <img src="docs/assets/logos/okx.webp" alt="" width="20" align="center" />     | OKX         | `okx`                        | coins, perpetuals | prices and accounts [2] | its demo account                           |
+|                                                                                   |             | `kraken-futures`             | perpetuals        | live prices [1]         | looks an order over                        |
+|   <img src="docs/assets/logos/kucoin.webp" alt="" width="20" align="center" />    | KuCoin      | `kucoin`                     | coins             | live prices [1]         | looks an order over, classic accounts only |
+|                                                                                   |             | `kucoin-futures`             | perpetuals        | nothing                 | looks an order over, classic accounts only |
+|    <img src="docs/assets/logos/mexc.webp" alt="" width="20" align="center" />     | MEXC        | `mexc`                       | coins             | live prices [1]         | looks an order over                        |
+|     <img src="docs/assets/logos/okx.webp" alt="" width="20" align="center" />     | OKX         | `okx`                        | coins, perpetuals | prices and accounts [3] | its demo account                           |
 | <img src="docs/assets/logos/polymarket.webp" alt="" width="20" align="center" />  | Polymarket  | `polymarket`                 | questions         | prices and accounts     | not possible                               |
 |    <img src="docs/assets/logos/upbit.webp" alt="" width="20" align="center" />    | Upbit       | `upbit`                      | coins             | prices and accounts     | looks an order over                        |
 
-[1] Without stops. [2] Accounts with OKX in Europe, the US and Australia let no web page in.
+[1] Only what it streams, so no list of pairs and no candles. KuCoin streams the book and the trades there, MEXC the ticker. [2] Without stops. [3] Accounts with OKX in Europe, the US and Australia let no web page in.
 
 **In a web page** is a decision of the exchange and not ours: a browser only reads answers that say it may. A server, a command line tool and a desktop app read everything. What a page cannot have is refused with an error that says so.
 
