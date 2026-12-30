@@ -125,6 +125,57 @@ describe('createRequestLimiter', () => {
     expect(clock.waits).toEqual([5_000])
   })
 
+  it('that fills up again lets one go as soon as there is room', async () => {
+    // Kraken: ten at once, and then one a second.
+    const clock = virtualClock()
+    const start = clock.time
+    const limiter = createRequestLimiter({
+      capacity: 10,
+      windowMs: 10_000,
+      refills: true,
+      now: clock.now,
+      delay: clock.delay,
+    })
+    const went: Array<number> = []
+    for (let i = 0; i < 13; i += 1) {
+      await limiter.acquire()
+      went.push(Math.round((clock.time - start) / 1_000))
+    }
+    expect(went).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3])
+
+    // Half of it is back after half of the time, and never more than all.
+    clock.advance(5_000)
+    clock.waits.length = 0
+    for (let i = 0; i < 5; i += 1) await limiter.acquire()
+    expect(clock.waits).toEqual([])
+    await limiter.acquire()
+    expect(clock.waits).toHaveLength(1)
+    clock.advance(60_000)
+    limiter.spend(4)
+    clock.waits.length = 0
+    for (let i = 0; i < 6; i += 1) await limiter.acquire()
+    expect(clock.waits).toEqual([])
+    await limiter.acquire()
+    expect(clock.waits).toHaveLength(1)
+  })
+
+  it('lets whoever can wait in when nobody else is waiting', async () => {
+    const clock = virtualClock()
+    const limiter = limiterOn(clock, 1)
+    const order: Array<string> = []
+    const come = (name: string, canWait: boolean) =>
+      limiter.acquire(1, canWait).then(() => order.push(name))
+    await Promise.all([
+      come('line 1', true),
+      come('line 2', true),
+      come('line 3', true),
+      come('chart', false),
+      come('book', false),
+    ])
+    expect(order).toEqual(['chart', 'book', 'line 1', 'line 2', 'line 3'])
+    expect(limiter.waiting()).toBe(0)
+  })
+
   it('one caller s rejection does not poison the queue behind it', async () => {
     // Admission is serialized through a promise chain. If that chain kept a
     // rejection, one failed acquire would fail every later one for the life of

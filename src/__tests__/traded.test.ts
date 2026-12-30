@@ -371,9 +371,8 @@ describe('a past that comes in stretches of time', () => {
     const page = (before: number) => `before=${noon + before * MINUTE}`
     net
       .answer(page(0), [bar(-1)])
-      .answer(page(-1), [])
-      .answer(page(-3), [])
-      .answer(page(-5), [bar(-6)])
+      .answer(page(-2), [])
+      .answer(page(-4), [bar(-6)])
       .answer('before', [])
     const candles = exchange.candles(market('A'), '1m', {
       limit: 4,
@@ -384,7 +383,7 @@ describe('a past that comes in stretches of time', () => {
     expect((await candles).map(({ ts }) => (ts - noon) / MINUTE)).toEqual([
       -6, -1,
     ])
-    expect(net.asked).toHaveLength(13)
+    expect(net.asked).toHaveLength(12)
   })
 })
 
@@ -413,7 +412,7 @@ describe('candles since some moment', () => {
   it('take another page only when the first does not reach', async () => {
     const { net, exchange } = start({ candlesPerAsk: 3 })
     net
-      .answer(`before=${noon - 2 * MINUTE}`, [bar(-5), bar(-4), bar(-3)])
+      .answer(`before=${noon - MINUTE}`, [bar(-4), bar(-3), bar(-2)])
       .answer('/candles', [bar(-2), bar(-1), bar(0)])
     const candles = exchange.candles(market('A'), '1m', last(3))
     expect(minutes(await answered(candles))).toEqual([-3, -2, -1, 0])

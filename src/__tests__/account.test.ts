@@ -7,6 +7,7 @@ import { createExchange } from '../core/exchange'
 import { ExchangeError, asExchangeError } from '../errors'
 import {
   FakeNet,
+  keptList,
   market,
   pretend,
   pretendAccount,
@@ -1223,6 +1224,32 @@ describe('asking for orders', () => {
       averagePrice: '8.4',
       trigger: { stop: '9' },
     })
+  })
+
+  it('waits for a new list only when one is of a coin the old one lacks', async () => {
+    const net = new FakeNet().answer('/markets', [A, market('NEW')])
+    const file = pretend({ account: pretendAccount() })
+    const at = Date.now() - 2 * 24 * 3_600_000
+    const exchange = createExchange(file, {
+      network: net.network,
+      markets: keptList(file, [A], { at }),
+    })
+    open = exchange
+    const account = exchange.connect({ key: { word: 'secret' } })
+    // The new list never arrives here, and nobody misses it.
+    net.answer('/markets', () => new Promise(() => {}))
+    net.answer('/open', [row('1')])
+    expect(await account.openOrders()).toHaveLength(1)
+
+    const later = createExchange(file, {
+      network: net.network,
+      markets: keptList(file, [A], { at }),
+    })
+    net.answer('/markets', [A, market('NEW')])
+    net.answer('/open', [row('1'), row('2', { marketId: 'NEWUSD' })])
+    const orders = await later.connect({ key: { word: 'x' } }).openOrders()
+    expect(orders.map(({ market: { id } }) => id)).toEqual(['AUSD', 'NEWUSD'])
+    later.close()
   })
 
   it('throws when nobody answers, because none is an answer', async () => {

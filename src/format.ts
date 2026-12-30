@@ -62,6 +62,8 @@ export type Ask<T> = {
   signed?: true
   /** Does not wait for its turn: an order that leaves late is another order. */
   urgent?: true
+  /** Everything else goes first, such as a small line in a long list of them. */
+  canWait?: boolean
   /**
    * No web page may read this answer, though it may read others of theirs. With
    * `answers` that is what a page gets in its place, for a part of something
@@ -745,7 +747,20 @@ export type ExchangeFile<
   /** The one thing no web page may read, where the rest is open to all. */
   appOnly?: 'pastOpenInterest'
   /** How much may be asked in how much time, from one address. */
-  budget: { weight: number; perMs: number }
+  budget: {
+    weight: number
+    perMs: number
+    /**
+     * Each path of its API has all of this for itself. So a list of prices
+     * takes nothing away from the candles of a chart.
+     */
+    eachPath?: true
+    /**
+     * What was spent comes back little by little, and not all of it when the
+     * time is over: "ten at once, and then one a second".
+     */
+    refills?: true
+  }
   sockets: Record<string, SocketRule>
   /**
    * Whether this answer is a no, for exchanges that say so in the body, often

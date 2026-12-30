@@ -183,7 +183,7 @@ describe('candles', () => {
     net
       .answer(`&2&before=${now}`, bars(2, 0))
       .answer(`&2&before=${now - 2 * MINUTE}`, [bar(4), bar(3)])
-      .answer(`&1&before=${now - 4 * MINUTE}`, [bar(5)])
+      .answer(`&2&before=${now - 4 * MINUTE}`, [bar(6), bar(5)])
     const all = await exchange.candles(market('A'), '1m', {
       limit: 5,
       before: now,
@@ -197,11 +197,12 @@ describe('candles', () => {
         before === null && every === '1m' ? 3 : 2,
     })
     net
-      .answer(`&2&before=${now - 2 * MINUTE}`, bars(4, 3))
-      .answer(`&2&before=${now - 4 * MINUTE}`, bars(6, 5))
+      // The clock over there may be ahead, so this one begins a minute later.
+      .answer(`&2&before=${now - MINUTE}`, bars(3, 2))
+      .answer(`&2&before=${now - 3 * MINUTE}`, bars(5, 4))
       .answer('&3', bars(2, 0))
-    const all = await exchange.candles(market('A'), '1m', { limit: 7 })
-    expect(minutesAgo(all)).toEqual([6, 5, 4, 3, 2, 1, 0])
+    const all = await exchange.candles(market('A'), '1m', { limit: 6 })
+    expect(minutesAgo(all)).toEqual([5, 4, 3, 2, 1, 0])
     expect(net.asked).toHaveLength(3)
   })
 

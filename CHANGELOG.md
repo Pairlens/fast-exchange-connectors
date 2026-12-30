@@ -26,6 +26,25 @@ Kalshi is asked once for all eight, which is over in the time of that one reques
 For whoever writes a file for an exchange: `candles` may return several requests, and a request
 may have a `together`.
 
+Everything a screen full of prices needs at the start comes sooner, on every exchange.
+
+- **An old list of markets answers at once.** `markets()` and `tickers()` waited for a new list
+  whenever the one you kept was older than an hour, so the first prices of a day waited too. Now
+  they answer with what is there and fetch the new one meanwhile. A list older than a week is
+  still waited for. An order or a position in a market that the old list does not have waits for
+  the new one, so nothing of an account is left out.
+- **OKX counts each path of its API by itself, and so do we.** Thirty prices no longer hold up
+  the candles that are asked for at the same moment.
+- **Kraken gives ten requests at once and then one a second.** We waited ten seconds for the
+  eleventh. It goes after one second now.
+- **`canWait` on `candles`**, for the small lines of a long list. Whatever else waits for its turn
+  goes before them, so a chart somebody opens meanwhile does not stand behind thirty lines.
+- **The pages of a long history** leave at the same time, three at most, and not one after the
+  other. That is the difference for more than 200 candles at Upbit and Bitget, and for more than
+  300 at OKX, Coinbase and Crypto.com.
+- **Kraken Futures has no limit on what is public.** We asked for 20 things in ten seconds at
+  most, and a page of open interest took that long.
+
 ## 0.2.2
 
 Only words. The code is the one of 0.2.1.
