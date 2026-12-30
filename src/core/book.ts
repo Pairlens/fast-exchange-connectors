@@ -37,7 +37,37 @@ function placeOf(levels: Array<Level>, price: number, falling: boolean) {
   return low
 }
 
+/**
+ * Coinbase tells a book with tens of thousands of levels, and nearly all that
+ * changes is among the first few hundred. Each of these changes would move all
+ * of the rest by one place, so in a list this long they are made in a copy of
+ * the front, and the rest moves once.
+ */
+const FRONT = 512
+const LONG = 4 * FRONT
+
 function change(
+  levels: Array<Level>,
+  changes: Array<Level>,
+  falling: boolean,
+): void {
+  if (changes.length < 4 || levels.length < LONG) {
+    changeEach(levels, changes, falling)
+    return
+  }
+  const end = levels[FRONT - 1][0]
+  const isNear = ([price]: Level) => (falling ? price >= end : price <= end)
+  const front = levels.slice(0, FRONT)
+  changeEach(front, changes.filter(isNear), falling)
+  changeEach(
+    levels,
+    changes.filter((level) => !isNear(level)),
+    falling,
+  )
+  levels.splice(0, FRONT, ...front)
+}
+
+function changeEach(
   levels: Array<Level>,
   changes: Array<Level>,
   falling: boolean,
