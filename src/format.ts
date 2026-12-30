@@ -140,11 +140,6 @@ export type Topic = {
   ask: unknown
   /** Which of the file's sockets. Its only one when left out. */
   socket?: string
-  /**
-   * The first word is what counts, so it is asked for anew even when somebody
-   * left a moment ago.
-   */
-  anew?: true
 }
 
 export type BookNews = {

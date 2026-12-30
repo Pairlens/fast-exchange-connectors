@@ -71,14 +71,29 @@ describe('topics', () => {
     expect(net.socket.asked).toEqual(['+ticker:AUSD', '-ticker:AUSD'])
   })
 
-  it('stay when somebody leaves and comes back in the same moment', async () => {
+  it('are asked for anew when somebody comes back in the same moment', async () => {
     const { net, watch } = start()
     const a = watch('A')
     await until(() => net.sockets.length > 0 && net.socket.sent.length > 0)
     a.stop()
+    // Its first word may be the only one for a long time.
     watch('A')
     await wait(30)
-    expect(net.socket.asked).toEqual(['+ticker:AUSD'])
+    expect(net.socket.asked).toEqual([
+      '+ticker:AUSD',
+      '-ticker:AUSD',
+      '+ticker:AUSD',
+    ])
+  })
+
+  it('are left once by somebody who comes back and goes again', async () => {
+    const { net, watch } = start()
+    const a = watch('A')
+    await until(() => net.sockets.length > 0 && net.socket.sent.length > 0)
+    a.stop()
+    watch('A').stop()
+    await wait(30)
+    expect(net.socket.asked).toEqual(['+ticker:AUSD', '-ticker:AUSD'])
   })
 
   it('open another connection when one is full (MEXC: 30)', async () => {
@@ -134,6 +149,19 @@ describe('topics', () => {
     net.socket.drops()
     await until(() => net.sockets.length === 2 && net.socket.sent.length > 0)
     expect(net.socket.sent).toEqual(['{"join":["ticker:BUSD","ticker:CUSD"]}'])
+  })
+
+  it('are asked for anew there when everybody was gone (Upbit)', async () => {
+    const { net, watch } = start({ replaces: true })
+    const a = watch('A')
+    await until(() => net.sockets.length > 0 && net.socket.sent.length > 0)
+    a.stop()
+    // No frame says that nothing is wanted any more.
+    await wait(30)
+    expect(net.socket.sent).toHaveLength(1)
+    watch('A')
+    await until(() => net.socket.sent.length > 1)
+    expect(net.socket.asked).toEqual(['+ticker:AUSD', '+ticker:AUSD'])
   })
 
   it('are all asked for again on a new connection', async () => {

@@ -425,6 +425,22 @@ describe('a book', () => {
     expect(heard).toHaveLength(3)
   })
 
+  it('is whole again for somebody who comes back in the same moment', async () => {
+    const { net, exchange, connected } = start()
+    const stop = exchange.watchBook(market('A'), () => {})
+    await connected()
+    says(net, whole(100), next(101))
+    stop()
+    const heard = watch(exchange)
+    // A change of the book that nobody has any more.
+    says(net, next(102))
+    expect(heard).toEqual([])
+    await until(() => net.socket.asked.length === 3)
+    expect(net.socket.asked).toEqual(['+book:AUSD', '-book:AUSD', '+book:AUSD'])
+    says(net, whole(200), next(201))
+    expect(heard).toHaveLength(2)
+  })
+
   it('is asked for once the stream speaks, and joined to it (Binance)', async () => {
     const { net, exchange, connected, again } = start({
       watchBook: (of) => ({

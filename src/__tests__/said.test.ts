@@ -46,7 +46,6 @@ const list = {
   name: 'list',
   ask: 'list',
   socket: 'look',
-  anew: true,
 } as const
 const openOrders: Look<Array<OrderNews>> = {
   topic: list,

@@ -149,7 +149,6 @@ const lookAt = (
   name: channel,
   ask: { channel, ...more },
   socket: 'look',
-  anew: true,
 })
 const ORDERS = lookAt(EXECUTIONS, { snap_orders: true, snap_trades: true })
 
