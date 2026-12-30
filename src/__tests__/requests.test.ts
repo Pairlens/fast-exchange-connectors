@@ -5,7 +5,7 @@ import { describe, expect, it } from 'bun:test'
 import { createExchange } from '../core/exchange'
 import { isExchangeError } from '../errors'
 import { FakeNet, keptList, market, pretend, until, wait } from './pretend'
-import type { ExchangeOptions, KeptMarkets } from '../core/exchange'
+import type { Exchange, ExchangeOptions, KeptMarkets } from '../core/exchange'
 import type { ExchangeFile } from '../format'
 
 function start(
@@ -120,6 +120,82 @@ describe('a no', () => {
       expect(await kindOf(exchange.book(market('A')))).toEqual(busy)
       expect(net.asked).toHaveLength(1)
     })
+  })
+})
+
+describe('what can be asked for several at once', () => {
+  const several = (more: Partial<ExchangeFile> = {}) =>
+    start({
+      ticker: (of) => {
+        const to = (names: Array<string>) => `/several?${names.join()}`
+        return {
+          to: to([of.id]),
+          weight: 5,
+          together: { name: of.id, most: 3, to },
+          read: (all: Record<string, number>) => ({ last: all[of.id] }),
+        }
+      },
+      ...more,
+    })
+  const paths = (net: FakeNet) =>
+    net.asked.map((url) => url.replace('https://pretend.test', ''))
+  const last = async (exchange: Exchange, base: string) =>
+    (await exchange.ticker(market(base))).last
+
+  it('leaves as one, and everybody finds their own', async () => {
+    const { net, exchange } = several()
+    net.answer('/several', { AUSD: 1, BUSD: 2 })
+    const all = await Promise.all([
+      last(exchange, 'A'),
+      last(exchange, 'B'),
+      last(exchange, 'A'),
+    ])
+    expect(all).toEqual([1, 2, 1])
+    expect(paths(net)).toEqual(['/several?AUSD,BUSD'])
+    await last(exchange, 'B')
+    expect(paths(net)).toEqual(['/several?AUSD,BUSD', '/several?BUSD'])
+  })
+
+  it('leaves as two when there are too many', async () => {
+    const { net, exchange } = several()
+    net.answer('/several', { AUSD: 1, BUSD: 2, CUSD: 3, DUSD: 4 })
+    const all = ['A', 'B', 'C', 'D'].map((base) => last(exchange, base))
+    expect(await Promise.all(all)).toEqual([1, 2, 3, 4])
+    expect(paths(net)).toEqual(['/several?AUSD,BUSD,CUSD', '/several?DUSD'])
+  })
+
+  it('takes along who comes while it waits for its turn', async () => {
+    const { net, exchange } = several({ budget: { weight: 5, perMs: 60 } })
+    net.answer('/several', { AUSD: 1, BUSD: 2, CUSD: 3 })
+    await last(exchange, 'A')
+    const second = last(exchange, 'B')
+    await wait(20)
+    expect(await Promise.all([second, last(exchange, 'C')])).toEqual([2, 3])
+    expect(paths(net)).toEqual(['/several?AUSD', '/several?BUSD,CUSD'])
+  })
+
+  it('is asked one by one when one of them is not wanted', async () => {
+    const { net, exchange } = several()
+    net
+      .answer('?AUSD,BUSD', no(400, {}, '{"error":"no such market"}'))
+      .answer('?AUSD', { AUSD: 1 })
+      .answer('?BUSD', no(400, {}, '{"error":"no such market"}'))
+    const [one, two] = await Promise.allSettled([
+      last(exchange, 'A'),
+      last(exchange, 'B'),
+    ])
+    expect(one).toMatchObject({ status: 'fulfilled', value: 1 })
+    expect(two).toMatchObject({ reason: { kind: 'refused' } })
+  })
+
+  it('is not asked again when the trouble is not about one of them', async () => {
+    const { net, exchange } = several()
+    net.answer('/several', no(502))
+    const all = [last(exchange, 'A'), last(exchange, 'B')]
+    for (const { status } of await Promise.allSettled(all)) {
+      expect(status).toBe('rejected')
+    }
+    expect(net.asked).toHaveLength(1)
   })
 })
 

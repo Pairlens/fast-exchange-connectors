@@ -36,6 +36,7 @@ import type { Asker } from './asker'
 import type { Host, OwnWay } from './connect'
 import type {
   Ask,
+  Asks,
   ExchangeFile,
   Page,
   PageHears,
@@ -183,11 +184,16 @@ export type Exchange<KeyField extends string = string> = {
     limit?: number,
   ) => Promise<Array<PredictionEvent>>
 
-  /** Oldest first. `before` is a moment, for the candles that came before it. */
+  /**
+   * Oldest first. `before` and `after` are moments. With `after` they begin with
+   * the one of that moment, and without a `limit` you get all since. Where
+   * little happens those are few. Without `after` such a market is asked about
+   * further and further back, until there are as many as `limit`.
+   */
   candles: (
     market: MarketLike,
     timeframe: Timeframe,
-    range?: { limit?: number; before?: number },
+    range?: { limit?: number; before?: number; after?: number },
   ) => Promise<Array<Candle>>
   ticker: (market: MarketLike) => Promise<Ticker>
   /** Every market at once, by the exchange's own names. */
@@ -256,6 +262,12 @@ const DEFAULT_CANDLES = 300
 const DEFAULT_EVENTS = 40
 /** So many pages in a row with nothing in them, and that is where it began. */
 const QUIET_PAGES = 8
+
+/** From the last one on that began by then: it says what the price was. */
+function since(candles: Array<Candle>, after = -Infinity): Array<Candle> {
+  const old = candles.filter(({ ts }) => ts <= after).length
+  return candles.slice(Math.max(0, old - 1))
+}
 
 export function createExchange<
   KeyField extends string,
@@ -491,15 +503,16 @@ export function createExchange(
    * Goes back page by page, oldest first. A page can be short for a market that
    * was quiet, so only an empty one is the beginning, and where a page is a
    * stretch of time (`spanMs`) only a few in a row. `more` is how many are asked
-   * for beyond what should do.
+   * for beyond what should do. A page that has `after` in it is the last.
    */
   const pagesBack = async <T extends { ts: number }>(
-    page: (page: Page) => Ask<Array<T>> | null,
+    page: (page: Page) => Ask<Array<T>> | Asks<Array<T>> | null,
     perAsk: (before: number | null) => number,
     limit: number,
     until: number | null,
     more: number,
     spanMs?: number,
+    after = -Infinity,
   ): Promise<Array<T>> => {
     let before = until
     let all: Array<T> = []
@@ -510,9 +523,22 @@ export function createExchange(
       const wanted = Math.min(limit - all.length, perAsk(before))
       const question = page({ limit: wanted, before })
       if (!question) break
-      const older = (await ask(question))
+      const answer: Array<T> = await ('asks' in question
+        ? askAll(ask, question, unreadable)
+        : ask(question))
+      const older = answer
         .filter(({ ts }) => before === null || ts < before)
         .sort((a, b) => a.ts - b.ts)
+      // The last ones have the one of right now among them, which began before.
+      const begins = spanMs
+        ? before === null
+          ? Date.now() - (wanted - 1) * spanMs
+          : before - wanted * spanMs
+        : older.at(0)?.ts
+      if (begins !== undefined && begins <= after) {
+        all = [...older, ...all]
+        break
+      }
       if (older.length === 0) {
         if (!spanMs || before === null || quiet === QUIET_PAGES) break
         quiet++
@@ -533,6 +559,7 @@ export function createExchange(
     limit: number,
     until: number | null,
     more: number,
+    after?: number,
   ): Promise<Array<Candle>> => {
     const { candlesPerAsk } = file
     const pages = await pagesBack(
@@ -544,6 +571,7 @@ export function createExchange(
       until,
       more,
       file.pagesAreTime && TIMEFRAME_MS[timeframe],
+      after,
     )
     return scaleCandles(pages, of)
   }
@@ -557,16 +585,27 @@ export function createExchange(
   }
 
   const candles: Exchange['candles'] = async (which, timeframe, range = {}) => {
-    const { limit = DEFAULT_CANDLES, before = null } = range
+    const { before = null, after } = range
+    const span = TIMEFRAME_MS[timeframe]
+    // One more than that, as time goes on until the exchange is asked.
+    const all = ((before ?? Date.now()) - (after ?? 0)) / span
+    const enough = Math.max(1, Math.floor(all) + 2)
+    const { limit = after === undefined ? DEFAULT_CANDLES : enough } = range
     sourceOf(timeframe)
     const of = await findToRead(which)
     const source = sourceOf(timeframe, of)
-    if (source === timeframe) return candlePages(of, source, limit, before, 2)
+    if (source === timeframe) {
+      return since(
+        await candlePages(of, source, limit, before, 2, after),
+        after,
+      )
+    }
     // One more, as the first one may begin before the parts we get.
-    const each = TIMEFRAME_MS[timeframe] / TIMEFRAME_MS[source]
-    const wanted = (limit + 1) * each
-    const parts = await candlePages(of, source, wanted, before, 2)
-    return foldCandles(parts, timeframe, file.daysBegin).slice(-limit)
+    const wanted = (limit + 1) * (span / TIMEFRAME_MS[source])
+    const from = after === undefined ? after : after - span
+    const parts = await candlePages(of, source, wanted, before, 2, from)
+    const whole = foldCandles(parts, timeframe, file.daysBegin)
+    return since(whole, after).slice(-limit)
   }
 
   const cannot = (what: string) =>
@@ -765,7 +804,12 @@ export function createExchange(
       if (!file.outcomes) {
         throw trouble('refused', `${file.name} has nothing to bet on`)
       }
-      return askAll(ask, file.outcomes.events(wanted, limit), unreadable)
+      const { markets: told, ...all } = file.outcomes.events(wanted, limit)
+      const read = (answers: Array<unknown>) => {
+        if (told) outcomes().learn(told(answers))
+        return all.read(answers)
+      }
+      return askAll(ask, { ...all, read }, unreadable)
     },
     candles,
     ticker,

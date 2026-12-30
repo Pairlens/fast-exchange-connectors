@@ -27,6 +27,9 @@ const SEND_AGAIN_MS = [20, 100, 400]
 const wait = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms))
 
+/** With `leaves` it says where to only when its turn has come. */
+type Leaving = Ask<unknown> & { leaves?: () => string }
+
 export type Signer = (ask: Ask<unknown>) => Promise<Signature>
 
 export type Asker = <T>(ask: Ask<T>, sign?: Signer) => Promise<T>
@@ -94,7 +97,7 @@ export function createAsker(options: AskerOptions): Asker {
   }
 
   const fetchAnswer = async (
-    ask: Ask<unknown>,
+    ask: Leaving,
     from: string,
     sign?: Signer,
     sentBack = 0,
@@ -106,7 +109,9 @@ export function createAsker(options: AskerOptions): Asker {
     if (ask.urgent) budget.spend(ask.weight)
     else await budget.acquire(ask.weight)
     // Signed now and not before the wait: a signature has a moment in it.
-    const { to, headers, body } = sign ? { ...ask, ...(await sign(ask)) } : ask
+    const { to, headers, body } = sign
+      ? { ...ask, ...(await sign(ask)) }
+      : { ...ask, ...(ask.leaves && { to: ask.leaves() }) }
     const url = to.startsWith('/') ? from + to : to
     const all = { ...file.headers?.(where()), ...headers }
     if (sign && !Object.values(all).every((value) => FITS_HEADER.test(value))) {
@@ -217,6 +222,43 @@ export function createAsker(options: AskerOptions): Asker {
     return pages
   }
 
+  type Group = { names: Set<string>; answer: Promise<unknown> }
+  /** Those that have not left yet, and whom others can still join. */
+  const gathering = new Map<string, Group>()
+
+  const gather = (ask: Ask<unknown>, key: string, from: string): Group => {
+    const names = new Set<string>()
+    const leaves = (): string => {
+      if (gathering.get(key) === group) gathering.delete(key)
+      return ask.together!.to([...names])
+    }
+    // Everybody who asks in this moment is in it, whoever was the first.
+    const answer = wait(0).then(() => fetchAnswer({ ...ask, leaves }, from))
+    const group = { names, answer }
+    gathering.set(key, group)
+    return group
+  }
+
+  const fetchTogether = async (
+    ask: Ask<unknown>,
+    { name, most, to }: NonNullable<Ask<unknown>['together']>,
+    from: string,
+  ): Promise<unknown> => {
+    const key = from + to([])
+    const there = gathering.get(key)
+    const { names, answer } =
+      there && there.names.size < most ? there : gather(ask, key, from)
+    names.add(name)
+    try {
+      return await answer
+    } catch (error) {
+      // It may have said no to all because of one of them.
+      const isAboutOne = isExchangeError(error) && error.kind === 'refused'
+      if (names.size === 1 || !isAboutOne) throw error
+      return fetchAnswer(ask, from)
+    }
+  }
+
   const askOnce = async <T>(ask: Ask<T>, sign?: Signer): Promise<T> => {
     // The answer depends on where somebody is, so a new country asks anew.
     const from = ask.to.startsWith('/') ? home() : ''
@@ -226,7 +268,9 @@ export function createAsker(options: AskerOptions): Asker {
     if (!answer) {
       answer = ask.next
         ? fetchPages(ask, ask.next, from, sign)
-        : fetchAnswer(ask, from, sign)
+        : ask.together && !sign
+          ? fetchTogether(ask, ask.together, from)
+          : fetchAnswer(ask, from, sign)
       if (!sign) {
         answer = answer.finally(() => underway.delete(key))
         underway.set(key, answer)

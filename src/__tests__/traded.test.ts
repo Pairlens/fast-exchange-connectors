@@ -388,6 +388,60 @@ describe('a past that comes in stretches of time', () => {
   })
 })
 
+describe('candles since some moment', () => {
+  const minutes = (candles: Array<Candle>) =>
+    candles.map(({ ts }) => (ts - noon) / MINUTE)
+  /** It is half a minute past noon. */
+  const last = (ago: number) => ({ after: Date.now() - ago * MINUTE })
+  const answered = async <T>(what: Promise<T>): Promise<T> => {
+    await settle()
+    for (let i = 0; i < 20; i++) await pass(1_000)
+    return what
+  }
+
+  it('are as many as there were, and nobody looks further back', async () => {
+    const { net, exchange } = start({ pagesAreTime: true })
+    net.answer('/candles', [bar(-9), bar(-7), bar(-3), bar(0)])
+    const candles = exchange.candles(market('A'), '1m', last(6))
+    // A moment goes by until the exchange is asked.
+    jest.setSystemTime(Date.now() + 1_000)
+    // The first says what it cost at that moment.
+    expect(minutes(await answered(candles))).toEqual([-7, -3, 0])
+    expect(net.asked).toHaveLength(1)
+  })
+
+  it('take another page only when the first does not reach', async () => {
+    const { net, exchange } = start({ candlesPerAsk: 3 })
+    net
+      .answer(`before=${noon - 2 * MINUTE}`, [bar(-5), bar(-4), bar(-3)])
+      .answer('/candles', [bar(-2), bar(-1), bar(0)])
+    const candles = exchange.candles(market('A'), '1m', last(3))
+    expect(minutes(await answered(candles))).toEqual([-3, -2, -1, 0])
+    expect(net.asked).toHaveLength(2)
+  })
+
+  it('are no more than somebody wants', async () => {
+    const { net, exchange } = start()
+    net.answer('/candles', [bar(-3), bar(-2), bar(-1), bar(0)])
+    const range = { ...last(3), limit: 2 }
+    const candles = exchange.candles(market('A'), '1m', range)
+    expect(minutes(await answered(candles))).toEqual([-1, 0])
+  })
+
+  it('may be made of shorter ones', async () => {
+    const { net, exchange } = start({
+      timeframes: { '1m': '1' },
+      folds: { '5m': '1m' },
+    })
+    net.answer(
+      '/candles',
+      Array.from({ length: 31 }, (_, i) => bar(i - 30)),
+    )
+    const candles = exchange.candles(market('A'), '5m', last(12))
+    expect(minutes(await answered(candles))).toEqual([-15, -10, -5, 0])
+  })
+})
+
 describe('a list of markets that no web page may read', () => {
   it('is another one there', async () => {
     const asked = []

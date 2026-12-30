@@ -30,6 +30,8 @@ export type Outcomes = {
   known: (id: string) => Market | null
   /** Those there are, in this order. What the exchange does not have is missing. */
   find: (ids: Array<string>) => Promise<Array<Market>>
+  /** What came along with something else. What we know already is as good. */
+  learn: (markets: Array<Market>) => void
 }
 
 export function createOutcomes(
@@ -41,15 +43,17 @@ export function createOutcomes(
   const isGood = (id: string): boolean =>
     (kept.get(id)?.until ?? 0) > Date.now()
 
+  const keep = (market: Market): void => {
+    const until = goodFor(market, Date.now())
+    kept.set(market.id, { market, until })
+  }
+
   const lookUp = async (ids: Array<string>): Promise<void> => {
     let missing = ids
     for (const place of places) {
       if (missing.length === 0) break
       const found = await place(missing)
-      const now = Date.now()
-      for (const market of found) {
-        kept.set(market.id, { market, until: goodFor(market, now) })
-      }
+      found.forEach(keep)
       const names = new Set(found.map(({ id }) => id))
       missing = missing.filter((id) => !names.has(id))
     }
@@ -60,6 +64,11 @@ export function createOutcomes(
 
   return {
     known: (id) => (isGood(id) ? (kept.get(id)?.market ?? null) : null),
+    learn(markets) {
+      for (const market of markets) {
+        if (!isGood(market.id) || !kept.get(market.id)?.market) keep(market)
+      }
+    },
     async find(ids) {
       const old = [...new Set(ids)].filter((id) => !isGood(id))
       const fresh = old.filter((id) => !underway.has(id))

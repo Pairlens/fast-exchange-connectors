@@ -232,7 +232,10 @@ describe('Kalshi', () => {
 
   it('knows what a question costs that nobody trades', async () => {
     const { net, exchange } = start({ at: Date.parse('2026-12-30T08:55:20Z') })
-    net.answer('/markets/candlesticks', reads.quiet)
+    const [{ candlesticks }] = reads.quiet.markets
+    net.answer('/markets/candlesticks', {
+      markets: [{ market_ticker: FED.ticker, candlesticks }],
+    })
     const candles = await exchange.candles(YES, '1m', { limit: 60 })
     expect(candles).not.toBeEmpty()
     expect(new Set(candles.map(({ close }) => close))).toEqual(new Set([0.91]))
@@ -254,7 +257,10 @@ describe('Kalshi', () => {
     // As it came on that day: 311.72 were traded in the minute before 09:12.
     net.answer('/markets/candlesticks', {
       markets: [
-        { candlesticks: [candle('09:13', null), candle('09:16', '0.2400')] },
+        {
+          market_ticker: FED.ticker,
+          candlesticks: [candle('09:13', null), candle('09:16', '0.2400')],
+        },
       ],
     })
     const candles = await exchange.candles(YES, '1m', { limit: 27 })
@@ -262,6 +268,40 @@ describe('Kalshi', () => {
       [0.24, 0],
       [0.24, 412.52],
     ])
+  })
+
+  it('asks for the candles of a whole event at once', async () => {
+    const { net, exchange } = start()
+    const [event] = await exchange.events({
+      id: reads.event.event.event_ticker,
+    })
+    const all = event.markets.map(({ outcomes: [yes] }) => yes.id)
+    expect(all.length).toBeGreaterThan(2)
+    // In an order of its own, and without the one it does not know.
+    const [unknown, ...known] = all
+    net.answer('/markets/candlesticks', {
+      markets: [...known].reverse().map((name) => ({
+        market_ticker: name,
+        candlesticks: [
+          {
+            end_period_ts: RECORDED / 1_000,
+            volume_fp: '1.00',
+            price: { previous_dollars: `0.${10 + all.indexOf(name)}` },
+          },
+        ],
+      })),
+    })
+    const after = RECORDED - 24 * 3_600_000
+    const each = await Promise.all(
+      all.map((outcome) => exchange.candles({ outcome }, '1h', { after })),
+    )
+    expect(each.map((candles) => candles.at(-1)?.close)).toEqual(
+      all.map((name, i) => (name === unknown ? undefined : (10 + i) / 100)),
+    )
+    // The event has said everything about its markets, so nobody looks them up.
+    expect(net.asked).toHaveLength(2)
+    const { searchParams } = new URL(net.asked[1])
+    expect(searchParams.get('market_tickers')?.split(',')).toEqual(all)
   })
 
   it('looks an hour further back for a day', async () => {
