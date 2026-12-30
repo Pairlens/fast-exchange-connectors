@@ -33,10 +33,10 @@ TypeScript finds each of them for you, and the table below says what it was.
   and `okxPrices` for an app that shows prices and places no orders. One exchange is 17 to 20 KB
   in a page then, and not 32 to 52 KB.
 - **Less work for each message.** A message about an order book takes KuCoin Futures 14 times
-  less time than before, one about bitcoin in dollars at Coinbase, whose book is 40,000 levels
-  deep, 8 times less, and OKX Futures, Kraken and Kraken Futures less than half. A side of a
-  book on which nothing happened is the same list as before, so an app may compare the two and
-  draw nothing.
+  less time than before. OKX Futures and bitcoin in dollars at Coinbase, whose book is 40,000
+  levels deep, take about a third, and Kraken and Kraken Futures less than half. That is a
+  replay of real messages in Node 22, once it has warmed up. A side of a book on which nothing
+  happened is the same list as before, so an app may compare the two and draw nothing.
 - **A smaller package**: 318 KB to download and not 780 KB. The source maps are gone. The code is
   as TypeScript leaves it, with its comments, so you can still read it and step through it.
 - **The kind of key is in the types.** `createExchange(okx).connect` asks for a passphrase and
