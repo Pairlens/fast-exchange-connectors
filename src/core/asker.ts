@@ -8,6 +8,7 @@
 import { ExchangeError, isExchangeError, isTemporary } from '../errors'
 import { readJson } from './json'
 import { createRequestLimiter } from './limiter'
+import type { RequestLimiter } from './limiter'
 import type { Ask, Asks, ExchangeFile, Signature, Where } from '../format'
 import type { Network } from '../network'
 import type { ErrorKind } from '../errors'
@@ -77,10 +78,20 @@ export type AskerOptions = {
 
 export function createAsker(options: AskerOptions): Asker {
   const { file, network, where } = options
-  const budget = createRequestLimiter({
-    capacity: file.budget.weight,
-    windowMs: file.budget.perMs,
-  })
+  const budgets = new Map<string, RequestLimiter>()
+  const budgetOf = (to: string): RequestLimiter => {
+    const { weight, perMs, eachPath, refills } = file.budget
+    const path = eachPath ? to.split('?')[0] : ''
+    const there = budgets.get(path)
+    if (there) return there
+    const made = createRequestLimiter({
+      capacity: weight,
+      windowMs: perMs,
+      refills,
+    })
+    budgets.set(path, made)
+    return made
+  }
   /** What is on its way, so the same question asked twice goes out once. */
   const underway = new Map<string, Promise<unknown>>()
 
@@ -106,8 +117,9 @@ export function createAsker(options: AskerOptions): Asker {
       if (typeof ask.needsApp === 'object') return ask.needsApp.answers
       throw trouble('needs-app', `${file.name} lets no web page read this`)
     }
+    const budget = budgetOf(ask.to)
     if (ask.urgent) budget.spend(ask.weight)
-    else await budget.acquire(ask.weight)
+    else await budget.acquire(ask.weight, ask.canWait)
     // Signed now and not before the wait: a signature has a moment in it.
     const { to, headers, body } = sign
       ? { ...ask, ...(await sign(ask)) }

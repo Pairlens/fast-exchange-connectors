@@ -469,7 +469,8 @@ describe('a signed request', () => {
 
   it('says when it is the key', async () => {
     const { net, account } = start()
-    net.answer('/account/balance', {
+    // It asks two things at once, and each of them hears this.
+    net.answer('/account/', {
       code: '50119',
       msg: "API key doesn't exist",
       data: [],

@@ -344,9 +344,10 @@ export const okxPrices: PriceFile = {
   kinds: ['spot', 'perp'],
   rest: () => 'https://www.okx.com',
   headers: ({ paper }) => (paper ? DEMO : {}),
-  // Every address has a limit of its own. This is the lowest one we live with:
-  // 20 requests in 2 seconds, and what may be asked twice as often counts half.
-  budget: { weight: 40, perMs: 2_000 },
+  // Every path has a limit of its own. This is the usual one, 20 requests in 2
+  // seconds, and what may be asked twice as often counts half. So does the past
+  // of a contract, as each of them has a limit of its own.
+  budget: { weight: 40, perMs: 2_000, eachPath: true },
 
   sockets: {
     public: socket('public'),
@@ -469,7 +470,7 @@ export const okxPrices: PriceFile = {
   pastFundingRates: ({ id }, { limit, before }) =>
     get(
       `/public/funding-rate-history?instId=${id}&limit=${limit}${before === null ? '' : `&after=${before}`}`,
-      4,
+      1,
       (data: Array<{ realizedRate: string; fundingTime: string }>) =>
         data.map(({ realizedRate, fundingTime }) => ({
           rate: Number(realizedRate),
@@ -490,7 +491,7 @@ export const okxPrices: PriceFile = {
   pastOpenInterest: ({ id }, hours) => ({
     ...get(
       `/rubik/stat/contracts/open-interest-history?instId=${id}&period=1H&limit=${hours}`,
-      4,
+      1,
       (data: Array<[ts: string, contracts: string]>) =>
         data.map(([ts, contracts]) => ({
           openInterest: Number(contracts),

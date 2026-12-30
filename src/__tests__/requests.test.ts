@@ -7,6 +7,7 @@ import { isExchangeError } from '../errors'
 import { FakeNet, keptList, market, pretend, until, wait } from './pretend'
 import type { Exchange, ExchangeOptions, KeptMarkets } from '../core/exchange'
 import type { ExchangeFile } from '../format'
+import type { Market } from '../types'
 
 function start(
   more: Partial<ExchangeFile> = {},
@@ -329,6 +330,39 @@ describe('a request', () => {
     expect(net.asked).toHaveLength(3)
   })
 
+  it('waits for nothing on another path where each has its own (OKX)', async () => {
+    const { net, exchange } = start({
+      budget: { weight: 10, perMs: 80, eachPath: true },
+      book: ({ id }) => ({ to: `/book?of=${id}`, weight: 5, read: asIs }),
+      ticker: ({ id }) => ({ to: `/price?of=${id}`, weight: 5, read: asIs }),
+    })
+    net.answer('/book', { bids: [], asks: [] }).answer('/price', { last: 1 })
+    const all = ['A', 'B', 'C'].map((base) => exchange.book(market(base)))
+    await exchange.ticker(market('A'))
+    const paths = net.asked.map((url) => new URL(url).pathname)
+    expect(paths.sort()).toEqual(['/book', '/book', '/price'])
+    await Promise.all(all)
+    expect(net.asked).toHaveLength(4)
+  })
+
+  it('goes before the lines of a list, which can wait', async () => {
+    const { net, exchange } = start({
+      budget: { weight: 1, perMs: 30 },
+      timeframes: { '1h': '60' },
+      candles: ({ id }) => ({ to: `/line?of=${id}`, read: asIs }),
+    })
+    const candle = { ts: 0, open: 1, high: 1, low: 1, close: 1, volume: 1 }
+    net.answer('/line', [candle])
+    const of = (base: string, canWait?: boolean) =>
+      exchange.candles(market(base), '1h', { limit: 1, canWait })
+    await Promise.all([of('A', true), of('B', true), of('C')])
+    expect(net.asked.map((url) => url.split('=')[1])).toEqual([
+      'CUSD',
+      'AUSD',
+      'BUSD',
+    ])
+  })
+
   it('does not leave a web page that may not read the answer', async () => {
     const more: Partial<ExchangeFile> = {
       book: (of) => ({
@@ -433,6 +467,40 @@ describe('what it lists', () => {
     expect(net.asked).toHaveLength(0)
     expect((await exchange.market(name)).id).toBe('AUSD')
     expect(saved).toEqual([2])
+  })
+
+  it('answers at once when it is old, and is new the next time', async () => {
+    const at = Date.now() - 3 * 24 * 3_600_000
+    const { net, exchange } = start(
+      {
+        tickers: () => ({
+          asks: [{ to: '/prices', read: asIs }],
+          read: ([all]) => all,
+        }),
+      },
+      { markets: keptList(pretend(), [market('OLD')], { at }) },
+    )
+    let arrives = (_: Array<Market>): void => {}
+    const underway = new Promise((resolve) => (arrives = resolve))
+    net.answer('/prices', [{ id: 'OLDUSD', ticker: { last: 2 } }])
+    net.answer('/markets', () => underway)
+    const ids = async () => (await exchange.markets()).map(({ id }) => id)
+    expect(await ids()).toEqual(['OLDUSD'])
+    expect((await exchange.tickers()).get('OLDUSD')).toMatchObject({ last: 2 })
+    arrives([market('NEW')])
+    await wait(5)
+    expect(await ids()).toEqual(['NEWUSD'])
+    // Whoever asked in between did not make it be fetched twice.
+    expect(net.asked.filter((url) => url.includes('/markets'))).toHaveLength(1)
+  })
+
+  it('is waited for when it is older than a week', async () => {
+    const at = Date.now() - 8 * 24 * 3_600_000
+    const { exchange } = start(
+      {},
+      { markets: keptList(pretend(), [market('OLD')], { at }) },
+    )
+    expect((await exchange.markets()).map(({ id }) => id)).toContain('AUSD')
   })
 
   it('is another one where the exchange is another one (Binance.US)', async () => {

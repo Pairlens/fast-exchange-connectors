@@ -70,7 +70,7 @@ A practice site that takes other questions than the real one (HTX), or has other
 
 Some rules are written nowhere, such as how long an order at Gate may wait. `orElse` on an `Ask` gets the words of the no and says what to ask in its place, or what to take for the answer. It is only for a no: what may have been done is never asked twice. And where an exchange tells nothing from before some day, `candles` is null for such a page.
 
-The core keeps within `budget`, waits when the exchange says it is busy (and asks again by itself when that is over within three seconds, orders never), gives up after 15 seconds and shares one answer between everybody who asked the same thing.
+The core keeps within `budget`. Most exchanges count everything together, and one that counts each path of its API by itself (OKX) has `eachPath: true` there, so that a long list never holds up a chart. One that lets you have so many at once and then so many a second (Kraken) has `refills: true`. It also waits when the exchange says it is busy (and asks again by itself when that is over within three seconds, orders never), gives up after 15 seconds and shares one answer between everybody who asked the same thing.
 
 `read` only sees good answers. Many exchanges say no with a status of 200 and a code in the body. That is what `refusal` is for: it turns the exchange's codes into one of the kinds in `src/errors.ts`.
 

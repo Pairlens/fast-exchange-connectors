@@ -158,7 +158,7 @@ export const krakenPrices: PriceFile = {
   // It has no test network. What a paper account does is in its account file.
   rest: () => 'https://api.kraken.com',
   // Ten at once and then one a second is what it lets everybody have.
-  budget: { weight: 10, perMs: 10_000 },
+  budget: { weight: 10, perMs: 10_000, refills: true },
   sockets: {
     prices: priceSocket(PRICES, 'spot'),
     // One connection takes one length of candle for each pair.

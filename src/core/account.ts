@@ -163,9 +163,9 @@ export type AccountDeps = {
   broken: (error: unknown) => ExchangeError
   /**
    * The markets of these names, and as many others as it knows. One that nobody
-   * lists is missing.
+   * lists is missing. `isMissing` when one was, and the list may be too old.
    */
-  named: (ids: Array<string>) => Promise<Array<Market>>
+  named: (ids: Array<string>, isMissing?: boolean) => Promise<Array<Market>>
   /** It knows only those it was asked for, so any order may be of a new one. */
   isAskedEach?: boolean
   find: (which: MarketLike) => Promise<Market>
@@ -367,10 +367,13 @@ export function createAccount(deps: AccountDeps): Account {
       : { ...found, state: 'cancelled' }
   }
 
-  const byId = async (ids: Array<string>): Promise<Map<string, Market>> => {
-    const markets = await deps.named(ids)
+  const byId = async (
+    ids: Array<string>,
+    isMissing = false,
+  ): Promise<Map<string, Market>> => {
+    const markets = await deps.named(ids, isMissing)
     const { marketNames } = file
-    return new Map([
+    const found = new Map([
       ...(marketNames
         ? markets.flatMap((each) =>
             marketNames(each).map((other) => [other, each] as const),
@@ -379,6 +382,9 @@ export function createAccount(deps: AccountDeps): Account {
       // Its own name wins.
       ...markets.map((each) => [each.id, each] as const),
     ])
+    // It may be too new for an old list, and what is not listed is not told.
+    const isWhole = deps.isAskedEach || ids.every((id) => found.has(id))
+    return isMissing || isWhole ? found : byId(ids, true)
   }
 
   /** Orders with what they filled at, for an exchange that says it apart. */
@@ -778,7 +784,10 @@ type FeedDeps = AccountDeps & {
   /** None where nothing ever happens to an order, or where it is not told. */
   topics: Array<Topic>
   balances: () => Promise<Array<Balance>>
-  byId: (ids: Array<string>) => Promise<Map<string, Market>>
+  byId: (
+    ids: Array<string>,
+    isMissing?: boolean,
+  ) => Promise<Map<string, Market>>
   nameOf: OrderNames['nameOf']
   findOrder: (
     market: Market,
@@ -1013,9 +1022,10 @@ function createFeed(deps: FeedDeps) {
       leave.length = 0
     }
 
-    // An order says its market by name only, so the list comes first.
+    // An order says its market by name only, so the list comes first. It is used
+    // for as long as somebody listens, so an old one will not do.
     leave.push(
-      keepAsking(() => deps.byId([]), {
+      keepAsking(() => deps.byId([], true), {
         got: (all) => {
           listed = all
           listen()

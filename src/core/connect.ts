@@ -49,7 +49,7 @@ export type Host = {
   broken: (error: unknown) => ExchangeError
   unreadable: (cause: unknown) => ExchangeError
   /** The markets of these names, and as many others as it knows. */
-  named: (ids: Array<string>) => Promise<Array<Market>>
+  named: (ids: Array<string>, isMissing?: boolean) => Promise<Array<Market>>
   find: (which: MarketLike) => Promise<Market>
   poolIn: (
     among: Map<string, TopicPool>,

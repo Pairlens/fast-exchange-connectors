@@ -26,9 +26,10 @@ export type RequestLimiter = {
   /**
    * Resolves when the caller may issue its request, which may be immediately.
    * Admission is FIFO, so a queued burst keeps its order. `weight` is what it
-   * takes out of the capacity, 1 when left out.
+   * takes out of the capacity, 1 when left out. One that `canWait` is let in
+   * when nobody else is waiting.
    */
-  acquire: (weight?: number) => Promise<void>
+  acquire: (weight?: number, canWait?: boolean) => Promise<void>
   /**
    * Counts one that goes out no matter what, such as an order. Whoever waits
    * then waits for it too.
@@ -49,6 +50,12 @@ export type RequestLimiter = {
 export type RequestLimiterOptions = {
   capacity: number
   windowMs: number
+  /**
+   * For an API that counts otherwise: what was spent comes back little by
+   * little, all of it within a window. After a burst one more may go whenever
+   * enough is back, and nobody waits for the end of the window.
+   */
+  refills?: boolean
   /** Injected for tests: a virtual clock keeps them instant and deterministic. */
   now?: () => number
   delay?: (ms: number) => Promise<void>
@@ -57,77 +64,104 @@ export type RequestLimiterOptions = {
 const realDelay = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms))
 
+type Caller = { weight: number; go: () => void }
+
 /**
- * Sliding-window limiter.
+ * Sliding-window limiter, or one that fills up again with `refills`.
  *
- * Admission is serialized through a promise chain, which is the part that is
- * easy to get wrong: without it, twenty callers arriving in the same tick would
- * all read the same "one slot free" and all take it. Each `acquire` waits for
- * the previous admission DECISION only, never for the previous request to
+ * One loop lets everybody in, which is the part that is easy to get wrong:
+ * without it, twenty callers arriving in the same tick would all read the same
+ * "one slot free" and all take it. It waits for room and never for a request to
  * finish, so throughput is still the full budget.
  */
 export function createRequestLimiter(
   options: RequestLimiterOptions,
 ): RequestLimiter {
-  const { capacity, windowMs } = options
+  const { capacity, windowMs, refills = false } = options
   const now = options.now ?? (() => Date.now())
   const delay = options.delay ?? realDelay
 
   /** What was issued inside the current window, oldest first. */
   const issued: Array<{ at: number; weight: number }> = []
   let spent = 0
+  /** When `spent` was last worked out, where it comes back little by little. */
+  let countedAt = 0
   let cooldownUntil = 0
-  let waiting = 0
-  let chain: Promise<void> = Promise.resolve()
+  const callers: Array<Caller> = []
+  /** Those who can wait, for as long as there are others. */
+  const patient: Array<Caller> = []
+  let isServing = false
 
-  const admit = async (asked: number): Promise<void> => {
-    // One that is heavier than the whole budget still goes, alone.
-    const weight = Math.min(asked, capacity)
-    for (;;) {
-      const t = now()
-      while (issued.length > 0 && t - issued[0].at >= windowMs) {
-        spent -= issued.shift()!.weight
-      }
-
-      const coolOff = cooldownUntil - t
-      if (coolOff > 0) {
-        await delay(coolOff)
-        continue
-      }
-      if (spent + weight <= capacity) {
-        issued.push({ at: t, weight })
-        spent += weight
-        return
-      }
-      // Wait exactly until the oldest request leaves the window. `+ 1` so the
-      // re-check lands after the boundary rather than on it.
-      await delay(windowMs - (t - issued[0].at) + 1)
+  /** Takes back what is not counted any more. */
+  const count = (t: number): void => {
+    if (refills) {
+      spent = Math.max(0, spent - ((t - countedAt) * capacity) / windowMs)
+      countedAt = t
+      return
+    }
+    while (issued.length > 0 && t - issued[0].at >= windowMs) {
+      spent -= issued.shift()!.weight
     }
   }
 
+  const spend = (weight: number): void => {
+    const t = now()
+    count(t)
+    if (!refills) issued.push({ at: t, weight })
+    spent += weight
+  }
+
+  /** How long until there is room for this much, and 0 when there is. */
+  const waitFor = (weight: number): number => {
+    const t = now()
+    count(t)
+    if (cooldownUntil > t) return cooldownUntil - t
+    if (spent + weight <= capacity) return 0
+    // Exactly until the oldest request leaves the window, or until enough is
+    // back. `+ 1` so the re-check lands after the boundary rather than on it.
+    return refills
+      ? Math.ceil(((spent + weight - capacity) * windowMs) / capacity) + 1
+      : windowMs - (t - issued[0].at) + 1
+  }
+
+  /** Lets the first one of this line in when there is room. */
+  const letIn = (line: Array<Caller>): number => {
+    const { weight, go } = line[0]
+    const ms = waitFor(weight)
+    if (ms > 0) return ms
+    line.shift()
+    spend(weight)
+    go()
+    return 0
+  }
+
+  const serve = async (): Promise<void> => {
+    if (isServing) return
+    isServing = true
+    while (callers.length + patient.length > 0) {
+      // The one before is on its way before the next is looked at.
+      await null
+      const ms = letIn(callers.length > 0 ? callers : patient)
+      // Whoever came meanwhile may be before the one this was for.
+      if (ms > 0) await delay(ms)
+    }
+    isServing = false
+  }
+
   return {
-    acquire(weight = 1) {
-      waiting += 1
-      const admitted = chain.then(() => admit(weight))
-      // The chain must never reject, or every later caller inherits the
-      // rejection. It also must not keep the admission's result.
-      chain = admitted.then(
-        () => undefined,
-        () => undefined,
-      )
-      return admitted.finally(() => {
-        waiting -= 1
-      })
-    },
-    spend(weight = 1) {
-      issued.push({ at: now(), weight })
-      spent += weight
-    },
+    acquire: (weight = 1, canWait = false) =>
+      new Promise((go) => {
+        const line = canWait ? patient : callers
+        // One that is heavier than the whole budget still goes, alone.
+        line.push({ weight: Math.min(weight, capacity), go })
+        void serve()
+      }),
+    spend: (weight = 1) => spend(weight),
     cooldown(ms) {
       const until = now() + Math.max(ms, 0)
       if (until > cooldownUntil) cooldownUntil = until
     },
-    waiting: () => waiting,
+    waiting: () => callers.length + patient.length,
     reset() {
       issued.length = 0
       spent = 0

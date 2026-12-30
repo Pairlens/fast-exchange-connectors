@@ -14,6 +14,7 @@ import { times } from './book'
 import { brokerTrouble } from './broker'
 import { orComplain, starting, tell, turnOf } from './hears'
 import { createOutcomes } from './outcomes'
+import { pagesBack } from './pages'
 import { tradedSource } from './traded'
 import {
   Shared,
@@ -38,7 +39,6 @@ import type {
   Ask,
   Asks,
   ExchangeFile,
-  Page,
   PageHears,
   SocketAddress,
   Topic,
@@ -91,8 +91,9 @@ export type ExchangeOptions<BrokerField extends string = string> = {
   broker?: [BrokerField] extends [never] ? never : Broker<BrokerField>
   /**
    * The list of markets as it was the last time, so nothing waits for a new
-   * one. A new one is still fetched when this is older than an hour. It may
-   * still be on its way, out of a file or a browser's storage.
+   * one. A new one is still fetched when this is older than an hour, and only
+   * one older than a week is waited for. It may still be on its way, out of a
+   * file or a browser's storage.
    */
   markets?: KeptMarkets | Promise<KeptMarkets | null>
   /** Hears about every new list, to keep it for the next start. */
@@ -171,7 +172,10 @@ export type Exchange<KeyField extends string = string> = {
    */
   readonly has: Abilities
 
-  /** Everything it lists. Asks again when the list is older than an hour. */
+  /**
+   * Everything it lists. A list older than an hour still answers at once, and a
+   * new one is fetched meanwhile for the next time.
+   */
   markets: () => Promise<Array<Market>>
   /** One market. An `unlisted` error when it does not have it. */
   market: (name: MarketName | OutcomeName) => Promise<Market>
@@ -189,11 +193,20 @@ export type Exchange<KeyField extends string = string> = {
    * the one of that moment, and without a `limit` you get all since. Where
    * little happens those are few. Without `after` such a market is asked about
    * further and further back, until there are as many as `limit`.
+   *
+   * With `canWait` everything else that waits for its turn goes first: good for
+   * the small lines of a long list, so that a chart somebody opens meanwhile
+   * does not stand behind all of them.
    */
   candles: (
     market: MarketLike,
     timeframe: Timeframe,
-    range?: { limit?: number; before?: number; after?: number },
+    range?: {
+      limit?: number
+      before?: number
+      after?: number
+      canWait?: boolean
+    },
   ) => Promise<Array<Candle>>
   ticker: (market: MarketLike) => Promise<Ticker>
   /** Every market at once, by the exchange's own names. */
@@ -256,12 +269,12 @@ export type Exchange<KeyField extends string = string> = {
 }
 
 const HOUR_MS = 3_600_000
+/** Too much has changed since then to show it. */
+const WEEK_MS = 7 * 24 * HOUR_MS
 /** A market nobody knows makes the list be fetched again, at most this often. */
 const LIST_AGAIN_MS = 60_000
 const DEFAULT_CANDLES = 300
 const DEFAULT_EVENTS = 40
-/** So many pages in a row with nothing in them, and that is where it began. */
-const QUIET_PAGES = 8
 
 /** From the last one on that began by then: it says what the price was. */
 function since(candles: Array<Candle>, after = -Infinity): Array<Candle> {
@@ -365,18 +378,18 @@ export function createExchange(
     return fetching
   }
 
-  const markets = async (): Promise<Array<Market>> => {
+  /** The list, and a new one first when it is older than this. */
+  const marketsWithin = async (ms: number): Promise<Array<Market>> => {
     await keeping
     const here = listed()
-    if (here && Date.now() - here.at <= HOUR_MS) return here.list
-    try {
-      return await fetchMarkets()
-    } catch (error) {
-      // An old list beats none.
-      if (here) return here.list
-      throw error
-    }
+    const age = Date.now() - (here?.at ?? 0)
+    if (here && age <= HOUR_MS) return here.list
+    const fresh = fetchMarkets()
+    // An old list beats none.
+    const best = here ? fresh.catch(() => here.list) : fresh
+    return here && age <= ms ? here.list : best
   }
+  const markets = () => marketsWithin(WEEK_MS)
 
   /** By country as well, as the list is. */
   const outcomesAt = new Map<string, ReturnType<typeof createOutcomes>>()
@@ -473,8 +486,13 @@ export function createExchange(
   }
 
   /** Those of these names that it has, or its whole list where it has one. */
-  const byIds = (ids: Array<string>): Promise<Array<Market>> =>
-    file.outcomes ? outcomes().find(ids) : markets()
+  const byIds = (
+    ids: Array<string>,
+    isMissing = false,
+  ): Promise<Array<Market>> => {
+    if (file.outcomes) return outcomes().find(ids)
+    return isMissing ? marketsWithin(HOUR_MS) : markets()
+  }
 
   const find = async (which: MarketLike): Promise<Market> =>
     'id' in which ? which : market(which)
@@ -499,80 +517,35 @@ export function createExchange(
 
   // Requests
 
-  /**
-   * Goes back page by page, oldest first. A page can be short for a market that
-   * was quiet, so only an empty one is the beginning, and where a page is a
-   * stretch of time (`spanMs`) only a few in a row. `more` is how many are asked
-   * for beyond what should do. A page that has `after` in it is the last.
-   */
-  const pagesBack = async <T extends { ts: number }>(
-    page: (page: Page) => Ask<Array<T>> | Asks<Array<T>> | null,
-    perAsk: (before: number | null) => number,
-    limit: number,
-    until: number | null,
-    more: number,
-    spanMs?: number,
-    after = -Infinity,
-  ): Promise<Array<T>> => {
-    let before = until
-    let all: Array<T> = []
-    const afterFirst = Math.max(limit - perAsk(until), 0)
-    let pages = 1 + Math.ceil(afterFirst / perAsk(until ?? 0)) + more
-    let quiet = 0
-    for (let asked = 0; asked < pages && all.length < limit; asked++) {
-      const wanted = Math.min(limit - all.length, perAsk(before))
-      const question = page({ limit: wanted, before })
-      if (!question) break
-      const answer: Array<T> = await ('asks' in question
-        ? askAll(ask, question, unreadable)
-        : ask(question))
-      const older = answer
-        .filter(({ ts }) => before === null || ts < before)
-        .sort((a, b) => a.ts - b.ts)
-      // The last ones have the one of right now among them, which began before.
-      const begins = spanMs
-        ? before === null
-          ? Date.now() - (wanted - 1) * spanMs
-          : before - wanted * spanMs
-        : older.at(0)?.ts
-      if (begins !== undefined && begins <= after) {
-        all = [...older, ...all]
-        break
-      }
-      if (older.length === 0) {
-        if (!spanMs || before === null || quiet === QUIET_PAGES) break
-        quiet++
-        pages++
-        before -= wanted * spanMs
-        continue
-      }
-      quiet = 0
-      all = [...older, ...all]
-      before = older[0].ts
-    }
-    return all.slice(-limit)
-  }
+  const askFor = <T>(question: Ask<T> | Asks<T>): Promise<T> =>
+    'asks' in question ? askAll(ask, question, unreadable) : ask(question)
 
   const candlePages = async (
     of: Market,
     timeframe: Timeframe,
     limit: number,
-    until: number | null,
-    more: number,
-    after?: number,
+    range: { until?: number; after?: number; more?: number } = {},
+    canWait?: boolean,
   ): Promise<Array<Candle>> => {
-    const { candlesPerAsk } = file
-    const pages = await pagesBack(
-      (range) => file.candles(of, timeframe, range),
-      typeof candlesPerAsk === 'number'
-        ? () => candlesPerAsk
-        : (before) => candlesPerAsk(timeframe, before),
+    const { candlesPerAsk, pagesAreTime } = file
+    const later = <T>(one: Ask<T>): Ask<T> => ({ ...one, canWait })
+    const pages = await pagesBack({
+      ask: (page) => {
+        const question = file.candles(of, timeframe, page)
+        if (!question) return null
+        return 'asks' in question
+          ? askFor({ ...question, asks: question.asks.map(later) })
+          : askFor(later(question))
+      },
+      perAsk:
+        typeof candlesPerAsk === 'number'
+          ? () => candlesPerAsk
+          : (before) => candlesPerAsk(timeframe, before),
       limit,
-      until,
-      more,
-      file.pagesAreTime && TIMEFRAME_MS[timeframe],
-      after,
-    )
+      spanMs: TIMEFRAME_MS[timeframe],
+      areTime: pagesAreTime,
+      ...range,
+    })
     return scaleCandles(pages, of)
   }
 
@@ -585,7 +558,7 @@ export function createExchange(
   }
 
   const candles: Exchange['candles'] = async (which, timeframe, range = {}) => {
-    const { before = null, after } = range
+    const { before, after, canWait } = range
     const span = TIMEFRAME_MS[timeframe]
     // One more than that, as time goes on until the exchange is asked.
     const all = ((before ?? Date.now()) - (after ?? 0)) / span
@@ -594,16 +567,14 @@ export function createExchange(
     sourceOf(timeframe)
     const of = await findToRead(which)
     const source = sourceOf(timeframe, of)
-    if (source === timeframe) {
-      return since(
-        await candlePages(of, source, limit, before, 2, after),
-        after,
-      )
+    const read = (wanted: number, from?: number) => {
+      const pages = { until: before, after: from, more: 2 }
+      return candlePages(of, source, wanted, pages, canWait)
     }
+    if (source === timeframe) return since(await read(limit, after), after)
     // One more, as the first one may begin before the parts we get.
     const wanted = (limit + 1) * (span / TIMEFRAME_MS[source])
-    const from = after === undefined ? after : after - span
-    const parts = await candlePages(of, source, wanted, before, 2, from)
+    const parts = await read(wanted, after === undefined ? after : after - span)
     const whole = foldCandles(parts, timeframe, file.daysBegin)
     return since(whole, after).slice(-limit)
   }
@@ -831,13 +802,14 @@ export function createExchange(
       const of = await find(which)
       if (!file.pastFundingRates) throw cannot('past funding')
       const page = file.pastFundingRates
-      return pagesBack(
-        (range) => page(of, range),
-        () => file.pastFundingRatesPerAsk ?? limit,
+      return pagesBack({
+        ask: (wanted) => {
+          const question = page(of, wanted)
+          return question && ask(question)
+        },
+        perAsk: () => file.pastFundingRatesPerAsk ?? limit,
         limit,
-        null,
-        0,
-      )
+      })
     },
     openInterest: async (which) => {
       const of = await find(which)
@@ -870,8 +842,7 @@ export function createExchange(
           const source = sourceOf(timeframe, of)
           // No page more than needed: a chart of a young coin is not worth
           // another request each time somebody looks at it.
-          const past = (limit: number) =>
-            candlePages(of, source, limit, null, 0)
+          const past = (limit: number) => candlePages(of, source, limit)
           const bars = file.asksEveryMs
             ? askedCandles
             : file.watchCandles

@@ -145,7 +145,7 @@ describe('Bitget', () => {
     const before = hours[0].ts
     await exchange.candles(BTC, '1h', { limit: 500, before })
     // It goes by when a candle ended, and tells 200 at once.
-    expect(net.asked.at(-1)).toBe(
+    expect(net.asked).toContain(
       `${API}/api/v2/spot/market/history-candles?symbol=BTCUSDT&granularity=1h&limit=200&endTime=${before + HOUR - 1}`,
     )
   })

@@ -219,7 +219,9 @@ export const krakenFuturesPrices: PriceFile = {
   // Its practice site closed in July 2026.
   rest: () => 'https://futures.kraken.com',
   needsApp: { hears: ['watchTicker', 'watchTrades', 'watchBook'] },
-  budget: { weight: 20, perMs: 10_000 },
+  // What is public costs nothing there, and has no limit it tells of. This only
+  // keeps us from asking for hundreds at once.
+  budget: { weight: 100, perMs: 10_000 },
   sockets: {
     prices: priceSocket(PRICES, 'derivatives'),
   },
