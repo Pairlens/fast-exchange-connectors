@@ -189,10 +189,6 @@ What an exchange does not have is an error too, and it says what is missing. Not
 - **Sizes are in coins**, also where an exchange counts in contracts.
 - **You own the network.** Hand in your own `fetch` and sockets, for a proxy, a recording or a desktop app.
 
-## When to take another one
-
-[CCXT](https://github.com/ccxt/ccxt) knows more than 100 exchanges and also speaks Python, PHP, C# and Go. If you need one of those, take it. This library knows 17 exchanges, in TypeScript, and is made for programs that stay connected to them.
-
 ## Yours is missing?
 
 An exchange is one file for its prices and one for its accounts, and both only say how its messages are spelled. Hyperliquid's are about 330 and 480 lines, OKX's 480 and 620. Connections, books, candles and what happens after a cut are written once, in the core, so a fix there is a fix for all of them. Most of the work of adding one is reading its documentation, and [Adding an exchange](docs/adding-an-exchange.md) takes you through the rest.
