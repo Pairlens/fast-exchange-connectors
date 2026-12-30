@@ -4,6 +4,14 @@ All notable changes to `@pairlens/fast-exchange-connectors` are documented here.
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Until 1.0
 a new minor version may change how something is called.
 
+## 0.2.2
+
+Only words. The code is the one of 0.2.1.
+
+- **How to start** is clearer in the README: on paper, then with very small amounts, and with an
+  acceptance test of your own before you ship anything. The library is offered as is.
+- **[docs/brokers.md](docs/brokers.md)** says how to see that your mark arrives.
+
 ## 0.2.1
 
 Every real exchange is looked at every night from now on, in public. The first look found these.
