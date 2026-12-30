@@ -104,18 +104,25 @@ const market = (raw: Listed): Market => ({
 const above0 = (value: string | null): number | null =>
   Number(value) > 0 ? Number(value) : null
 
-function day(raw: Day): Partial<Ticker> {
+function sinceYesterday(raw: Day): Partial<Ticker> {
   const last = above0(raw.last)
   const open = above0(raw.open)
   return {
-    ...(last === null ? {} : { last }),
-    bid: above0(raw.bid),
-    ask: above0(raw.ask),
     high24h: above0(raw.high),
     low24h: above0(raw.low),
     change24h: last && open ? (last / open - 1) * 100 : null,
     volume24h: Number(raw.volume),
     quoteVolume24h: Number(raw.volumeQuote),
+  }
+}
+
+function day(raw: Day): Partial<Ticker> {
+  const last = above0(raw.last)
+  return {
+    ...sinceYesterday(raw),
+    ...(last === null ? {} : { last }),
+    bid: above0(raw.bid),
+    ask: above0(raw.ask),
     ts: raw.timestamp,
   }
 }
@@ -198,12 +205,14 @@ function news(frame: Frame, notes: Map<string, unknown>): Array<News> {
   switch (event) {
     case 'book':
       return bookNews(frame, notes)
+    // Every second, and often the one of some seconds ago once more. The prices
+    // in it are not taken: an old bid would come back, above the ask of now.
     case 'ticker24h':
       return (frame.data as Array<Day>).map((raw) => ({
         on: `ticker24h:${raw.market}`,
-        ticker: day(raw),
+        ticker: sinceYesterday(raw),
       }))
-    // Only what changed, and at once. The other one comes every second.
+    // Only what changed, and at once.
     case 'ticker': {
       const { lastPrice, bestBid, bestAsk } = frame
       const ticker: Partial<Ticker> = {
@@ -326,6 +335,7 @@ export const bitvavoPrices: PriceFile = {
   }),
   watchTicker: ({ id }) => ({
     topics: [hear('ticker24h', id), hear('ticker', id)],
+    first: get(`/ticker/24h?market=${id}`, day),
   }),
 
   trades: ({ id }) => askTrades(id),

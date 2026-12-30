@@ -1,0 +1,133 @@
+# Every night, the real exchanges.
+#
+# The tests prove that this library understands what each exchange said on the day
+# it was recorded. They cannot prove that it still says the same today. This looks:
+# it asks every exchange everything that can be asked without a key, watches a
+# market there, leaves it and comes back (scripts/nightly/). No order is sent, and
+# there is no key here to send one with.
+#
+# When something is wrong it sends one push to a phone (the ALERT_PUSH_URL secret,
+# and nobody is told without it) and keeps one issue open until the next good night.
+#
+# It never holds up a pull request: an exchange that is down is not the fault of a
+# change. On one that touches the run itself it is a rehearsal. Everything is
+# looked at, nobody is told, and it is red only when the run did not finish.
+name: Nightly
+
+on:
+  schedule:
+    # 06:53 in Madrid in winter. Off the full hour, when GitHub is busy.
+    - cron: '53 5 * * *'
+  workflow_dispatch:
+    inputs:
+      test_push:
+        description: 'Only send a test message to the phone'
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/workflows/nightly.yml
+      - scripts/nightly/**
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  NIGHTLY_OUT: nightly-out
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+jobs:
+  # For the day the secret is new or has changed.
+  test-push:
+    if: ${{ inputs.test_push }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun scripts/nightly/tell.ts --test
+        env:
+          ALERT_PUSH_URL: ${{ secrets.ALERT_PUSH_URL }}
+
+  exchanges:
+    if: ${{ !inputs.test_push }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LABEL: nightly
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+
+      - name: Look at every exchange
+        id: look
+        continue-on-error: true
+        run: bun run nightly
+
+      - name: Show what it found
+        run: |
+          if [ ! -f "$NIGHTLY_OUT/report.md" ]; then
+            mkdir -p "$NIGHTLY_OUT"
+            echo '**Nightly run: it did not finish**' > "$NIGHTLY_OUT/report.md"
+            touch "$NIGHTLY_OUT/unfinished"
+          fi
+          printf '\n%s\n' "$RUN_URL" >> "$NIGHTLY_OUT/report.md"
+          cat "$NIGHTLY_OUT/report.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Tell somebody
+        if: github.event_name != 'pull_request' && steps.look.outcome == 'failure'
+        continue-on-error: true
+        env:
+          ALERT_PUSH_URL: ${{ secrets.ALERT_PUSH_URL }}
+        run: bun scripts/nightly/tell.ts
+
+      # One issue that stays open until a good night, and not a new one every
+      # morning, which would bury the first and most telling report.
+      - name: Write it down
+        if: github.event_name != 'pull_request' && steps.look.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          open=$(gh issue list --label "$LABEL" --state open --limit 1 \
+            --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body-file "$NIGHTLY_OUT/report.md"
+          else
+            gh label create "$LABEL" --color B60205 \
+              --description 'Something the nightly run found' 2>/dev/null || true
+            gh issue create --label "$LABEL" --body-file "$NIGHTLY_OUT/report.md" \
+              --title "The nightly run found something ($(date -u '+%Y-%m-%d'))"
+          fi
+
+      - name: Close the issue after a good night
+        if: github.event_name != 'pull_request' && steps.look.outcome == 'success'
+        run: |
+          set -euo pipefail
+          for number in $(gh issue list --label "$LABEL" --state open \
+            --json number --jq '.[].number'); do
+            gh issue close "$number" \
+              --comment "Everything passed on $(date -u '+%Y-%m-%d'). $RUN_URL"
+          done
+
+      - name: Say how it went
+        env:
+          IS_REHEARSAL: ${{ github.event_name == 'pull_request' }}
+          OUTCOME: ${{ steps.look.outcome }}
+        run: |
+          if [ "$IS_REHEARSAL" = true ]; then
+            test ! -f "$NIGHTLY_OUT/unfinished"
+          else
+            test "$OUTCOME" = success
+          fi

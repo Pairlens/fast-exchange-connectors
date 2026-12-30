@@ -51,6 +51,7 @@ import type {
   EventsWanted,
   Level,
   Market,
+  PastOpenInterest,
   PredictionEvent,
   PredictionMarket,
   Side,
@@ -912,6 +913,22 @@ const lastTrades = (which: Market): Ask<Array<Trade>> => ({
   read: ({ data }: { data: Array<RawTrade> }) => trades(data, which),
 })
 
+/**
+ * It counts in dollars: every contract there is, at what it costs. For each one
+ * that pays if it happens there is one that pays if not, and the two of them cost
+ * a dollar. So this is how many of each there are.
+ */
+const openInterest = (which: Market): Ask<PastOpenInterest> => ({
+  to: `${DATA}/oi?${new URLSearchParams({
+    condition: String(which.own?.question),
+  })}`,
+  weight: 5,
+  read: ({ data: [{ value }] }: { data: Array<{ value: number }> }) => ({
+    openInterest: value,
+    ts: Date.now(),
+  }),
+})
+
 const book = (which: Market): Ask<BookNews> => ({
   to: `/book?token_id=${encodeURIComponent(which.id)}`,
   // There is no book any more once a question is over.
@@ -967,6 +984,7 @@ export const polymarketPrices: PriceFile = {
   book,
   // The first is for a question that is over, of which it says nothing at all.
   watchBook: (which) => ({ topics: [bookTopic(which.id)], first: book(which) }),
+  openInterest,
 }
 
 export const polymarket: ExchangeFile<'privateKey', 'code'> =

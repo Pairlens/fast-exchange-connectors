@@ -544,6 +544,20 @@ export function fullTicker(
   return whole
 }
 
+/**
+ * What was said before, and over it what is said now. Some only say the side of
+ * the book that changed. When the other one does not go with it any more, the
+ * price has moved on from there, and nobody knows where to yet.
+ */
+function over(before: TickerNews, now: TickerNews): TickerNews {
+  const both = { ...before, ...now }
+  const { bid, ask } = both
+  if (!bid || !ask || bid < ask) return both
+  if (!('bid' in now)) both.bid = null
+  if (!('ask' in now)) both.ask = null
+  return both
+}
+
 export function tickerSource(deps: Deps, market: Market): Source<Ticker> {
   let said: TickerNews = {}
   return {
@@ -558,9 +572,9 @@ export function tickerSource(deps: Deps, market: Market): Source<Ticker> {
       }
       const unseed = seed(deps, stream, (news) => {
         // What the stream has said already is newer, and may be only a part.
-        if (!live) tell({ ...said, ...news })
+        if (!live) tell(over(said, news))
         else if (Object.keys(news).some((what) => !(what in said))) {
-          tell({ ...news, ...said })
+          tell(over(news, said))
         }
       })
       const leave = listen(deps, stream.topics, out, {
@@ -568,7 +582,7 @@ export function tickerSource(deps: Deps, market: Market): Source<Ticker> {
           if (!('ticker' in news)) return
           live = true
           out.state({ is: 'live' })
-          tell({ ...said, ts: Date.now(), ...news.ticker })
+          tell(over(said, { ts: Date.now(), ...news.ticker }))
         },
       })
       return () => {

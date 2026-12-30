@@ -4,6 +4,17 @@ All notable changes to `@pairlens/fast-exchange-connectors` are documented here.
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Until 1.0
 a new minor version may change how something is called.
 
+## 0.2.1
+
+Every real exchange is looked at every night from now on, in public. The first look found these.
+
+- **`openInterest` at OKX and at Polymarket.** Both always answered that they do not say it, and
+  `exchange.has` promised that they do. Now they say it.
+- **A bid that was older than its ask.** The day's figures at Bitvavo come with prices of some
+  seconds ago, which took the place of those of now, so a bid could stand above the ask. The
+  same could happen at any exchange that only tells the side that changed. When the two do not
+  go together any more, the older one is `null` until the exchange says it again.
+
 ## 0.2.0
 
 A review of everything you can call, before anybody gets used to it. Several names changed.

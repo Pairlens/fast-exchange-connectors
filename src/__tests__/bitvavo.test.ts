@@ -167,17 +167,23 @@ describe('Bitvavo', () => {
     expect(net.sockets).toHaveLength(1)
     expect(net.socket.url).toBe('wss://ws.bitvavo.com/v2/')
 
-    net.socket.says(streams.subscribed, streams.ticker24h)
-    const [day] = streams.ticker24h.data
-    expect(tickers.at(-1)).toMatchObject({ last: Number(day.last) })
-    // The last price comes at once, and the rest of it once a second.
-    net.socket.says(streams.ticker, streams.tickerSides)
-    expect(tickers.at(-1)).toMatchObject({
+    // The prices of now are asked for, and then told as they change.
+    await until(() => tickers.length > 0)
+    expect(tickers.at(-1)).toMatchObject({ last: Number(reads.ticker.last) })
+    net.socket.says(streams.subscribed, streams.ticker, streams.tickerSides)
+    const now = {
       last: Number(streams.ticker.lastPrice),
       ask: Number(streams.tickerSides.bestAsk),
-      bid: Number(day.bid),
-      high24h: Number(day.high),
+      bid: Number(reads.ticker.bid),
+    }
+    expect(tickers.at(-1)).toMatchObject(now)
+    // Once a second comes the day so far, with prices that are older than that.
+    const [day] = streams.ticker24h.data
+    net.socket.says({
+      ...streams.ticker24h,
+      data: [{ ...day, last: '1', bid: '99999', ask: '1' }],
     })
+    expect(tickers.at(-1)).toMatchObject({ ...now, high24h: Number(day.high) })
     net.socket.says(streams.trade, streams.candle)
     expect(trades.at(-1)).toMatchObject({
       id: streams.trade.id,

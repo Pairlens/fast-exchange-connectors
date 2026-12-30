@@ -244,6 +244,17 @@ describe('prices at Polymarket', () => {
     expect(raw[0]).toMatchObject({ outcome: 'Down', side: 'BUY', price: 0.8 })
     expect(first).toMatchObject({ side: 'sell', price: 0.2 })
   })
+
+  it('has how many contracts there are', async () => {
+    const { exchange, net } = start()
+    net.answer('/v2/oi?', {
+      data: [{ condition_id: '0x1', value: 1241605.348775 }],
+    })
+    const { openInterest, ts } = await exchange.openInterest(UP)
+    expect(openInterest).toBe(1241605.348775)
+    expect(ts).toBeGreaterThan(Date.now() - 1000)
+    expect(net.asked.at(-1)).toMatch(/\/oi\?condition=0x[0-9a-f]{64}$/)
+  })
 })
 
 describe('candles at Polymarket', () => {
