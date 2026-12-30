@@ -2,7 +2,15 @@
 // SPDX-License-Identifier: MIT
 import { createHmac } from 'node:crypto'
 import { readdir } from 'node:fs/promises'
-import { afterEach, describe, expect, it } from 'bun:test'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  setSystemTime,
+} from 'bun:test'
 import { createExchange } from '../core/exchange'
 import { binance } from '../exchanges/binance'
 import { bitget } from '../exchanges/bitget'
@@ -56,6 +64,10 @@ const stop: Partial<OrderOut> = {
   trigger: { kind: 'stop', price: '45000' },
   price: '44900',
 }
+
+// Some put the time into an order themselves, and two are compared here.
+beforeAll(() => void setSystemTime(new Date(AT)))
+afterAll(() => void setSystemTime())
 
 /** `{ a: { b: 1 } }` as `{ 'a.b': 1 }`. */
 function flat(value: unknown, at = ''): Record<string, unknown> {
