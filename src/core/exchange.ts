@@ -7,13 +7,12 @@
 import { ExchangeError, asExchangeError, isExchangeError } from '../errors'
 import { TIMEFRAME_MS } from '../format'
 import { webNetwork } from '../network'
-import { createAccount } from './account'
-import { askAll, createAsker, inTurn } from './asker'
+import { askAll, createAsker } from './asker'
 import { askedBook, askedCandles, askedTicker, askedTrades } from './asked'
 import { TopicPool } from './pool'
+import { times } from './book'
 import { brokerTrouble } from './broker'
 import { orComplain, starting, tell, turnOf } from './hears'
-import { createLater } from './later'
 import { createOutcomes } from './outcomes'
 import { tradedSource } from './traded'
 import {
@@ -29,20 +28,18 @@ import {
   readTrades,
   scaleCandles,
   tickerSource,
-  times,
   tradeSource,
 } from './watch'
 import type { ErrorKind } from '../errors'
 import type { Account } from './account'
-import type { Asker, Signer } from './asker'
+import type { Asker } from './asker'
+import type { Host, OwnWay } from './connect'
 import type {
-  AccountFile,
   Ask,
   ExchangeFile,
   Page,
   PageHears,
   SocketAddress,
-  SocketRule,
   Topic,
   Where,
 } from '../format'
@@ -579,15 +576,7 @@ export function createExchange(
 
   /** Finds the connections a topic belongs on, among `among`. */
   const poolIn =
-    (
-      among: Map<string, TopicPool>,
-      from: Where = where,
-      own: {
-        ask?: Asker
-        sign?: Signer
-        signIn?: (rule: SocketRule) => string
-      } = {},
-    ) =>
+    (among: Map<string, TopicPool>, from: Where = where, own: OwnWay = {}) =>
     ({ socket }: Pick<Topic, 'socket'>): TopicPool => {
       const name = socket ?? Object.keys(file.sockets)[0]
       const there = among.get(name)
@@ -703,152 +692,31 @@ export function createExchange(
 
   // Accounts
 
-  const connect: Exchange['connect'] = ({ key: given, region }) => {
+  const host: Host = {
+    file,
+    network,
+    where,
+    kinds,
+    onError: options.onError,
+    ask,
+    trouble,
+    broken,
+    unreadable,
+    named: byIds,
+    find,
+    poolIn,
+    forget: (pool) => everyPool.delete(pool),
+  }
+
+  const connect: Exchange['connect'] = (asked) => {
     if (closed) throw trouble('closed', `${file.name} was closed`)
     const { account: rules } = file
-    if (!rules)
+    if (!rules) {
       throw trouble('refused', `${file.name} takes no orders from here`)
-    const checked = (one: Key): Key => {
-      const missing = rules.keyFields.find((field) => !one[field])
-      const wrong = missing
-        ? `A key for ${file.name} needs its ${missing}`
-        : rules.keyTrouble?.(one)
-      if (wrong) throw trouble('key', wrong)
-      return one
     }
-    const isLater = typeof given === 'function'
-    /** With what `about` says, once that was asked. */
-    let key = isLater ? {} : checked(given)
-
-    /** Its own country does not move when somebody goes on a trip. */
-    const home: Where = region === undefined ? where : { ...where, region }
-    let lastMoment = 0
-    const moment = () => (lastMoment = Math.max(Date.now(), lastMoment + 1))
-    // Without the reason, which could have the key in it.
-    const cannotSign = () =>
-      trouble('key', `This key for ${file.name} cannot sign`, { unsent: true })
-    const sign: Signer = async (question) => {
-      const barred = network.isWebPage && rules.needsApp?.(home)
-      if (barred) {
-        throw trouble(
-          'needs-app',
-          `${file.name} lets no web page into ${barred}`,
-        )
-      }
-      try {
-        return await rules.sign(question, key, moment(), home)
-      } catch {
-        throw cannotSign()
-      }
-    }
-    const signIn = (rule: SocketRule): string => {
-      try {
-        return rule.signIn?.(key, moment(), home) ?? ''
-      } catch {
-        throw cannotSign()
-      }
-    }
-    /** What the exchange said of a key it does not want to see again so soon. */
-    let wrongKey: { error: ExchangeError; until: number } | null = null
-    const askWithKey: Asker = async (question, by) => {
-      if (by && wrongKey && Date.now() < wrongKey.until) throw wrongKey.error
-      try {
-        return await ask(question, by)
-      } catch (error) {
-        if (isExchangeError(error) && error.kind === 'key') {
-          const { retryAfterMs } = error
-          if (retryAfterMs) {
-            wrongKey = { error, until: Date.now() + retryAfterMs }
-          }
-        }
-        throw error
-      }
-    }
-    const own = new Map<string, TopicPool>()
-    const asks = rules.inTurn ? inTurn(askWithKey) : askWithKey
-    const mode = where.paper ? 'paper' : 'live'
-    const onClose = (): void => {
-      accounts.delete(account)
-      for (const each of own.values()) {
-        each.close()
-        everyPool.delete(each)
-      }
-    }
-    const open = (of: AccountFile) => {
-      if (where.paper && rules.tryOut && !of.tryOut) {
-        // It would be a real one.
-        throw trouble('refused', `${file.name} takes no paper order from here`)
-      }
-      return createAccount({
-        name: file.name,
-        file: of,
-        key,
-        where: home,
-        mode,
-        kinds,
-        ask: asks,
-        refusal: (answer) => file.refusal?.(200, answer) ?? null,
-        sign,
-        trouble,
-        broken,
-        named: byIds,
-        isAskedEach: file.outcomes !== undefined,
-        find,
-        book: async (of, levels = 1) =>
-          fullBook(await ask({ ...file.book(of), urgent: true }), of, levels),
-        pool: poolIn(own, home, { ask: asks, sign, signIn }),
-        onError: options.onError,
-        onClose,
-      })
-    }
-    const { otherKind } = rules
-    const isOther = otherKind?.is(home) ?? false
-    const ofKind = (other: boolean) =>
-      other && otherKind ? otherKind.file : rules
-    const askFor = async (): Promise<Key> => {
-      if (typeof given !== 'function') return key
-      try {
-        return checked(await given())
-      } catch (error) {
-        if (isExchangeError(error)) throw error
-        throw trouble(
-          'key',
-          error instanceof Error ? error.message : String(error),
-          { cause: error },
-        )
-      }
-    }
-    /** Asks what its requests have to repeat, each with what was said before. */
-    const learn = async (of: AccountFile): Promise<void> => {
-      for (const about of of.about ?? []) {
-        const question = about(key)
-        if (!question) continue
-        const one = <T>(each: Ask<T>) => asks(each, each.signed && sign)
-        const said = await ('asks' in question
-          ? askAll(one, question, unreadable)
-          : one(question))
-        if (typeof said === 'string') throw trouble('no-account', said)
-        key = { ...key, ...said }
-      }
-    }
-    const isClear = typeof isOther === 'boolean'
-    const account =
-      isLater || !isClear || ofKind(isOther).about
-        ? createLater({
-            mode,
-            open: async () => {
-              key = await askFor()
-              const of = ofKind(isClear ? isOther : await asks(isOther, sign))
-              await learn(of)
-              return open(of)
-            },
-            closed: () => trouble('closed', 'This account was closed'),
-            onError: options.onError,
-            odd: (cause) =>
-              trouble('refused', `${file.name} was not asked`, { cause }),
-            onClose,
-          })
-        : open(ofKind(isOther))
+    const account = rules.open(host, rules, asked, () =>
+      accounts.delete(account),
+    )
     accounts.add(account)
     return account
   }

@@ -18,6 +18,7 @@
  *   thousand candles, is refused.
  */
 
+import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import { htxAccount, htxAccountNews } from './htx-account'
 import { htxUnifiedNews } from './htx-unified'
@@ -29,13 +30,21 @@ import {
   momentOf,
   nameOf,
   newName,
+  newOwnSocket,
   newSocket,
   oldSocket,
   plain,
   refusal,
 } from './htx-shared'
 import type { Arg } from './htx-shared'
-import type { ApiKey, Ask, BookNews, ExchangeFile, Stream } from '../format'
+import type {
+  ApiKey,
+  Ask,
+  BookNews,
+  ExchangeFile,
+  PriceFile,
+  Stream,
+} from '../format'
 import type { Candle, Level, Market, Ticker, Timeframe, Trade } from '../types'
 
 type HtxMarket = {
@@ -283,7 +292,8 @@ const hear = (channel: string, of: Market, socket: string): Stream<never> => {
   return { topics: [{ name: nameOf(arg), ask: arg, socket }] }
 }
 
-export const htx: ExchangeFile<ApiKey, never> = {
+/** Its prices alone, for an app that places no orders. */
+export const htxPrices: PriceFile = {
   id: 'htx',
   name: 'HTX',
   kinds: ['spot'],
@@ -313,8 +323,6 @@ export const htx: ExchangeFile<ApiKey, never> = {
         return { on, book: news }
       }),
     ),
-    account: oldSocket(htxAccountNews),
-    unified: newSocket('private/business', htxUnifiedNews),
   },
 
   markets: (_, inPage) => [
@@ -396,8 +404,6 @@ export const htx: ExchangeFile<ApiKey, never> = {
     ),
   watchBook: (of) => hear('books400-l2', of, 'books'),
 
-  account: htxAccount,
-
   atPractice: {
     candlesPerAsk: 100,
     candles: (of, every, { limit, before }) =>
@@ -420,3 +426,14 @@ export const htx: ExchangeFile<ApiKey, never> = {
     book: (of) => getNew('books', of, ([raw]) => book(raw), { sz: 400 }),
   },
 }
+
+export const htx: ExchangeFile<ApiKey, never> = /* @__PURE__ */ withAccount(
+  htxPrices,
+  () => ({
+    account: htxAccount,
+    sockets: {
+      account: oldSocket(htxAccountNews),
+      unified: newOwnSocket('private/business', htxUnifiedNews),
+    },
+  }),
+)

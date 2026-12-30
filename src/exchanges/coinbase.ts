@@ -24,6 +24,7 @@
  *   does not.
  */
 
+import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import {
   BROKERAGE,
@@ -31,7 +32,14 @@ import {
   coinbaseAccountSocket,
   refusal,
 } from './coinbase-account'
-import type { ApiKey, Ask, ExchangeFile, News, Topic } from '../format'
+import type {
+  ApiKey,
+  Ask,
+  ExchangeFile,
+  PriceFile,
+  News,
+  Topic,
+} from '../format'
 import type { Candle, Level, Market, Ticker, Timeframe, Trade } from '../types'
 
 const PRICES = 'https://api.exchange.coinbase.com'
@@ -299,7 +307,8 @@ const socket = (room: number) => ({
 
 const seconds = (ms: number): number => Math.floor(ms / 1_000)
 
-export const coinbase: ExchangeFile<ApiKey, never> = {
+/** Its prices alone, for an app that places no orders. */
+export const coinbasePrices: PriceFile = {
   id: 'coinbase',
   name: 'Coinbase',
   kinds: ['spot'],
@@ -309,7 +318,6 @@ export const coinbase: ExchangeFile<ApiKey, never> = {
     prices: socket(200),
     // A whole book is up to a megabyte, and prices should not wait behind it.
     books: socket(10),
-    account: coinbaseAccountSocket,
   },
   refusal,
 
@@ -381,6 +389,10 @@ export const coinbase: ExchangeFile<ApiKey, never> = {
       whole: true,
     })),
   watchBook: (of) => ({ topics: [topic('book', of, 'books')] }),
-
-  account: coinbaseAccount,
 }
+
+export const coinbase: ExchangeFile<ApiKey, never> =
+  /* @__PURE__ */ withAccount(coinbasePrices, () => ({
+    account: coinbaseAccount,
+    sockets: { account: coinbaseAccountSocket },
+  }))

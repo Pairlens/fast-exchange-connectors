@@ -22,8 +22,8 @@ export type GateFrame = {
 export type GateTopic = {
   channel: string
   payload: Array<string>
-  /** Only where it is about somebody's account. */
-  key?: Key
+  /** Only where it is about somebody's account: signs what it is told. */
+  sign?: (words: string) => { method: string; KEY: string; SIGN: string }
 }
 
 // Values
@@ -83,7 +83,7 @@ export const nameOf = (channel: string, payload: Array<string>): string => {
 const spell =
   (event: 'subscribe' | 'unsubscribe') =>
   (topics: Array<GateTopic>): Array<string> =>
-    topics.map(({ channel, payload, key }) => {
+    topics.map(({ channel, payload, sign }) => {
       const time = Math.floor(Date.now() / 1000)
       const words = `channel=${channel}&event=${event}&time=${time}`
       return JSON.stringify({
@@ -91,15 +91,7 @@ const spell =
         channel,
         event,
         payload,
-        ...(key
-          ? {
-              auth: {
-                method: 'api_key',
-                KEY: key.apiKey,
-                SIGN: seal(key, words),
-              },
-            }
-          : {}),
+        ...(sign ? { auth: sign(words) } : {}),
       })
     })
 

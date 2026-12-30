@@ -2,6 +2,25 @@
 
 An exchange is one file in `src/exchanges/`, with a second one for accounts and orders. It describes the exchange and does nothing: no connection, no timer, no memory. The core does all of that, for every exchange in the same way. `src/format.ts` is the whole of what a file can say, and `src/exchanges/hyperliquid.ts` is a complete one to read next to this page.
 
+The two files meet at the end of the first one. Most apps never place an order, so what an account needs is not in the prices, and `withAccount` puts it there:
+
+```ts
+export const examplePrices: PriceFile = {
+  id: 'example',
+  // Everything there is to know about its prices.
+}
+
+export const example: ExchangeFile<ApiKey, never> = /* @__PURE__ */ withAccount(
+  examplePrices,
+  () => ({
+    account: exampleAccount,
+    sockets: { account: exampleAccountSocket },
+  }),
+)
+```
+
+A bundler then leaves the account, its signatures and all of the code for orders out of a page that takes `examplePrices`. That is half of what it would carry otherwise. It works for as long as nothing in the first part names anything that signs. Where prices and accounts come over the same connection (Gate), a socket in the second part takes the place of the one in the first. `prices-only.test.ts` looks into the bundle of every exchange.
+
 If you catch yourself keeping something in a variable of your file, stop. Either the core does it already, or the format is missing something, and then the format is what should grow.
 
 ## 1. Read the exchange's own documentation
@@ -76,25 +95,26 @@ sockets: {
 
 How exchanges differ, and what you write for it:
 
-| The exchange                                        | You write                                                                                       |
-| --------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| hands out an address and a token first (KuCoin)     | `url` answers with an `Ask`                                                                     |
-| hands out one that runs out (Binance futures)       | the same, with `againEveryMs` in what it reads                                                  |
-| gives a new one each time you ask (MEXC)            | `keep` next to it, the request to go on with the one there is                                   |
-| wants you to wait for a hello                       | `waits: true`, and `read` answers `'ready'`                                                     |
-| pings you, and hangs up without an answer (HTX)     | `line.answer(...)` in `read`, and `silenceMs`                                                   |
-| takes only so many topics per connection (MEXC: 30) | `room`                                                                                          |
-| takes only so many messages a second (Binance)      | `pace`, and `perFrame` if topics share one                                                      |
-| forgets what it was asked before (Upbit)            | `replaces: true`, and `join` gets every topic there is each time                                |
-| speaks in channel numbers (Bitfinex)                | `line.notes`, a map that lives as long as the connection. `join` and `leave` get it too         |
-| packs its frames                                    | `inflate` or `unpackText` from `src/core/inflate.ts`. A gzip file is unpacked before you see it |
-| sends Protocol Buffers and not JSON (MEXC)          | `Packed` from `src/core/protobuf.ts`, which reads a field by its number                         |
-| refuses a topic                                     | `{ on, refused: 'its own words' }`                                                              |
-| hangs up for maintenance and says so (OKX)          | `{ lost: 'its own words' }`                                                                     |
-| counts its messages, and one is missing (Coinbase)  | `{ lost: ... }` too, with the last number in `line.notes`                                       |
-| wants a signature before anything else (OKX)        | `signIn`, then `'ready'`, or `{ denied: 'why not' }`                                            |
-| wants a token in every message (Kraken)             | `token` next to `url`. `join`, `leave` and `frame` get it in their badge                        |
-| takes one topic of a kind for each pair (Kraken)    | a socket by itself for each, with the same address                                              |
+| The exchange                                        | You write                                                                               |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| hands out an address and a token first (KuCoin)     | `url` answers with an `Ask`                                                             |
+| hands out one that runs out (Binance futures)       | the same, with `againEveryMs` in what it reads                                          |
+| gives a new one each time you ask (MEXC)            | `keep` next to it, the request to go on with the one there is                           |
+| wants you to wait for a hello                       | `waits: true`, and `read` answers `'ready'`                                             |
+| pings you, and hangs up without an answer (HTX)     | `line.answer(...)` in `read`, and `silenceMs`                                           |
+| takes only so many topics per connection (MEXC: 30) | `room`                                                                                  |
+| takes only so many messages a second (Binance)      | `pace`, and `perFrame` if topics share one                                              |
+| forgets what it was asked before (Upbit)            | `replaces: true`, and `join` gets every topic there is each time                        |
+| speaks in channel numbers (Bitfinex)                | `line.notes`, a map that lives as long as the connection. `join` and `leave` get it too |
+| sends gzip files (HTX)                              | `unpack: unzip`, and `read` gets what was in them                                       |
+| packs a part of a frame                             | `inflate` or `unpackText` from `src/core/inflate.ts`                                    |
+| sends Protocol Buffers and not JSON (MEXC)          | `Packed` from `src/core/protobuf.ts`, which reads a field by its number                 |
+| refuses a topic                                     | `{ on, refused: 'its own words' }`                                                      |
+| hangs up for maintenance and says so (OKX)          | `{ lost: 'its own words' }`                                                             |
+| counts its messages, and one is missing (Coinbase)  | `{ lost: ... }` too, with the last number in `line.notes`                               |
+| wants a signature before anything else (OKX)        | `signIn`, then `'ready'`, or `{ denied: 'why not' }`                                    |
+| wants a token in every message (Kraken)             | `token` next to `url`. `join`, `leave` and `frame` get it in their badge                |
+| takes one topic of a kind for each pair (Kraken)    | a socket by itself for each, with the same address                                      |
 
 ## 4. Order books
 

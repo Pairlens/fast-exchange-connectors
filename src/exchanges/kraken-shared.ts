@@ -212,14 +212,8 @@ function news({ channel, type, data }: KrakenFrame): Array<News> {
 
 /** It adds up the best ten, however many it sends. */
 const ADDED_UP = 10
-/** A computer's number is exact up to here, all its digits counted. */
-const EXACT = 15
-
-/** As it wrote the number: all its zeros, and neither a point nor the first ones. */
-function digits(value: number, places: number): string | null {
-  const text = value.toFixed(places).replace('.', '').replace(/^0+/, '')
-  return text.length > EXACT ? null : text
-}
+/** A computer's number is exact up to here: 15 digits, all of them counted. */
+const EXACT = 1e15
 
 /**
  * What it says the book adds up to is made of the digits it sent, zeros at the
@@ -232,14 +226,19 @@ export const checksumOf = (
   places === null
     ? undefined
     : ({ bids, asks }) => {
+        // As it wrote them: all the zeros, and neither a point nor the first
+        // ones. That is the number without its places. Books of Kraken change
+        // hundreds of times a second, and this is most of the work of each.
+        const prices = 10 ** places.price
+        const sizes = 10 ** places.size
         let text = ''
-        for (const [price, size] of [
-          ...asks.slice(0, ADDED_UP),
-          ...bids.slice(0, ADDED_UP),
-        ]) {
-          const both = [digits(price, places.price), digits(size, places.size)]
-          if (both.includes(null)) return null
-          text += both.join('')
+        for (const side of [asks, bids]) {
+          for (let at = 0; at < ADDED_UP && at < side.length; at++) {
+            const price = Math.round(side[at][0] * prices)
+            const size = Math.round(side[at][1] * sizes)
+            if (price >= EXACT || size >= EXACT) return null
+            text += `${price}${size}`
+          }
         }
         return crc32(text)
       }

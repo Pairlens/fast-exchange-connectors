@@ -12,6 +12,7 @@
 
 import { decimal, writeDecimal } from '../core/decimal'
 import { base64, hmacSha256 } from '../core/hmac'
+import { unzip } from '../core/inflate'
 import type {
   AccountFile,
   Ask,
@@ -269,18 +270,8 @@ export const newSocket = (
     ping: { everyMs: 15_000, frame: () => 'ping' },
     room: 50,
     perFrame: 1,
+    unpack: unzip,
     pace: { frames: 20, perMs: 1_000 },
-    ...(isPrivate
-      ? {
-          signIn: (key, at, where) => {
-            const timestamp = secondOf(at)
-            const said = write([['timestamp', timestamp]])
-            const mark = seal(key, 'GET', where, `/ws/v6/${path}`, said)
-            const args = [{ accessKey: key.apiKey, timestamp, sign: mark }]
-            return JSON.stringify({ op: 'login', args })
-          },
-        }
-      : {}),
     join: spell('subscribe'),
     leave: spell('unsubscribe'),
     read: (frame: NewFrame | 'pong') => {
@@ -301,6 +292,21 @@ export const newSocket = (
   }
 }
 
+/** The connection of an account that answers to the newest generation. */
+export const newOwnSocket = (
+  path: string,
+  read: (frame: Required<NewFrame>, on: string) => Array<News>,
+): SocketRule => ({
+  ...newSocket(path, read),
+  signIn: (key, at, where) => {
+    const timestamp = secondOf(at)
+    const said = write([['timestamp', timestamp]])
+    const mark = seal(key, 'GET', where, `/ws/v6/${path}`, said)
+    const args = [{ accessKey: key.apiKey, timestamp, sign: mark }]
+    return JSON.stringify({ op: 'login', args })
+  },
+})
+
 type OldFrame = {
   action: 'req' | 'sub' | 'unsub' | 'push' | 'ping'
   ch: string
@@ -317,6 +323,7 @@ export const oldSocket = (
   // It says something every 20 seconds and hangs up when nobody answers.
   silenceMs: 50_000,
   perFrame: 1,
+  unpack: unzip,
   signIn: (key, at, where) => {
     const timestamp = secondOf(at)
     const said = write([

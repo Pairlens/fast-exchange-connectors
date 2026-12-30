@@ -6,6 +6,7 @@
  * happened and not like some exchange's manual.
  */
 
+import { withAccount } from '../core/connect'
 import type {
   AccountFile,
   Asks,
@@ -211,24 +212,32 @@ export const pretendAccount = (
   ...more,
 })
 
-export const pretend = (more: Partial<ExchangeFile> = {}): ExchangeFile => ({
-  id: 'pretend',
-  name: 'Pretend',
-  kinds: ['spot', 'perp'],
-  rest: ({ paper }) => (paper ? null : 'https://pretend.test'),
-  budget: { weight: 1000, perMs: 1000 },
-  sockets: { public: plainSocket },
-  markets: () => [{ to: '/markets', read: (answer) => answer }],
-  timeframes: { '1m': '1' },
-  candlesPerAsk: 300,
-  candles: (of, _, { limit, before }) => ({
-    to: `/candles?${of.id}&${limit}${before === null ? '' : `&before=${before}`}`,
-    read: (answer) => answer,
-  }),
-  watchCandles: (of) => ({ topics: [topic(`candles:${of.id}`)] }),
-  watchTicker: (of) => ({ topics: [topic(`ticker:${of.id}`)] }),
-  watchTrades: (of) => ({ topics: [topic(`trades:${of.id}`)] }),
-  book: (of) => ({ to: `/book?${of.id}`, read: (answer) => answer }),
-  watchBook: (of) => ({ topics: [topic(`book:${of.id}`)] }),
-  ...more,
-})
+export const pretend = ({
+  account,
+  ...more
+}: Partial<Omit<ExchangeFile, 'account'>> & {
+  account?: AccountFile
+} = {}): ExchangeFile => {
+  const file: ExchangeFile = {
+    id: 'pretend',
+    name: 'Pretend',
+    kinds: ['spot', 'perp'],
+    rest: ({ paper }) => (paper ? null : 'https://pretend.test'),
+    budget: { weight: 1000, perMs: 1000 },
+    sockets: { public: plainSocket },
+    markets: () => [{ to: '/markets', read: (answer) => answer }],
+    timeframes: { '1m': '1' },
+    candlesPerAsk: 300,
+    candles: (of, _, { limit, before }) => ({
+      to: `/candles?${of.id}&${limit}${before === null ? '' : `&before=${before}`}`,
+      read: (answer) => answer,
+    }),
+    watchCandles: (of) => ({ topics: [topic(`candles:${of.id}`)] }),
+    watchTicker: (of) => ({ topics: [topic(`ticker:${of.id}`)] }),
+    watchTrades: (of) => ({ topics: [topic(`trades:${of.id}`)] }),
+    book: (of) => ({ to: `/book?${of.id}`, read: (answer) => answer }),
+    watchBook: (of) => ({ topics: [topic(`book:${of.id}`)] }),
+    ...more,
+  }
+  return account ? withAccount(file, () => ({ account })) : file
+}

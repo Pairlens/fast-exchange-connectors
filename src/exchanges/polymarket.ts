@@ -22,6 +22,7 @@
  *   and what somebody asks for a second time is not told again.
  */
 
+import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import { accountSocket, polymarketAccount } from './polymarket-account'
 import {
@@ -38,6 +39,7 @@ import type {
   Asks,
   BookNews,
   ExchangeFile,
+  PriceFile,
   Line,
   News,
   Page,
@@ -917,7 +919,8 @@ const book = (which: Market): Ask<BookNews> => ({
   read: wholeBook,
 })
 
-export const polymarket: ExchangeFile<'privateKey', 'code'> = {
+/** Its prices alone, for an app that places no orders. */
+export const polymarketPrices: PriceFile = {
   id: 'polymarket',
   name: 'Polymarket',
   kinds: ['outcome'],
@@ -940,10 +943,7 @@ export const polymarket: ExchangeFile<'privateKey', 'code'> = {
         return [frame].flat().flatMap((each) => readFrame(each, line))
       },
     },
-    account: accountSocket,
   },
-
-  account: polymarketAccount,
 
   outcomes: { named: [named], events },
 
@@ -968,3 +968,9 @@ export const polymarket: ExchangeFile<'privateKey', 'code'> = {
   // The first is for a question that is over, of which it says nothing at all.
   watchBook: (which) => ({ topics: [bookTopic(which.id)], first: book(which) }),
 }
+
+export const polymarket: ExchangeFile<'privateKey', 'code'> =
+  /* @__PURE__ */ withAccount(polymarketPrices, () => ({
+    account: polymarketAccount,
+    sockets: { account: accountSocket },
+  }))

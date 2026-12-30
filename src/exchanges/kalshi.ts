@@ -23,6 +23,7 @@
  * - Its price step may change along the way: fine near 0 and 1, wider between.
  */
 
+import { withAccount } from '../core/connect'
 import { compare, decimal } from '../core/decimal'
 import { TIMEFRAME_MS } from '../format'
 import { kalshiAccount } from './kalshi-account'
@@ -36,7 +37,14 @@ import {
   refusal,
   withoutNo,
 } from './kalshi-shared'
-import type { ApiKey, Ask, Asks, ExchangeFile, Page } from '../format'
+import type {
+  ApiKey,
+  Ask,
+  Asks,
+  ExchangeFile,
+  PriceFile,
+  Page,
+} from '../format'
 import type {
   Candle,
   EventsWanted,
@@ -663,7 +671,8 @@ const asks = (levels: RawBook['orderbook_fp']['yes_dollars']): Array<Level> =>
     Number(size),
   ])
 
-export const kalshi: ExchangeFile<ApiKey, never> = {
+/** Its prices alone, for an app that places no orders. */
+export const kalshiPrices: PriceFile = {
   id: 'kalshi',
   name: 'Kalshi',
   kinds: ['outcome'],
@@ -748,6 +757,9 @@ export const kalshi: ExchangeFile<ApiKey, never> = {
             return { bids: bids(mine), asks: asks(others), whole: true }
           },
         },
-
-  account: kalshiAccount,
 }
+
+export const kalshi: ExchangeFile<ApiKey, never> = /* @__PURE__ */ withAccount(
+  kalshiPrices,
+  () => ({ account: kalshiAccount }),
+)

@@ -17,6 +17,7 @@
  * - What is held of a contract is only told one market at a time.
  */
 
+import { withAccount } from '../core/connect'
 import {
   binanceFuturesAccount,
   futuresAccountSocket,
@@ -36,7 +37,7 @@ import {
   wholeBook,
 } from './binance-shared'
 import type { BinanceDay } from './binance-shared'
-import type { ApiKey, ExchangeFile, Where } from '../format'
+import type { ApiKey, ExchangeFile, PriceFile, Where } from '../format'
 import type { Market } from '../types'
 
 type BinanceContract = {
@@ -117,7 +118,8 @@ const USUAL_HOURS = 8
 
 const isPaper = ({ paper }: Where) => paper
 
-export const binanceFutures: ExchangeFile<ApiKey, 'code'> = {
+/** Its prices alone, for an app that places no orders. */
+export const binanceFuturesPrices: PriceFile = {
   id: 'binance-futures',
   name: 'Binance Futures',
   kinds: ['perp'],
@@ -130,7 +132,6 @@ export const binanceFutures: ExchangeFile<ApiKey, 'code'> = {
   sockets: {
     market: priceSocket((where) => `${socketOf(where)}/market/stream`),
     public: priceSocket((where) => `${socketOf(where)}/public/stream`),
-    private: futuresAccountSocket,
   },
 
   refusal,
@@ -241,8 +242,6 @@ export const binanceFutures: ExchangeFile<ApiKey, 'code'> = {
           ts: timestamp,
         })),
     ),
-
-  account: binanceFuturesAccount,
 }
 
 function socketOf(where: Where): string {
@@ -250,3 +249,9 @@ function socketOf(where: Where): string {
     ? 'wss://demo-fstream.binance.com'
     : 'wss://fstream.binance.com'
 }
+
+export const binanceFutures: ExchangeFile<ApiKey, 'code'> =
+  /* @__PURE__ */ withAccount(binanceFuturesPrices, () => ({
+    account: binanceFuturesAccount,
+    sockets: { private: futuresAccountSocket },
+  }))

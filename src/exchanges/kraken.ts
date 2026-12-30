@@ -21,6 +21,7 @@
  *   outside of one.
  */
 
+import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import { krakenAccount, krakenAccountSocket } from './kraken-account'
 import {
@@ -37,7 +38,7 @@ import {
   watchTrades,
 } from './kraken-shared'
 import { refusal } from './kraken-refusal'
-import type { ApiKey, Ask, ExchangeFile } from '../format'
+import type { ApiKey, Ask, ExchangeFile, PriceFile } from '../format'
 import type { Candle, Level, Market, Timeframe, Trade } from '../types'
 
 const PRICES = 'wss://ws.kraken.com/v2'
@@ -149,7 +150,8 @@ const CANDLES = 720
 const since = (before: number, limit: number, every: Timeframe): number =>
   Math.floor((before - (limit + 1) * TIMEFRAME_MS[every]) / 1_000)
 
-export const kraken: ExchangeFile<ApiKey, never> = {
+/** Its prices alone, for an app that places no orders. */
+export const krakenPrices: PriceFile = {
   id: 'kraken',
   name: 'Kraken',
   kinds: ['spot'],
@@ -166,7 +168,6 @@ export const kraken: ExchangeFile<ApiKey, never> = {
         priceSocket(PRICES, 'spot'),
       ]),
     ),
-    account: krakenAccountSocket,
   },
   refusal,
 
@@ -229,6 +230,9 @@ export const kraken: ExchangeFile<ApiKey, never> = {
       return { bids: bids.map(level), asks: asks.map(level), whole: true }
     }),
   watchBook: watchBook('prices', placesOf),
-
-  account: krakenAccount,
 }
+
+export const kraken: ExchangeFile<ApiKey, never> = /* @__PURE__ */ withAccount(
+  krakenPrices,
+  () => ({ account: krakenAccount, sockets: { account: krakenAccountSocket } }),
+)

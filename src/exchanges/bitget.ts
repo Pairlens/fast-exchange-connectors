@@ -18,12 +18,28 @@
  * - Bitget EU is an exchange of its own, with other keys.
  */
 
+import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import { bitgetAccount, bitgetAccountNews } from './bitget-account'
 import { bitgetUnifiedNews } from './bitget-unified'
-import { above0, get, nameOf, ownOf, refusal, socket } from './bitget-shared'
+import {
+  above0,
+  get,
+  nameOf,
+  ownOf,
+  ownSocket,
+  refusal,
+  socket,
+} from './bitget-shared'
 import type { Arg, Own } from './bitget-shared'
-import type { ApiKey, BookNews, ExchangeFile, Folds, Stream } from '../format'
+import type {
+  ApiKey,
+  BookNews,
+  ExchangeFile,
+  PriceFile,
+  Folds,
+  Stream,
+} from '../format'
 import type { Candle, Level, Market, Ticker, Timeframe, Trade } from '../types'
 
 type BitgetMarket = {
@@ -228,7 +244,8 @@ const askTrades = (id: string) =>
     (all: Array<BitgetTrade>) => all.map(trade),
   )
 
-export const bitget: ExchangeFile<ApiKey | 'passphrase', 'code'> = {
+/** Its prices alone, for an app that places no orders. */
+export const bitgetPrices: PriceFile = {
   id: 'bitget',
   name: 'Bitget',
   kinds: ['spot'],
@@ -263,8 +280,6 @@ export const bitget: ExchangeFile<ApiKey | 'passphrase', 'code'> = {
         ? { on, trades: data.map(trade) }
         : { on, candles: data.map(row) },
     ]),
-    classic: socket('v2', 'private', bitgetAccountNews),
-    unified: socket('v3', 'private', bitgetUnifiedNews),
   },
 
   markets: () => [
@@ -330,6 +345,13 @@ export const bitget: ExchangeFile<ApiKey | 'passphrase', 'code'> = {
     isShare(of)
       ? newer('books1', of.id)
       : { ...newer('books', of.id), keep: 1_000 },
-
-  account: bitgetAccount,
 }
+
+export const bitget: ExchangeFile<ApiKey | 'passphrase', 'code'> =
+  /* @__PURE__ */ withAccount(bitgetPrices, () => ({
+    account: bitgetAccount,
+    sockets: {
+      classic: ownSocket('v2', bitgetAccountNews),
+      unified: ownSocket('v3', bitgetUnifiedNews),
+    },
+  }))

@@ -15,6 +15,7 @@
  * an answer that `refusal` had nothing against.
  */
 
+import type { OpenAccount } from './core/connect'
 import type { ErrorKind } from './errors'
 import type {
   AccountOrder,
@@ -287,8 +288,13 @@ export type SocketRule = {
   join: (asks: Array<any>, badge: Badge, line: Line) => Array<string>
   leave: (asks: Array<any>, badge: Badge, line: Line) => Array<string>
   /**
+   * For an exchange that packs its frames: the text in one, which is parsed like
+   * that of any other. `unzip` does it for gzip files.
+   */
+  unpack?: (frame: Uint8Array) => string
+  /**
    * Reads one frame: parsed when it was JSON, else its text, or its bytes when
-   * it was not text. One that came as a gzip file is unpacked already.
+   * it was not text.
    */
   read: (frame: any, line: Line) => Array<News>
 }
@@ -876,8 +882,11 @@ export type ExchangeFile<
     hours: number,
   ) => Ask<Array<PastOpenInterest>>
 
-  /** Left out where nobody can trade through us. */
-  account?: AccountFile<KeyField, BrokerField>
+  /**
+   * Left out where nobody can trade through us, and in a file of only prices.
+   * `withAccount` puts it here, together with the code that opens one.
+   */
+  account?: AccountFile<KeyField, BrokerField> & { open: OpenAccount }
 
   /**
    * What is different at its practice site, where that takes other questions
@@ -904,3 +913,6 @@ export const TIMEFRAME_MS: Record<Timeframe, number> = {
   '1w': 604_800_000,
   '1M': 2_592_000_000,
 }
+
+/** An exchange without its accounts. `withAccount` makes the whole of it. */
+export type PriceFile = ExchangeFile<never, never>

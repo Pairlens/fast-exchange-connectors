@@ -1,0 +1,255 @@
+// Copyright (c) 2026 Juan Ignacio Molina Estrada
+// SPDX-License-Identifier: MIT
+/**
+ * Somebody's account at an exchange: the key is looked at, what has to be known
+ * first is asked, and everything the account says or asks is signed with it.
+ *
+ * The file of an exchange brings this along (`withAccount`), and the exchange
+ * itself does not know it. So an app that shows prices and places no orders has
+ * none of it in its bundle.
+ */
+
+import { isExchangeError } from '../errors'
+import { createAccount } from './account'
+import { askAll, inTurn } from './asker'
+import { createLater } from './later'
+import { fullBook } from './watch'
+import type { ErrorKind, ExchangeError, Trouble } from '../errors'
+import type {
+  AccountFile,
+  Ask,
+  ExchangeFile,
+  SocketRule,
+  Topic,
+  Where,
+} from '../format'
+import type { Network } from '../network'
+import type { Key, Market, MarketKind } from '../types'
+import type { Account } from './account'
+import type { Asker, Signer } from './asker'
+import type { MarketLike } from './exchange'
+import type { TopicPool } from './pool'
+
+/** How an account asks and signs, on connections of its own. */
+export type OwnWay = {
+  ask?: Asker
+  sign?: Signer
+  signIn?: (rule: SocketRule) => string
+}
+
+/** What the exchange lends an account. */
+export type Host = {
+  file: ExchangeFile
+  network: Network
+  where: Where
+  kinds: Array<MarketKind>
+  onError?: (error: ExchangeError) => void
+  ask: Asker
+  trouble: (kind: ErrorKind, message: string, more?: Trouble) => ExchangeError
+  broken: (error: unknown) => ExchangeError
+  unreadable: (cause: unknown) => ExchangeError
+  /** The markets of these names, and as many others as it knows. */
+  named: (ids: Array<string>) => Promise<Array<Market>>
+  find: (which: MarketLike) => Promise<Market>
+  poolIn: (
+    among: Map<string, TopicPool>,
+    from: Where,
+    own: OwnWay,
+  ) => (topic: Pick<Topic, 'socket'>) => TopicPool
+  /** These connections are closed for good. */
+  forget: (pool: TopicPool) => void
+}
+
+export type OpenAccount = (
+  host: Host,
+  rules: AccountFile,
+  asked: { key: Key | (() => Promise<Key>); region?: string },
+  onClose: () => void,
+) => Account
+
+export const openAccount: OpenAccount = (
+  host,
+  rules,
+  { key: given, region },
+  onClose,
+) => {
+  const { file, network, where, kinds, ask, onError } = host
+  const { trouble, broken, unreadable } = host
+  const checked = (one: Key): Key => {
+    const missing = rules.keyFields.find((field) => !one[field])
+    const wrong = missing
+      ? `A key for ${file.name} needs its ${missing}`
+      : rules.keyTrouble?.(one)
+    if (wrong) throw trouble('key', wrong)
+    return one
+  }
+  const isLater = typeof given === 'function'
+  /** With what `about` says, once that was asked. */
+  let key = isLater ? {} : checked(given)
+
+  /** Its own country does not move when somebody goes on a trip. */
+  const home: Where = region === undefined ? where : { ...where, region }
+  let lastMoment = 0
+  const moment = () => (lastMoment = Math.max(Date.now(), lastMoment + 1))
+  // Without the reason, which could have the key in it.
+  const cannotSign = () =>
+    trouble('key', `This key for ${file.name} cannot sign`, { unsent: true })
+  const sign: Signer = async (question) => {
+    const barred = network.isWebPage && rules.needsApp?.(home)
+    if (barred) {
+      throw trouble('needs-app', `${file.name} lets no web page into ${barred}`)
+    }
+    try {
+      return await rules.sign(question, key, moment(), home)
+    } catch {
+      throw cannotSign()
+    }
+  }
+  const signIn = (rule: SocketRule): string => {
+    try {
+      return rule.signIn?.(key, moment(), home) ?? ''
+    } catch {
+      throw cannotSign()
+    }
+  }
+  /** What the exchange said of a key it does not want to see again so soon. */
+  let wrongKey: { error: ExchangeError; until: number } | null = null
+  const askWithKey: Asker = async (question, by) => {
+    if (by && wrongKey && Date.now() < wrongKey.until) throw wrongKey.error
+    try {
+      return await ask(question, by)
+    } catch (error) {
+      if (isExchangeError(error) && error.kind === 'key') {
+        const { retryAfterMs } = error
+        if (retryAfterMs) {
+          wrongKey = { error, until: Date.now() + retryAfterMs }
+        }
+      }
+      throw error
+    }
+  }
+  const own = new Map<string, TopicPool>()
+  const asks = rules.inTurn ? inTurn(askWithKey) : askWithKey
+  const mode = where.paper ? 'paper' : 'live'
+  const end = (): void => {
+    onClose()
+    for (const each of own.values()) {
+      each.close()
+      host.forget(each)
+    }
+  }
+  const open = (of: AccountFile) => {
+    if (where.paper && rules.tryOut && !of.tryOut) {
+      // It would be a real one.
+      throw trouble('refused', `${file.name} takes no paper order from here`)
+    }
+    return createAccount({
+      name: file.name,
+      file: of,
+      key,
+      where: home,
+      mode,
+      kinds,
+      ask: asks,
+      refusal: (answer) => file.refusal?.(200, answer) ?? null,
+      sign,
+      trouble,
+      broken,
+      named: host.named,
+      isAskedEach: file.outcomes !== undefined,
+      find: host.find,
+      book: async (of, levels = 1) =>
+        fullBook(await ask({ ...file.book(of), urgent: true }), of, levels),
+      pool: host.poolIn(own, home, { ask: asks, sign, signIn }),
+      onError,
+      onClose: end,
+    })
+  }
+  const { otherKind } = rules
+  const isOther = otherKind?.is(home) ?? false
+  const ofKind = (other: boolean) =>
+    other && otherKind ? otherKind.file : rules
+  const askFor = async (): Promise<Key> => {
+    if (typeof given !== 'function') return key
+    try {
+      return checked(await given())
+    } catch (error) {
+      if (isExchangeError(error)) throw error
+      throw trouble(
+        'key',
+        error instanceof Error ? error.message : String(error),
+        { cause: error },
+      )
+    }
+  }
+  /** Asks what its requests have to repeat, each with what was said before. */
+  const learn = async (of: AccountFile): Promise<void> => {
+    for (const about of of.about ?? []) {
+      const question = about(key)
+      if (!question) continue
+      const one = <T>(each: Ask<T>) => asks(each, each.signed && sign)
+      const said = await ('asks' in question
+        ? askAll(one, question, unreadable)
+        : one(question))
+      if (typeof said === 'string') throw trouble('no-account', said)
+      key = { ...key, ...said }
+    }
+  }
+  const isClear = typeof isOther === 'boolean'
+  return isLater || !isClear || ofKind(isOther).about
+    ? createLater({
+        mode,
+        open: async () => {
+          key = await askFor()
+          const of = ofKind(isClear ? isOther : await asks(isOther, sign))
+          await learn(of)
+          return open(of)
+        },
+        closed: () => trouble('closed', 'This account was closed'),
+        onError,
+        odd: (cause) =>
+          trouble('refused', `${file.name} was not asked`, { cause }),
+        onClose: end,
+      })
+    : open(ofKind(isOther))
+}
+
+type WithAccount<KeyField extends string, BrokerField extends string> = {
+  account: AccountFile<KeyField, BrokerField>
+  /** The connections only an account needs, next to those for prices. */
+  sockets?: Record<string, SocketRule>
+  /** What of an account is different at its practice site. */
+  atPractice?: { account: AccountFile<KeyField, BrokerField> }
+}
+
+/**
+ * An exchange that somebody can trade at: its prices, and what it takes to have
+ * an account there. That comes as a function, so a bundler sees that nothing
+ * happens here and leaves all of it out of an app that asks for prices only.
+ */
+export const withAccount = <
+  KeyField extends string,
+  BrokerField extends string,
+>(
+  prices: ExchangeFile<any, any>,
+  accounts: () => WithAccount<KeyField, BrokerField>,
+): ExchangeFile<KeyField, BrokerField> => {
+  const { account, sockets, atPractice } = accounts()
+  const opened = (rules: AccountFile<KeyField, BrokerField>) => ({
+    ...rules,
+    open: openAccount,
+  })
+  return {
+    ...prices,
+    account: opened(account),
+    sockets: { ...prices.sockets, ...sockets },
+    ...(atPractice
+      ? {
+          atPractice: {
+            ...prices.atPractice,
+            account: opened(atPractice.account),
+          },
+        }
+      : {}),
+  }
+}

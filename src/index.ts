@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Juan Ignacio Molina Estrada
 // SPDX-License-Identifier: MIT
 export { createExchange } from './core/exchange'
+export { withAccount } from './core/connect'
 export { webNetwork } from './network'
 export { contractsInCoins, fitPrice, fitSize } from './fit'
 export { ExchangeError, isExchangeError, isTemporary } from './errors'
@@ -24,7 +25,7 @@ export type {
 export type { Rounding } from './fit'
 export type { StreamState } from './core/watch'
 export type { ErrorKind } from './errors'
-export type { ExchangeFile } from './format'
+export type { ExchangeFile, PriceFile } from './format'
 export type {
   Network,
   SocketConnect,
