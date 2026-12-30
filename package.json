@@ -1,6 +1,6 @@
 {
   "name": "@pairlens/fast-exchange-connectors",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "One way to talk to 17 exchanges: live prices, order books, candles, accounts and orders, in the browser, on a server and in a desktop app. Nothing is added to your orders.",
   "license": "MIT",
   "repository": {
@@ -168,6 +168,7 @@
     "format:check": "prettier --check .",
     "lint:package": "publint --strict && attw --pack . --profile esm-only",
     "smoke": "node scripts/smoke-test.mjs",
+    "nightly": "bun scripts/nightly/run.ts",
     "prepack": "bun run build"
   },
   "dependencies": {

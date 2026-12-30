@@ -10,6 +10,7 @@
 <a href="#installation"><img src="docs/assets/badge-runs-in.svg" alt="Runs in browsers, Node, Bun and Deno" height="20" /></a>
 <a href="https://www.npmjs.com/package/@pairlens/fast-exchange-connectors?activeTab=dependencies"><img src="docs/assets/badge-dependencies.svg" alt="Its only dependency is noble, for signatures" height="20" /></a>
 <a href="LICENSE"><img src="docs/assets/badge-license.svg" alt="MIT license" height="20" /></a>
+<a href="https://github.com/Pairlens/fast-exchange-connectors/actions/workflows/nightly.yml"><img src="https://github.com/Pairlens/fast-exchange-connectors/actions/workflows/nightly.yml/badge.svg?branch=main" alt="How last night's look at the real exchanges went" height="20" /></a>
 
 <a href="https://pairlens.finance/connectors#play"><img src="docs/assets/hero.png" alt="Do I have to learn 17 APIs? One API for 17 exchanges: Binance, OKX, Coinbase, Kraken, ByBit, Hyperliquid, KuCoin, Gate, Bitget, MEXC, HTX, Crypto.com, Bitfinex, Bitvavo, Upbit, Kalshi and Polymarket. And yours" width="100%" /></a>
 
@@ -190,6 +191,7 @@ What an exchange does not have is an error too, and it says what is missing. Not
 - **A read that failed throws.** An empty list means that there is nothing, not that nobody answered. Every error has a `kind` you can act on: `busy`, `region`, `unlisted`, `network` and a few more.
 - **Sizes are in coins**, also where an exchange counts in contracts.
 - **You own the network.** Hand in your own `fetch` and sockets, for a proxy, a recording or a desktop app.
+- **The real exchanges are looked at every night.** [A program](scripts/nightly/look.ts) asks each of them everything it can without a key, watches a market there, leaves it and comes back. [Every night's report](https://github.com/Pairlens/fast-exchange-connectors/actions/workflows/nightly.yml) is public. ByBit is not in it, because it turns away the American machines this runs on. No order is sent.
 
 ### A broker code of your own
 
@@ -212,6 +214,7 @@ bun install
 bun run test        # on frames recorded from the exchanges, no network needed
 bun run typecheck
 bun run format
+bun run nightly okx # the real one, the way it is looked at every night
 ```
 
 An exchange that changed something, a market that reads wrong, an exchange you miss: [open an issue](https://github.com/Pairlens/fast-exchange-connectors/issues), and never put a key in it.

@@ -334,6 +334,37 @@ describe('a ticker', () => {
     await until(() => heard.length > 0)
     expect(heard).toEqual([{ last: 10, bid: 9 }])
   })
+
+  it('leaves out a bid from before that is above the ask of now', async () => {
+    let answer: (said: object) => void = () => {}
+    const { net, exchange, connected } = start({
+      watchTicker: (of) => ({
+        topics: [topic(`ticker:${of.id}`)],
+        first: { to: '/first', read: (said) => said },
+      }),
+    })
+    net.answer('/first', () => new Promise((resolve) => (answer = resolve)))
+    const heard: Array<object> = []
+    exchange.watchTicker(market('A'), ({ last, bid, ask }) =>
+      heard.push({ last, bid, ask }),
+    )
+    await connected()
+    await wait(20)
+    net.socket.says({ on: 'ticker:AUSD', ticker: { ask: 9 } })
+    answer({ last: 10, bid: 10, ask: 11 })
+    await until(() => heard.length > 0)
+    net.socket.says(
+      { on: 'ticker:AUSD', ticker: { bid: 8 } },
+      { on: 'ticker:AUSD', ticker: { ask: 7 } },
+      { on: 'ticker:AUSD', ticker: { ask: 7, bid: 6 } },
+    )
+    expect(heard).toEqual([
+      { last: 10, bid: null, ask: 9 },
+      { last: 10, bid: 8, ask: 9 },
+      { last: 10, bid: null, ask: 7 },
+      { last: 10, bid: 6, ask: 7 },
+    ])
+  })
 })
 
 describe('trades', () => {

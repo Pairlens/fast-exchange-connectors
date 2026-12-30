@@ -174,6 +174,32 @@ describe('OKX', () => {
     expect(past[2].rate).toBe(0.0000558780909394)
   })
 
+  it('has what is held of one future, whichever kind it is', async () => {
+    const { exchange, net } = start()
+    const of = (id: string, kept: { data: Array<{ instId: string }> }) => ({
+      code: '0',
+      data: kept.data.filter(({ instId }) => instId === id),
+    })
+    net
+      .answer('instId=BTC-USDT-SWAP', of('BTC-USDT-SWAP', reads.held))
+      .answer(
+        'instId=BTC-USD_UM_XPERP-310404',
+        of('BTC-USD_UM_XPERP-310404', reads.futuresHeld),
+      )
+    // The first answer that fits is taken, and `start` has one for all of them.
+    net.answers.delete('/public/open-interest?instType=SWAP')
+    net.answers.delete('/public/open-interest?instType=FUTURES')
+    const held = await exchange.openInterest(BTC_PERP)
+    expect(held.openInterest).toBeCloseTo(34111.28, 1)
+    expect(held.ts).toBeGreaterThan(1_798_000_000_000)
+    const inDollars = await exchange.openInterest(BTC_X_PERP)
+    expect(inDollars.openInterest).toBeCloseTo(1845.255, 3)
+    expect(net.asked.slice(-2)).toEqual([
+      'https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=BTC-USDT-SWAP',
+      'https://www.okx.com/api/v5/public/open-interest?instType=FUTURES&instId=BTC-USD_UM_XPERP-310404',
+    ])
+  })
+
   it('has what was held of a future, in coins and oldest first', async () => {
     const { exchange, net } = start()
     net.answer('/open-interest-history', {

@@ -239,7 +239,7 @@ Record a minute of real frames into `src/__tests__/frames/`, without anything th
 
 **The book against the exchange itself.** Record its whole book next to its changes, and compare the two at the same moment, level by level. `hyperliquid.test.ts` does it. A book that merely looks right is not a test.
 
-Then watch it live for a while: the number of messages, whether bid and ask ever cross, and how old the prices are when they arrive.
+Then look at the real one. Give it a row in `scripts/nightly/rows.ts` and run `bun run nightly example`. It asks for everything that `exchange.has`, watches a market for a while, looks at every book and every candle that comes, leaves and comes back. From then on that happens every night, and `nightly.test.ts` fails until the row is there. What it cannot tell you is how old the prices are when they arrive, so watch that yourself.
 
 ## 9. Place a real order
 

@@ -23,4 +23,10 @@ bun run build && bun run lint:package && bun run smoke
 
 `smoke` packs the package, installs it in a project of its own, uses it there, and compiles the examples of the README with TypeScript 5, 6 and 7. Pairlens reads the types with 6, so all three have to pass.
 
+## The nightly run
+
+`.github/workflows/nightly.yml` looks at every real exchange each night (`scripts/nightly/`: `rows.ts` who, `look.ts` what, `report.ts` what is said). Whatever fails is looked at again after five minutes, and what fails twice is one push to a phone (the `ALERT_PUSH_URL` secret) and one open issue with the label `nightly`. Try it with `bun run nightly okx kraken`, and set `SECOND_LOOK_MS=1000` when you do not want to wait. A check that can only pass is worth nothing: a new one gets a test in `nightly.test.ts` that shows it failing. `quiet` is for a market that gave nothing to look at, never for an exchange that behaves oddly.
+
+## What people read
+
 Text people read (README, docs, changelog, error messages) is plain English in whole sentences, without em or en dashes. Every source file starts with the two license lines the others have.

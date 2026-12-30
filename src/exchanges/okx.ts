@@ -476,6 +476,15 @@ export const okxPrices: PriceFile = {
           ts: Number(fundingTime),
         })),
     ),
+  openInterest: ({ id }) =>
+    get(
+      `/public/open-interest?instType=${id.endsWith('-SWAP') ? 'SWAP' : 'FUTURES'}&instId=${id}`,
+      2,
+      ([raw]: Array<{ oi: string; ts: string }>) => ({
+        openInterest: Number(raw.oi),
+        ts: Number(raw.ts),
+      }),
+    ),
   // The only public address of theirs that a web page may not read. It has to be
   // the global one: the other two answer with an empty list.
   pastOpenInterest: ({ id }, hours) => ({
