@@ -21,6 +21,7 @@
  *   prices of their own.
  */
 
+import { withAccount } from '../core/connect'
 import { crc32 } from '../core/crc32'
 import {
   bitfinexAccount,
@@ -41,6 +42,7 @@ import type {
   Ask,
   BookNews,
   ExchangeFile,
+  PriceFile,
   Line,
   News,
   Stream,
@@ -330,7 +332,8 @@ const pairs = (isPaper: boolean): Array<Ask<Array<Market>>> => [
   ),
 ]
 
-export const bitfinex: ExchangeFile<ApiKey, 'code'> = {
+/** Its prices alone, for an app that places no orders. */
+export const bitfinexPrices: PriceFile = {
   id: 'bitfinex',
   name: 'Bitfinex',
   kinds: ['spot'],
@@ -351,7 +354,6 @@ export const bitfinex: ExchangeFile<ApiKey, 'code'> = {
       read: (frame: Hello | Told, line) =>
         Array.isArray(frame) ? news(frame, line) : hello(frame, line),
     },
-    account: bitfinexAccountSocket,
   },
 
   markets: () => pairs(false),
@@ -422,11 +424,15 @@ export const bitfinex: ExchangeFile<ApiKey, 'code'> = {
     checksum,
   }),
 
-  account: bitfinexAccount,
-
   atPractice: {
     markets: () => pairs(true),
     guess: undefined,
-    account: bitfinexPaperAccount,
   },
 }
+
+export const bitfinex: ExchangeFile<ApiKey, 'code'> =
+  /* @__PURE__ */ withAccount(bitfinexPrices, () => ({
+    account: bitfinexAccount,
+    sockets: { account: bitfinexAccountSocket },
+    atPractice: { account: bitfinexPaperAccount },
+  }))

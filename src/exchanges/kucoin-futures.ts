@@ -17,6 +17,7 @@
  * - Its European company has none of these. Prices are the same for everybody.
  */
 
+import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import {
   kucoinFuturesAccount,
@@ -46,7 +47,7 @@ import {
   watchBook,
 } from './kucoin-shared'
 import type { OlderCandle, OlderFrame } from './kucoin-shared'
-import type { ApiKey, ExchangeFile, News } from '../format'
+import type { ApiKey, ExchangeFile, PriceFile, News } from '../format'
 import type { Candle, FundingRate, Market, Ticker, Timeframe } from '../types'
 import type { KucoinBroker } from './kucoin-private'
 
@@ -191,113 +192,118 @@ const states = <T>(read: (raw: KucoinState) => T) =>
 
 const { '3m': _, '6h': __, '1M': ___, ...ITS_TIMEFRAMES } = TIMEFRAMES
 
-export const kucoinFutures: ExchangeFile<ApiKey | 'passphrase', KucoinBroker> =
-  {
-    id: 'kucoin-futures',
-    name: 'KuCoin Futures',
-    kinds: ['perp'],
-    // It has no test network. See `tryOut` of its account.
-    rest: () => 'https://api-futures.kucoin.com',
-    needsApp: { hears: ['watchTrades', 'watchBook'] },
-    budget: BUDGET,
-    refusal: refusal({ '200002': 'busy', '200003': 'unlisted' }),
-    dayInCoins: true,
-    sockets: {
-      prices: priceSocket('FUTURES'),
-      [FIGURES]: {
-        ...olderSocket(news),
-        url: () => handedOut('/api/v1/bullet-public'),
+/** Its prices alone, for an app that places no orders. */
+export const kucoinFuturesPrices: PriceFile = {
+  id: 'kucoin-futures',
+  name: 'KuCoin Futures',
+  kinds: ['perp'],
+  // It has no test network. See `tryOut` of its account.
+  rest: () => 'https://api-futures.kucoin.com',
+  needsApp: { hears: ['watchTrades', 'watchBook'] },
+  budget: BUDGET,
+  refusal: refusal({ '200002': 'busy', '200003': 'unlisted' }),
+  dayInCoins: true,
+  sockets: {
+    prices: priceSocket('FUTURES'),
+    [FIGURES]: {
+      ...olderSocket(news),
+      url: () => handedOut('/api/v1/bullet-public'),
+    },
+  },
+
+  markets: () => [
+    getNew('/instrument', { tradeType: 'FUTURES' }, 4, ({ list }) =>
+      list.flatMap(market),
+    ),
+  ],
+
+  timeframes: ITS_TIMEFRAMES,
+  candlesPerAsk: CANDLES,
+  candles: ({ id }, every, { limit, before }) =>
+    get(
+      '/api/v1/kline/query',
+      {
+        symbol: id,
+        granularity: minutes(every),
+        to: before === null ? undefined : before - 1,
       },
+      3,
+      (all: Array<KucoinCandle>) => all.slice(-limit).map(candle),
+    ),
+  watchCandles: ({ id }, every) =>
+    olderTopic(`/contractMarket/limitCandle:${id}_${TIMEFRAMES[every]}`),
+
+  ticker: ({ id }) => askPrice('FUTURES', id),
+  tickers: () => ({
+    asks: [states((raw) => ({ id: raw.symbol, ticker: state(raw) }))],
+    read: ([all]) => all,
+  }),
+  watchTicker: ({ id }) => ({
+    topics: [
+      ...topic('ticker', id).topics,
+      ...topic('best', id).topics,
+      ...topic('mark', id).topics,
+      ...olderTopic(`/contractMarket/snapshot:${id}`).topics,
+    ],
+    first: askPrice('FUTURES', id),
+  }),
+  trades: ({ id }) => askTrades('FUTURES', id),
+  watchTrades: ({ id }) => ({
+    ...topic('trade', id),
+    first: askTrades('FUTURES', id),
+  }),
+  book: ({ id }) => askBook('FUTURES', id),
+  watchBook: ({ id }) => watchBook(id),
+
+  fundingRates: () => ({
+    asks: [states(funding)],
+    read: ([all]) => all.flat(),
+  }),
+  pastFundingRatesPerAsk: PAYMENTS,
+  pastFundingRates: ({ id }, { before }) =>
+    get(
+      '/api/v1/contract/funding-rates',
+      {
+        symbol: id,
+        // At most one an hour, and never more than a hundred.
+        from: (before ?? Date.now()) - 60 * 24 * HOUR_MS,
+        to: before === null ? Date.now() : before - 1,
+      },
+      5,
+      (all) =>
+        all.map((raw: { fundingRate: number; timepoint: number }) => ({
+          rate: raw.fundingRate,
+          ts: raw.timepoint,
+        })),
+    ),
+  openInterest: ({ id }) =>
+    getNew(
+      '/open-interest',
+      { symbol: id },
+      10,
+      ([raw]: [{ openInterest: string; ts: number }]) => ({
+        openInterest: Number(raw.openInterest),
+        ts: raw.ts,
+      }),
+    ),
+  pastOpenInterest: ({ id }, hours) =>
+    getNew(
+      '/open-interest',
+      { symbol: id, interval: '1hour', pageSize: Math.min(hours, 200) },
+      10,
+      (all: Array<{ openInterest: string; ts: number }>) =>
+        all.map((raw) => ({
+          openInterest: Number(raw.openInterest),
+          ts: raw.ts,
+        })),
+    ),
+}
+
+export const kucoinFutures: ExchangeFile<ApiKey | 'passphrase', KucoinBroker> =
+  /* @__PURE__ */ withAccount(kucoinFuturesPrices, () => ({
+    account: kucoinFuturesAccount,
+    sockets: {
       ...kucoinFuturesAccountSocket,
       ...kucoinUnifiedSocket('FUTURES'),
     },
-
-    markets: () => [
-      getNew('/instrument', { tradeType: 'FUTURES' }, 4, ({ list }) =>
-        list.flatMap(market),
-      ),
-    ],
-
-    timeframes: ITS_TIMEFRAMES,
-    candlesPerAsk: CANDLES,
-    candles: ({ id }, every, { limit, before }) =>
-      get(
-        '/api/v1/kline/query',
-        {
-          symbol: id,
-          granularity: minutes(every),
-          to: before === null ? undefined : before - 1,
-        },
-        3,
-        (all: Array<KucoinCandle>) => all.slice(-limit).map(candle),
-      ),
-    watchCandles: ({ id }, every) =>
-      olderTopic(`/contractMarket/limitCandle:${id}_${TIMEFRAMES[every]}`),
-
-    ticker: ({ id }) => askPrice('FUTURES', id),
-    tickers: () => ({
-      asks: [states((raw) => ({ id: raw.symbol, ticker: state(raw) }))],
-      read: ([all]) => all,
-    }),
-    watchTicker: ({ id }) => ({
-      topics: [
-        ...topic('ticker', id).topics,
-        ...topic('best', id).topics,
-        ...topic('mark', id).topics,
-        ...olderTopic(`/contractMarket/snapshot:${id}`).topics,
-      ],
-      first: askPrice('FUTURES', id),
-    }),
-    trades: ({ id }) => askTrades('FUTURES', id),
-    watchTrades: ({ id }) => ({
-      ...topic('trade', id),
-      first: askTrades('FUTURES', id),
-    }),
-    book: ({ id }) => askBook('FUTURES', id),
-    watchBook: ({ id }) => watchBook(id),
-
-    fundingRates: () => ({
-      asks: [states(funding)],
-      read: ([all]) => all.flat(),
-    }),
-    pastFundingRatesPerAsk: PAYMENTS,
-    pastFundingRates: ({ id }, { before }) =>
-      get(
-        '/api/v1/contract/funding-rates',
-        {
-          symbol: id,
-          // At most one an hour, and never more than a hundred.
-          from: (before ?? Date.now()) - 60 * 24 * HOUR_MS,
-          to: before === null ? Date.now() : before - 1,
-        },
-        5,
-        (all) =>
-          all.map((raw: { fundingRate: number; timepoint: number }) => ({
-            rate: raw.fundingRate,
-            ts: raw.timepoint,
-          })),
-      ),
-    openInterest: ({ id }) =>
-      getNew(
-        '/open-interest',
-        { symbol: id },
-        10,
-        ([raw]: [{ openInterest: string; ts: number }]) => ({
-          openInterest: Number(raw.openInterest),
-          ts: raw.ts,
-        }),
-      ),
-    pastOpenInterest: ({ id }, hours) =>
-      getNew(
-        '/open-interest',
-        { symbol: id, interval: '1hour', pageSize: Math.min(hours, 200) },
-        10,
-        (all: Array<{ openInterest: string; ts: number }>) =>
-          all.map((raw) => ({
-            openInterest: Number(raw.openInterest),
-            ts: raw.ts,
-          })),
-      ),
-
-    account: kucoinFuturesAccount,
-  }
+  }))

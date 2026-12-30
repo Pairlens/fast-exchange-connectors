@@ -18,9 +18,10 @@
  * - It answers no address in the US, whoever asks.
  */
 
+import { withAccount } from '../core/connect'
 import { accountSocket, bybitAccount } from './bybit-account'
 import { get, plain, priceSocket, reads } from './bybit-shared'
-import type { ApiKey, ExchangeFile } from '../format'
+import type { ApiKey, ExchangeFile, PriceFile } from '../format'
 import type { Market } from '../types'
 
 type BybitPair = {
@@ -54,14 +55,14 @@ const market = ({ lotSizeFilter: size, ...raw }: BybitPair): Market => ({
   contractSize: 1,
 })
 
-export const bybit: ExchangeFile<ApiKey, 'code'> = {
+/** Its prices alone, for an app that places no orders. */
+export const bybitPrices: PriceFile = {
   ...reads('spot'),
   id: 'bybit',
   name: 'ByBit',
   kinds: ['spot'],
   sockets: {
     prices: priceSocket('spot'),
-    account: accountSocket('spot'),
   },
   markets: () => [
     get('/market/instruments-info', { category: 'spot' }, ({ list }) =>
@@ -81,5 +82,12 @@ export const bybit: ExchangeFile<ApiKey, 'code'> = {
           size: { step: '1' },
           contractSize: 1,
         },
-  account: bybitAccount('spot'),
 }
+
+export const bybit: ExchangeFile<ApiKey, 'code'> = /* @__PURE__ */ withAccount(
+  bybitPrices,
+  () => ({
+    account: bybitAccount('spot'),
+    sockets: { account: accountSocket('spot') },
+  }),
+)

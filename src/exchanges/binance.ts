@@ -19,6 +19,7 @@
  * - A connection may be sent five frames a second. One more and it hangs up.
  */
 
+import { withAccount } from '../core/connect'
 import { accountSocket, binanceAccount } from './binance-account'
 import {
   TIMEFRAMES,
@@ -35,7 +36,7 @@ import {
   wholeBook,
 } from './binance-shared'
 import type { BinanceDay } from './binance-shared'
-import type { ApiKey, ExchangeFile, Where } from '../format'
+import type { ApiKey, ExchangeFile, PriceFile, Where } from '../format'
 import type { Market } from '../types'
 
 type BinanceMarket = {
@@ -92,7 +93,8 @@ const lastTrades = (symbol: string) =>
     all.map(trade),
   )
 
-export const binance: ExchangeFile<ApiKey, 'code'> = {
+/** Its prices alone, for an app that places no orders. */
+export const binancePrices: PriceFile = {
   id: 'binance',
   name: 'Binance',
   kinds: ['spot'],
@@ -113,7 +115,6 @@ export const binance: ExchangeFile<ApiKey, 'code'> = {
           ? 'wss://stream.binance.us/stream'
           : 'wss://stream.binance.com/stream',
     ),
-    account: accountSocket,
   },
 
   refusal,
@@ -176,6 +177,10 @@ export const binance: ExchangeFile<ApiKey, 'code'> = {
     first: bookOf(id, 100, 5),
     whole: bookOf(id, LEVELS, 50),
   }),
-
-  account: binanceAccount,
 }
+
+export const binance: ExchangeFile<ApiKey, 'code'> =
+  /* @__PURE__ */ withAccount(binancePrices, () => ({
+    account: binanceAccount,
+    sockets: { account: accountSocket },
+  }))

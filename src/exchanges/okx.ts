@@ -25,6 +25,7 @@
  *   of its own.
  */
 
+import { withAccount } from '../core/connect'
 import {
   accountNews,
   companyOf,
@@ -35,7 +36,14 @@ import {
   refusal,
   signIn,
 } from './okx-account'
-import type { ApiKey, Ask, ExchangeFile, News, SocketRule } from '../format'
+import type {
+  ApiKey,
+  Ask,
+  ExchangeFile,
+  PriceFile,
+  News,
+  SocketRule,
+} from '../format'
 import type { Candle, Level, Market, Ticker, Trade } from '../types'
 
 type OkxMarket = {
@@ -190,7 +198,6 @@ const wholeBook = (raw: OkxBook) => ({
 function news({ arg, action, data = [] }: OkxFrame): Array<News> {
   if (!arg) return []
   const { channel, instId } = arg
-  if (isAccountTopic(channel)) return accountNews(channel, data)
   const on = `${channel}:${instId}`
   if (channel.startsWith('candle')) return [{ on, candles: data.map(candle) }]
   switch (channel) {
@@ -215,7 +222,13 @@ const spell = (op: string) => (args: Array<object>) => [
   JSON.stringify({ op, args }),
 ]
 
-const socket = (path: string): SocketRule => ({
+/** What the connections of an account do on top of that. */
+type Mine = {
+  signIn: NonNullable<SocketRule['signIn']>
+  hears: (channel: string, data: Array<any>) => Array<News>
+}
+
+const socket = (path: string, mine?: Mine): SocketRule => ({
   url: (where) => {
     const suffix = { eea: 'eea', us: 'us', global: '' }[companyOf(where)]
     return `wss://ws${suffix}${where.paper ? 'pap' : ''}.okx.com/ws/v5/${path}`
@@ -227,13 +240,15 @@ const socket = (path: string): SocketRule => ({
   pace: { frames: 20, perMs: 5_000 },
   join: spell('subscribe'),
   leave: spell('unsubscribe'),
-  signIn,
+  ...(mine ? { signIn: mine.signIn } : {}),
   read: (frame: OkxFrame | 'pong') => {
     if (frame === 'pong') return ['pong']
     const { event, arg, code, msg = '' } = frame
     switch (event) {
       case undefined:
-        return news(frame)
+        return mine && arg && isAccountTopic(arg.channel)
+          ? mine.hears(arg.channel, frame.data ?? [])
+          : news(frame)
       case 'login':
         return ['ready']
       case 'subscribe':
@@ -322,7 +337,8 @@ const TIMEFRAMES: ExchangeFile['timeframes'] = {
 
 const DEMO = { 'x-simulated-trading': '1' }
 
-export const okx: ExchangeFile<ApiKey | 'passphrase', 'code'> = {
+/** Its prices alone, for an app that places no orders. */
+export const okxPrices: PriceFile = {
   id: 'okx',
   name: 'OKX',
   kinds: ['spot', 'perp'],
@@ -335,7 +351,6 @@ export const okx: ExchangeFile<ApiKey | 'passphrase', 'code'> = {
   sockets: {
     public: socket('public'),
     business: socket('business'),
-    private: socket('private'),
   },
 
   refusal,
@@ -477,6 +492,15 @@ export const okx: ExchangeFile<ApiKey | 'passphrase', 'code'> = {
   }),
 
   appOnly: 'pastOpenInterest',
-
-  account: okxAccount,
 }
+
+const mine: Mine = { signIn, hears: accountNews }
+
+export const okx: ExchangeFile<ApiKey | 'passphrase', 'code'> =
+  /* @__PURE__ */ withAccount(okxPrices, () => ({
+    account: okxAccount,
+    sockets: {
+      business: socket('business', mine),
+      private: socket('private', mine),
+    },
+  }))

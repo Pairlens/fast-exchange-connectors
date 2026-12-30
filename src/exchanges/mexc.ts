@@ -23,6 +23,7 @@
  * - A book by request ends after so many levels, and its stream does not.
  */
 
+import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import { mexcAccount, mexcAccountSocket } from './mexc-account'
 import {
@@ -42,6 +43,7 @@ import type {
   Ask,
   BookNews,
   ExchangeFile,
+  PriceFile,
   News,
   Topic,
 } from '../format'
@@ -239,7 +241,8 @@ const PER_ASK = 500
 /** The longest month. One of 30 days would leave some of them out. */
 const MONTH_MS = 31 * TIMEFRAME_MS['1d']
 
-export const mexc: ExchangeFile<ApiKey, 'code'> = {
+/** Its prices alone, for an app that places no orders. */
+export const mexcPrices: PriceFile = {
   id: 'mexc',
   name: 'MEXC',
   kinds: ['spot'],
@@ -250,7 +253,6 @@ export const mexc: ExchangeFile<ApiKey, 'code'> = {
   budget: { weight: 300, perMs: 10_000 },
   sockets: {
     prices: socket(() => 'wss://wbs-api.mexc.com/ws', news),
-    account: mexcAccountSocket,
   },
   refusal,
 
@@ -289,7 +291,7 @@ export const mexc: ExchangeFile<ApiKey, 'code'> = {
   candlesPerAsk: PER_ASK,
   writesQuiet: true,
   candles: ({ id }, every, { limit, before }) => {
-    const about = `/klines?${named(id)}&interval=${mexc.timeframes[every]}`
+    const about = `/klines?${named(id)}&interval=${mexcPrices.timeframes[every]}`
     const read = (all: Array<MexcCandle>) => all.map(candle)
     if (before === null) return get(`${about}&limit=${limit}`, 1, read)
     const from =
@@ -325,6 +327,9 @@ export const mexc: ExchangeFile<ApiKey, 'code'> = {
     first: bookOf(id, 100),
     whole: bookOf(id, 1_000),
   }),
-
-  account: mexcAccount,
 }
+
+export const mexc: ExchangeFile<ApiKey, 'code'> = /* @__PURE__ */ withAccount(
+  mexcPrices,
+  () => ({ account: mexcAccount, sockets: { account: mexcAccountSocket } }),
+)

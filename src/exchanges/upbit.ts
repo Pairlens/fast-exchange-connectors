@@ -19,6 +19,7 @@
  *   whole question for a currency that this one of its exchanges does not have.
  */
 
+import { withAccount } from '../core/connect'
 import { upbitAccount } from './upbit-account'
 import { upbitHost } from './upbit-hosts'
 import { coinOf, idOf, momentOf, refusal } from './upbit-shared'
@@ -27,6 +28,7 @@ import type {
   Ask,
   BookNews,
   ExchangeFile,
+  PriceFile,
   News,
   Stream,
 } from '../format'
@@ -286,7 +288,8 @@ const askTrades = (id: string): Ask<Array<Trade>> =>
 const EVERYTHING = '/market/all'
 type Listed = { market: string }
 
-export const upbit: ExchangeFile<ApiKey, never> = {
+/** Its prices alone, for an app that places no orders. */
+export const upbitPrices: PriceFile = {
   id: 'upbit',
   name: 'Upbit',
   kinds: ['spot'],
@@ -347,6 +350,9 @@ export const upbit: ExchangeFile<ApiKey, never> = {
       book(raw),
     ),
   watchBook: ({ id }) => ({ ...hear('orderbook', id), keep: LEVELS }),
-
-  account: upbitAccount,
 }
+
+export const upbit: ExchangeFile<ApiKey, never> = /* @__PURE__ */ withAccount(
+  upbitPrices,
+  () => ({ account: upbitAccount }),
+)

@@ -25,8 +25,6 @@ function compile() {
   const options = {
     noEmit: 'false',
     declaration: 'true',
-    sourceMap: 'true',
-    inlineSources: 'true',
     outDir: DIST,
     rootDir: 'src',
   }

@@ -29,6 +29,15 @@ TypeScript finds each of them for you, and the table below says what it was.
   others from hearing.
 - **Every error of a watch is an `ExchangeError`**, with a `kind`. A socket that did not open
   gave a plain one before. What a web page may not hear is `needs-app` and not `refused`.
+- **Prices without the code for orders.** Every exchange comes twice: `okx` with everything,
+  and `okxPrices` for an app that shows prices and places no orders. One exchange is 17 to 20 KB
+  in a page then, and not 32 to 52 KB.
+- **Less work for each message.** A message about an order book takes KuCoin Futures 14 times
+  less time than before, and OKX Futures, Kraken and Kraken Futures less than half. A side of a
+  book on which nothing happened is the same list as before, so an app may compare the two and
+  draw nothing.
+- **A smaller package**: 318 KB to download and not 780 KB. The source maps are gone. The code is
+  as TypeScript leaves it, with its comments, so you can still read it and step through it.
 - **The kind of key is in the types.** `createExchange(okx).connect` asks for a passphrase and
   `createExchange(binance).connect` does not.
 - **A size of a position is exact.** It is text like every other size, so it can go into the
@@ -52,6 +61,9 @@ TypeScript finds each of them for you, and the table below says what it was.
 | `size` of a position, a number                       | text                                                                 |
 | `onTrouble`                                          | `onError`                                                            |
 | `mayPass`, `SPAN_MS`, `TroubleKind`                  | `isTemporary`, `TIMEFRAME_MS`, `ErrorKind`                           |
+
+For those who write an exchange of their own: the account goes in with `withAccount`, and an
+exchange that sends gzip files says so with `unpack: unzip` on its socket.
 
 ## 0.1.1
 

@@ -6,11 +6,31 @@
  * that long becomes text before it is parsed.
  */
 
-const LONG = /\d{16}/
+const TOO_LONG = 16
 const LONG_VALUE = /([:[,]\s*)(-?\d{16,})(?=\s*[,}\]])/g
 
+/** The codes of 0 and 9. */
+const isDigit = (code: number): boolean => code >= 48 && code <= 57
+
+/**
+ * Whether so many digits stand in a row somewhere. They have to cover every
+ * sixteenth place, so only those are looked at. Every message comes by here, and
+ * in Chrome and Node a search for them takes as long as reading the message does.
+ */
+export function hasLong(text: string): boolean {
+  for (let at = TOO_LONG - 1; at < text.length; at += TOO_LONG) {
+    if (!isDigit(text.charCodeAt(at))) continue
+    let first = at
+    let last = at
+    while (isDigit(text.charCodeAt(first - 1))) first--
+    while (isDigit(text.charCodeAt(last + 1))) last++
+    if (last - first + 1 >= TOO_LONG) return true
+  }
+  return false
+}
+
 export function readJson(text: string): unknown {
-  if (!LONG.test(text)) return JSON.parse(text)
+  if (!hasLong(text)) return JSON.parse(text)
   try {
     return JSON.parse(text.replace(LONG_VALUE, '$1"$2"'))
   } catch {

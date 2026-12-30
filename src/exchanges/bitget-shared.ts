@@ -372,7 +372,6 @@ export const socket = (
   // 4096 letters at a time, and ten messages a second.
   perFrame: 20,
   pace: { frames: 8, perMs: 1_000 },
-  ...(door === 'private' ? { signIn } : {}),
   join: spell('subscribe'),
   leave: spell('unsubscribe'),
   read: (frame: BitgetFrame | 'pong') => {
@@ -386,3 +385,9 @@ export const socket = (
     return data ? read(frame as Required<BitgetFrame>, on) : []
   },
 })
+
+/** The connection of an account. */
+export const ownSocket = (
+  generation: 'v2' | 'v3',
+  read: (frame: Required<BitgetFrame>, on: string) => Array<News>,
+): SocketRule => ({ ...socket(generation, 'private', read), signIn })

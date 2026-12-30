@@ -16,6 +16,7 @@
  * - No web page may read what it answers.
  */
 
+import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import { kucoinAccount, kucoinAccountSocket } from './kucoin-account'
 import { kucoinUnifiedSocket } from './kucoin-unified'
@@ -44,7 +45,7 @@ import {
   watchBook,
 } from './kucoin-shared'
 import type { KucoinPrice, OlderCandle, OlderFrame } from './kucoin-shared'
-import type { ApiKey, ExchangeFile, News } from '../format'
+import type { ApiKey, ExchangeFile, PriceFile, News } from '../format'
 import type { Market } from '../types'
 import type { KucoinBroker } from './kucoin-private'
 
@@ -100,7 +101,8 @@ function news({ topic: on = '', data }: OlderFrame): Array<News> {
   ]
 }
 
-export const kucoin: ExchangeFile<ApiKey | 'passphrase', KucoinBroker> = {
+/** Its prices alone, for an app that places no orders. */
+export const kucoinPrices: PriceFile = {
   id: 'kucoin',
   name: 'KuCoin',
   kinds: ['spot'],
@@ -116,8 +118,6 @@ export const kucoin: ExchangeFile<ApiKey | 'passphrase', KucoinBroker> = {
       ...olderSocket(news),
       url: () => handedOut('/api/v1/bullet-public'),
     },
-    ...kucoinAccountSocket,
-    ...kucoinUnifiedSocket('SPOT'),
   },
 
   markets: () => [
@@ -187,6 +187,10 @@ export const kucoin: ExchangeFile<ApiKey | 'passphrase', KucoinBroker> = {
   }),
   book: ({ id }) => askBook('SPOT', id),
   watchBook: ({ id }) => watchBook(id),
-
-  account: kucoinAccount,
 }
+
+export const kucoin: ExchangeFile<ApiKey | 'passphrase', KucoinBroker> =
+  /* @__PURE__ */ withAccount(kucoinPrices, () => ({
+    account: kucoinAccount,
+    sockets: { ...kucoinAccountSocket, ...kucoinUnifiedSocket('SPOT') },
+  }))

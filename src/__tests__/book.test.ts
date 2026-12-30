@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'bun:test'
 import { BookKeeper } from '../core/book'
 import type { BookNews } from '../format'
+import type { Book } from '../types'
 
 const whole = (seq?: number): BookNews => ({
   whole: true,
@@ -51,6 +52,34 @@ describe('a book', () => {
       [99.5, 7],
       [99, 1],
     ])
+  })
+
+  it('hands out the same list again for a side nothing happened on', () => {
+    const keeper = new BookKeeper()
+    keeper.take(whole())
+    const before = keeper.top(10)
+    keeper.take(bid(100, 5))
+    const after = keeper.top(10)
+    expect(after.asks).toBe(before.asks)
+    expect(after.bids).not.toBe(before.bids)
+    keeper.take({ bids: [], asks: [], gone: [[], [0]] })
+    expect(keeper.top(10).bids).toBe(after.bids)
+    expect(keeper.top(10).asks).toEqual([[102, 1]])
+  })
+
+  it('counts contracts in coins, and adds up what the exchange said', () => {
+    const [first, ...rest] = whole().bids
+    const said = { ...whole(), bids: [first, ...rest], checksum: 6 }
+    const sizes = ({ bids }: Pick<Book, 'bids'>) => bids.map(([, size]) => size)
+    const sum = (book: Pick<Book, 'bids'>) =>
+      sizes(book).reduce((all, size) => all + size)
+    for (const rule of [{}, { checksum: sum }]) {
+      const keeper = new BookKeeper(rule, 0.001)
+      expect(keeper.take(said)).toBe('in')
+      expect(sizes(keeper.top(10))).toEqual([0.002, 0.001, 0.003])
+      expect(keeper.take({ ...bid(100, 3), checksum: 7 })).toBe('in')
+      expect(sizes(keeper.top(2))).toEqual([0.003, 0.001])
+    }
   })
 
   it('does not change under whoever has it', () => {
