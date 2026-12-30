@@ -17,7 +17,7 @@ const rows = readme
   .filter((line) => /^\|.*`[a-z]/.test(line))
   .slice(1)
   .map((line) => line.split('|').map((cell) => cell.trim()))
-  .map(([, , imports, markets, page, practice]) => ({
+  .map(([, , , imports, markets, page, practice]) => ({
     imports: [...imports.matchAll(/`([^`]+)`/g)].map(([, path]) => path),
     markets,
     page: page.replace(/ \[\d\]$/, ''),
