@@ -32,10 +32,10 @@ import {
   watchTrades,
 } from './kraken-shared'
 import { refusal } from './kraken-refusal'
-import type { Ask, ExchangeFile } from '../format'
+import type { ApiKey, Ask, ExchangeFile } from '../format'
 import type {
   Candle,
-  Funding,
+  FundingRate,
   Level,
   Market,
   Side,
@@ -156,7 +156,7 @@ const ticker = (raw: KrakenTicker, ts: number): Partial<Ticker> => ({
   high24h: above0(raw.high24h),
   low24h: above0(raw.low24h),
   volume24h: raw.vol24h,
-  worth24h: raw.volumeQuote,
+  quoteVolume24h: raw.volumeQuote,
   change24h: raw.change24h,
   mark: above0(raw.markPrice),
   index: above0(raw.indexPrice),
@@ -175,7 +175,7 @@ const trade = (raw: KrakenTrade): Trade => ({
 
 const HOUR = 3_600_000
 
-const funding = (raw: KrakenTicker, ts: number): Funding => ({
+const funding = (raw: KrakenTicker, ts: number): FundingRate => ({
   id: raw.symbol,
   rate: raw.relativeFundingRate,
   everyHours: 1,
@@ -210,13 +210,13 @@ const allTickers = <T>(
 const placesOf = ({ own }: Market) =>
   own ? { price: Number(own.pricePlaces), size: Number(own.sizePlaces) } : null
 
-export const krakenFutures: ExchangeFile = {
+export const krakenFutures: ExchangeFile<ApiKey, never> = {
   id: 'kraken-futures',
   name: 'Kraken Futures',
   kinds: ['perp'],
   // Its practice site closed in July 2026.
   rest: () => 'https://futures.kraken.com',
-  needsApp: true,
+  needsApp: { hears: ['watchTicker', 'watchTrades', 'watchBook'] },
   budget: { weight: 20, perMs: 10_000 },
   sockets: {
     prices: priceSocket(PRICES, 'derivatives'),
@@ -300,10 +300,10 @@ export const krakenFutures: ExchangeFile = {
     ),
   watchBook: watchBook('prices', placesOf),
 
-  fundings: () => allTickers(funding),
+  fundingRates: () => allTickers(funding),
   // A year of them, whatever is asked for.
-  pastFundingsPerAsk: 8_760,
-  pastFundings: ({ id }, { limit, before }) =>
+  pastFundingRatesPerAsk: 8_760,
+  pastFundingRates: ({ id }, { limit, before }) =>
     get(
       `${rules}/historical-funding-rates`,
       { symbol: id },

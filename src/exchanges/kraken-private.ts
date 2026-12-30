@@ -40,8 +40,9 @@ import type {
   Signature,
   SocketAddress,
   SocketRule,
+  Trigger,
 } from '../format'
-import type { Key, OrderState, Side, Trigger } from '../types'
+import type { Key, OrderState, Side } from '../types'
 import type { AssetClass, KrakenFrame } from './kraken-shared'
 
 const HOME = 'https://api.kraken.com'
@@ -143,7 +144,7 @@ export const mayDo = (needed: Array<string>) => () =>
 
 /** What both accounts have in common. */
 export const COMMON = {
-  keyFields: ['apiKey', 'secret'],
+  keyFields: ['apiKey', 'secret'] as const,
   keyTrouble: secretTrouble,
   sign,
   inTurn: true,

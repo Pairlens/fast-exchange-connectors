@@ -239,7 +239,7 @@ describe('Kraken', () => {
       high24h: 49247.9,
       low24h: 47684,
       volume24h: 3079.96856156,
-      worth24h: expect.closeTo(149_108_361.99, 1),
+      quoteVolume24h: expect.closeTo(149_108_361.99, 1),
       change24h: -0.95,
       mark: null,
       index: null,
@@ -380,7 +380,7 @@ describe('Kraken Futures', () => {
       high24h: 49253,
       low24h: 47683,
       volume24h: 6147.6472,
-      worth24h: 297557607.5388,
+      quoteVolume24h: 297557607.5388,
       change24h: -1.19,
       mark: 48124.70973349345,
       index: 48122.04,
@@ -389,13 +389,13 @@ describe('Kraken Futures', () => {
       openInterest: 2772.0756,
       ts: 1_798_586_033_070,
     })
-    const fundings = await exchange.fundings()
-    expect(fundings.find(({ id }) => id === 'PF_XBTUSD')).toMatchObject({
+    const fundingRates = await exchange.fundingRates()
+    expect(fundingRates.find(({ id }) => id === 'PF_XBTUSD')).toMatchObject({
       rate: 5.31770833333e-7,
       everyHours: 1,
       nextAt: 1_798_588_800_000,
     })
-    expect(await exchange.pastFundings(BTC_PERP, 2)).toEqual([
+    expect(await exchange.pastFundingRates(BTC_PERP, 2)).toEqual([
       { rate: 7.846070833333e-6, ts: 1_798_581_600_000 },
       { rate: 5.31770833333e-7, ts: 1_798_585_200_000 },
     ])
@@ -462,7 +462,7 @@ describe('Kraken Futures', () => {
     ])
     expect(tickers.at(-1)).toMatchObject({
       last: 48134,
-      worth24h: 296991335.05550003,
+      quoteVolume24h: 296991335.05550003,
       change24h: -1.13,
       mark: 48134.9062195915,
       funding: 5.31770833333e-7,

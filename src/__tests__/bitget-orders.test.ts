@@ -16,7 +16,7 @@ import type { AccountOrder, Market, Order } from '../types'
 const key = { apiKey: 'my-key', secret: 'my-secret', passphrase: 'my-words' }
 const ID = '6d1b345e-2821-40e2-ad83-4ecb18a06876'
 /** What it has room for. */
-const SHORT = ID.slice(0, 32)
+const SHORT = '0c36552e99ca6dc25ef50593de88f753'
 const API = 'https://api.bitget.com'
 const SPOT = '/api/v2/spot'
 const V3 = '/api/v3/trade'
@@ -77,7 +77,7 @@ const around = (price: string) => ({
 })
 
 const limit = {
-  id: ID,
+  clientOrderId: ID,
   mode: 'live',
   market: btc,
   side: 'buy',
@@ -86,8 +86,8 @@ const limit = {
   size: { coins: '0.01' },
 } as const
 const { price: _, ...market } = { ...limit, type: 'market' } as const
-const stop = { kind: 'stop', price: '45000' } as const
-const target = { kind: 'target', price: '60000' } as const
+const stop = { stop: '45000' } as const
+const target = { target: '60000' } as const
 
 /** What is asked of either kind of account, in the words of both. */
 type Case = [name: string, order: Order, classic: object, unified: object]
@@ -387,7 +387,7 @@ describe('a stop at Bitget', () => {
     ],
     [
       'that buys once the price has risen',
-      { ...limit, price: '60500', trigger: { ...stop, price: '60000' } },
+      { ...limit, price: '60500', trigger: { stop: '60000' } },
       {
         ...plan,
         triggerPrice: '60000',
@@ -549,7 +549,11 @@ describe('an account at Bitget', () => {
           .answer('/orderInfo?orderId=121211', ok([row(classic)]))
           .answer('/order-info?orderId=121211', ok(orderRow(together)))
         const found = await account.order(btc, { id: '121211' })
-        expect(found).toMatchObject({ id: '121211', ownId: SHORT, ...expected })
+        expect(found).toMatchObject({
+          id: '121211',
+          clientOrderId: SHORT,
+          ...expected,
+        })
       }
     })
   }
@@ -602,7 +606,7 @@ describe('an account at Bitget', () => {
     expect(find('778')).toMatchObject({ trigger: target })
     expect(find('779')).toMatchObject({
       side: 'buy',
-      trigger: { kind: 'stop', price: '51000' },
+      trigger: { stop: '51000' },
     })
     expect(requests()).toHaveLength(5)
   })
@@ -631,8 +635,7 @@ describe('an account at Bitget', () => {
         id: '778',
         type: 'limit',
         price: '44900',
-        trigger: stop,
-        otherTrigger: target,
+        trigger: { ...stop, ...target },
       },
     ])
   })
@@ -687,7 +690,7 @@ describe('an account at Bitget', () => {
         )
       expect(await account.order(btc, { id: '777' })).toMatchObject({
         id: '777',
-        ownId: SHORT,
+        clientOrderId: SHORT,
         side: 'sell',
         state: 'filled',
         filled: '0.01',
@@ -713,7 +716,7 @@ describe('an account at Bitget', () => {
         .answer('/cancel-order', NOT_THERE)
         .answer('/cancel-plan-order', ok({ result: 'success' }))
         .answer('/cancel-strategy-order', ok({ orderId: '777' }))
-      expect(await account.cancelOrder(btc, '777')).toMatchObject({
+      expect(await account.cancelOrder(btc, { id: '777' })).toMatchObject({
         state: 'cancelled',
       })
       expect(requests()).toEqual(
@@ -741,7 +744,7 @@ describe('an account at Bitget', () => {
       .answer('/orderInfo', ok([]))
       .answer('/current-plan-order', ok({ orderList: [] }))
       .answer('/history-plan-order', ok({ orderList: [] }))
-    expect(await account.cancelOrder(btc, '777')).not.toMatchObject({
+    expect(await account.cancelOrder(btc, { id: '777' })).not.toMatchObject({
       state: 'cancelled',
     })
   })
@@ -947,7 +950,7 @@ describe('what an account at Bitget hears', () => {
         ],
       )
       expect(heard.at(-1)).toMatchObject({
-        ownId: SHORT,
+        clientOrderId: SHORT,
         averagePrice: '48999.5',
         fee: { amount: '0.00001', currency: 'BTC' },
       })

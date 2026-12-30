@@ -60,7 +60,7 @@ const account = practice.connect({
 })
 
 const answer = await account.placeOrder({
-  id: 'my-first-order',
+  clientOrderId: 'my-first-order',
   mode: 'paper',
   market: { base: 'BTC', quote: 'USDC' },
   side: 'buy',
@@ -134,13 +134,13 @@ Each has an address of its own to import from, such as `@pairlens/fast-exchange-
 
 ## Everything it does
 
-| Of an exchange                                                 |                                                   |
-| -------------------------------------------------------------- | ------------------------------------------------- |
-| `markets`, `market`, `events`                                  | what it lists, with the steps of prices and sizes |
-| `candles`, `ticker`, `tickers`, `book`, `trades`               | asked once                                        |
-| `fundings`, `pastFundings`, `openInterest`, `pastOpenInterest` | of perpetuals                                     |
-| `watchCandles`, `watchTicker`, `watchTrades`, `watchBook`      | live, until you call what they return             |
-| `connect`                                                      | gives you somebody's account                      |
+| Of an exchange                                                         |                                                   |
+| ---------------------------------------------------------------------- | ------------------------------------------------- |
+| `markets`, `market`, `events`                                          | what it lists, with the steps of prices and sizes |
+| `candles`, `ticker`, `tickers`, `book`, `trades`                       | asked once                                        |
+| `fundingRates`, `pastFundingRates`, `openInterest`, `pastOpenInterest` | of perpetuals                                     |
+| `watchCandles`, `watchTicker`, `watchTrades`, `watchBook`              | live, until you call what they return             |
+| `connect`                                                              | gives you somebody's account                      |
 
 | Of an account                                      |                                                                            |
 | -------------------------------------------------- | -------------------------------------------------------------------------- |
@@ -150,11 +150,11 @@ Each has an address of its own to import from, such as `@pairlens/fast-exchange-
 | `balances`, `positions`, `leverage`, `setLeverage` | what is in it                                                              |
 | `watchOrders`, `watchBalances`                     | live                                                                       |
 
-What an exchange does not have is an error too, and it says what is missing. Nothing is made up instead. The types carry the rest of the documentation: rest on a name in your editor.
+What an exchange does not have is an error too, and it says what is missing. Nothing is made up instead. `exchange.has` says it beforehand, also what a web page gets: `if (exchange.has.fundingRates) …`. The types carry the rest of the documentation: rest on a name in your editor.
 
 ## What it promises
 
-- **Nothing is added to your orders.** No broker code, no referral and no fee of ours. Tests read what leaves.
+- **Nothing is added to your orders.** No broker code, no referral and no fee of ours. Tests read what leaves. If you are in the broker program of an exchange, you can [set a mark of your own](docs/brokers.md). It is off until you do.
 - **An order says everything, or it does not leave.** Paper or live, coins or contracts or money, market or limit. Nothing is guessed and nothing is rounded. `fitPrice` and `fitSize` round for you when you ask them to, before the order.
 - **Prices and sizes are text.** A computer's 0.1 + 0.2 has no place in an order.
 - **Your key stays with you.** It signs, and it is in no message, no error and no address.

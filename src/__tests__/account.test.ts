@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { createAccount } from '../core/account'
 import { createExchange } from '../core/exchange'
-import { ExchangeError } from '../errors'
+import { ExchangeError, asExchangeError } from '../errors'
 import {
   FakeNet,
   market,
@@ -43,7 +43,7 @@ function start(more: Partial<AccountFile> = {}, list: Array<Market> = [A]) {
 }
 
 const limit = (more: object = {}): Order => ({
-  id: '1',
+  clientOrderId: '1',
   mode: 'live',
   market: A,
   side: 'buy',
@@ -72,7 +72,7 @@ describe('an order', () => {
       id: '77',
       filled: null,
       averagePrice: null,
-      butNot: null,
+      exitsRefused: null,
     })
     expect(placed()).toEqual([
       {
@@ -111,11 +111,11 @@ describe('an order', () => {
     const { net, account, placed } = start({
       worstPrice: { market: 0.05, trigger: 0.1 },
     })
-    net.answer('/place', { id: '77', butNot: 'No stop here' })
+    net.answer('/place', { id: '77', exitsRefused: 'No stop here' })
     const answer = await account.placeOrder(
       limit({ exits: { stop: '9', target: '12' } }),
     )
-    expect(answer).toMatchObject({ butNot: 'No stop here' })
+    expect(answer).toMatchObject({ exitsRefused: 'No stop here' })
     expect(placed()[0].exits).toEqual([
       { kind: 'target', trigger: '12', price: '10.8' },
       { kind: 'stop', trigger: '9', price: '8.1' },
@@ -129,7 +129,7 @@ describe('an order', () => {
     net
       .answer('/place', { id: '77' })
       .answer('/book', { bids: [[9.9, 1]], asks: [[10.1, 1]] })
-    const stop = { kind: 'stop', price: '9' }
+    const stop = { stop: '9' }
     await account.placeOrder(atMarket())
     await account.placeOrder(atMarket({ side: 'sell' }))
     await account.placeOrder(atMarket({ side: 'sell', trigger: stop }))
@@ -142,7 +142,7 @@ describe('an order', () => {
       .answer('/place', { id: '77' })
       .answer('/book', { bids: [[9.9, 1]], asks: [[10.1, 1]] })
     const send = (side: string, kind: string, price: string) =>
-      why(account, atMarket({ side, trigger: { kind, price } }))
+      why(account, atMarket({ side, trigger: { [kind]: price } }))
     expect(await send('sell', 'stop', '9')).toBe('accepted')
     expect(await send('sell', 'target', '11')).toBe('accepted')
     expect(await send('buy', 'stop', '11')).toBe('accepted')
@@ -301,7 +301,8 @@ describe('an order that is not clear', () => {
   const cases: Array<[string, object, string]> = [
     ['for another account', { mode: 'paper' }, 'for a paper account'],
     ['without a mode', { mode: undefined }, 'live or paper'],
-    ['without an id', { id: '' }, 'an id of its own'],
+    ['without an id', { clientOrderId: '' }, 'an id of its own'],
+    ['with the id in another field', { id: '7' }, 'no field called id'],
     ['with a field nobody knows', { reduce_only: true }, 'reduce_only'],
     [
       'with a size in two units',
@@ -323,7 +324,7 @@ describe('an order that is not clear', () => {
     ['with a side of its own', { side: 'long' }, 'buys or sells'],
     ['at market with a price', { type: 'market' }, 'no price of its own'],
     ['of a kind nobody knows', { type: 'stop' }, 'market or a limit'],
-    ['with exits that close nothing', { exits: {} }, 'Neither a stop'],
+    ['with exits that close nothing', { exits: {} }, 'here is neither'],
     [
       'with exits on one that closes',
       { exits: { stop: '9' }, reduceOnly: true },
@@ -331,14 +332,10 @@ describe('an order that is not clear', () => {
     ],
     [
       'with a trigger and post only',
-      { trigger: { kind: 'stop', price: '9' }, postOnly: true },
+      { trigger: { stop: '9' }, postOnly: true },
       'post only',
     ],
-    [
-      'with a trigger nobody knows',
-      { trigger: { kind: 'sl', price: '9' } },
-      'a stop or a target',
-    ],
+    ['with a trigger nobody knows', { trigger: { sl: '9' } }, 'and has no sl'],
     [
       'on no market of this exchange',
       { market: { base: 'B', quote: 'USD' } },
@@ -355,7 +352,7 @@ describe('an order that is not clear', () => {
 })
 
 describe('where a trigger may only close', () => {
-  const stop = { trigger: { kind: 'stop', price: '9' } }
+  const stop = { trigger: { stop: '9' } }
 
   it('one that would open goes nowhere, and says what to do', async () => {
     const { account, placed } = start({ triggersClose: true })
@@ -374,34 +371,38 @@ describe('where a trigger may only close', () => {
 })
 
 describe('a stop and a target as one order', () => {
-  const stop = { kind: 'stop', price: '9' }
-  const target = { kind: 'target', price: '12' }
+  const stop = { stop: '9' }
+  const target = { target: '12' }
   const pair = (more: object = {}) =>
-    atMarket({ side: 'sell', trigger: stop, otherTrigger: target, ...more })
+    atMarket({ side: 'sell', trigger: { ...stop, ...target }, ...more })
 
   it('leaves with both prices, whichever is said first', async () => {
     const { net, account, placed } = start({ takesPairs: true })
     net.answer('/place', { id: '7' })
     expect(await why(account, pair())).toBe('accepted')
-    expect(
-      await why(account, pair({ trigger: target, otherTrigger: stop })),
-    ).toBe('accepted')
+    expect(await why(account, pair({ trigger: { ...target, ...stop } }))).toBe(
+      'accepted',
+    )
     expect(
       placed().map(({ trigger, otherTrigger }) => [trigger, otherTrigger]),
     ).toEqual([
-      [stop, target],
-      [target, stop],
+      [
+        { kind: 'stop', price: '9' },
+        { kind: 'target', price: '12' },
+      ],
+      [
+        { kind: 'stop', price: '9' },
+        { kind: 'target', price: '12' },
+      ],
     ])
   })
 
   it.each([
-    ['of two stops', { otherTrigger: { ...target, kind: 'stop' } }],
     ['the wrong way round', { side: 'buy' }],
-    ['with one half', { trigger: undefined }],
     ['at a limit', { type: 'limit', price: '8' }],
     [
       'with a price between two steps',
-      { otherTrigger: { ...target, price: '12.05' } },
+      { trigger: { ...stop, target: '12.05' } },
     ],
   ])('goes nowhere %s', async (_, more) => {
     const { account, placed } = start({ takesPairs: true })
@@ -428,6 +429,7 @@ describe('an answer that got lost', () => {
       name: 'Pretend',
       file: pretendAccount(more),
       key: { word: 'secret' },
+      where: { region: null, paper: false, broker: null },
       mode: 'live',
       kinds: ['spot', 'perp'],
       sign: async ({ to }) => ({ to }),
@@ -443,6 +445,7 @@ describe('an answer that got lost', () => {
       },
       trouble: (kind, message, more) =>
         new ExchangeError(kind, 'pretend', message, more),
+      broken: (error) => asExchangeError(error, 'pretend', 'Gone'),
       refusal: () => null,
       named: async () => [A],
       find: async () => A,
@@ -549,9 +552,11 @@ describe('a cancel', () => {
   it('says what became of it', async () => {
     const { net, account } = start()
     net.answer('/cancel', {})
-    expect(await account.cancelOrder(A, '77')).toEqual({ state: 'cancelled' })
+    expect(await account.cancelOrder(A, { id: '77' })).toEqual({
+      state: 'cancelled',
+    })
     net.answer('/cancel', new Response('Order not found', { status: 400 }))
-    expect(await account.cancelOrder(A, '77')).toMatchObject({
+    expect(await account.cancelOrder(A, { id: '77' })).toMatchObject({
       state: 'refused',
       error: { said: 'Order not found' },
     })
@@ -566,11 +571,11 @@ describe('a cancel', () => {
     net
       .answer('/cancel', lost)
       .answer('/order', { order: { ...order, state: 'cancelled' } })
-    expect((await account.cancelOrder(A, '77')).state).toBe('cancelled')
+    expect((await account.cancelOrder(A, { id: '77' })).state).toBe('cancelled')
     net.answer('/order', { order: { ...order, state: 'open' } })
-    expect((await account.cancelOrder(A, '77')).state).toBe('refused')
+    expect((await account.cancelOrder(A, { id: '77' })).state).toBe('refused')
     net.answer('/order', lost)
-    expect((await account.cancelOrder(A, '77')).state).toBe('unknown')
+    expect((await account.cancelOrder(A, { id: '77' })).state).toBe('unknown')
   })
 })
 
@@ -864,8 +869,8 @@ describe('an order that went on under a number nobody said', () => {
     net.answer('/order?', { order: stop }).answer('/after?', { order: after })
     expect(await account.order(A, { id: '1' })).toMatchObject({
       id: '1',
-      ownId: 'own-1',
-      trigger: { kind: 'stop', price: '9' },
+      clientOrderId: 'own-1',
+      trigger: { stop: '9' },
       state: 'filled',
       averagePrice: '8.9',
     })
@@ -885,7 +890,7 @@ describe('an order that went on under a number nobody said', () => {
     })
     expect(await account.order(A, { id: '1' })).toMatchObject({
       id: '1',
-      trigger: { kind: 'stop', price: '9' },
+      trigger: { stop: '9' },
       state: 'filled',
       averagePrice: '8.9',
     })
@@ -908,7 +913,7 @@ describe('an order that went on under a number nobody said', () => {
     net.answer('/waiting', stop).answer('/price', 10)
     expect(await account.order(A, { id: '1' })).toMatchObject({
       state: 'open',
-      trigger: { kind: 'stop' },
+      trigger: { stop: '9' },
     })
   })
 
@@ -939,7 +944,9 @@ describe('an order that went on under a number nobody said', () => {
       .answer('/after?', { order: { ...after, state: 'open', filled: '0' } })
       .answer('/cancel?1', { ok: false })
       .answer('/cancel?9', { ok: true })
-    expect(await account.cancelOrder(A, '1')).toEqual({ state: 'cancelled' })
+    expect(await account.cancelOrder(A, { id: '1' })).toEqual({
+      state: 'cancelled',
+    })
   })
 })
 
@@ -1146,7 +1153,7 @@ describe('an account that has to be asked (Upbit)', () => {
     // It was over before anybody could see it in the list.
     expect(heard.at(-1)).toMatchObject({ id: '77', state: 'filled' })
     expect(times('/open')).toBe(2)
-    await account.cancelOrder(A, '78')
+    await account.cancelOrder(A, { id: '78' })
     await until(() => times('/open') === 3)
     expect(times('/open')).toBe(3)
   })
@@ -1214,7 +1221,7 @@ describe('asking for orders', () => {
       id: '1',
       filled: '0.05',
       averagePrice: '8.4',
-      trigger: stop,
+      trigger: { stop: '9' },
     })
   })
 

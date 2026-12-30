@@ -22,7 +22,7 @@
  *   and what somebody asks for a second time is not told again.
  */
 
-import { SPAN_MS } from '../format'
+import { TIMEFRAME_MS } from '../format'
 import { accountSocket, polymarketAccount } from './polymarket-account'
 import {
   CLOB,
@@ -374,9 +374,9 @@ function market(raw: RawMarket, event: RawEvent): PredictionMarket {
     startsAt: moment(raw.gameStartTime),
     measuresFrom: moment(raw.eventStartTime),
     volume: null,
-    worth: number(raw.volume),
+    quoteVolume: number(raw.volume),
     volume24h: null,
-    worth24h: number(raw.volume24hr),
+    quoteVolume24h: number(raw.volume24hr),
     liquidity: number(raw.liquidity),
     openInterest: null,
   }
@@ -396,7 +396,7 @@ function event(raw: RawEvent): PredictionEvent {
     oneWinner: raw.negRisk === true,
     endsAt: endOf(raw.endDate, all.at(0)?.gameStartTime),
     volume: null,
-    worth: number(raw.volume),
+    quoteVolume: number(raw.volume),
     liquidity: number(raw.liquidity),
   }
 }
@@ -572,7 +572,7 @@ function candles(
   timeframe: Timeframe,
   { limit, before }: Page,
 ): Ask<Array<Candle>> | null {
-  const span = SPAN_MS[timeframe]
+  const span = TIMEFRAME_MS[timeframe]
   const now = Date.now()
   const { closedAt, beganAt = 0 } = which.own ?? {}
   const isOver = typeof closedAt === 'number' && closedAt < now
@@ -660,7 +660,7 @@ function tickerOf(raw: RawMarket, index: number): TickerNews {
   return {
     ...(last === undefined ? {} : { last }),
     ...quotes(raw, index),
-    worth24h: number(raw.volume24hr),
+    quoteVolume24h: number(raw.volume24hr),
     ...(last === undefined || change === null
       ? {}
       : { dayAgo: Number((last - change).toFixed(6)) }),
@@ -917,7 +917,7 @@ const book = (which: Market): Ask<BookNews> => ({
   read: wholeBook,
 })
 
-export const polymarket: ExchangeFile = {
+export const polymarket: ExchangeFile<'privateKey', 'code'> = {
   id: 'polymarket',
   name: 'Polymarket',
   kinds: ['outcome'],

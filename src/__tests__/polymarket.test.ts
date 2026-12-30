@@ -205,7 +205,7 @@ describe('prices at Polymarket', () => {
       last: 0.235,
       bid: 0.23,
       ask: 0.24,
-      worth24h: RAW_UP.volume24hr,
+      quoteVolume24h: RAW_UP.volume24hr,
     })
     const down = await exchange.ticker(DOWN)
     expect(down).toMatchObject({ last: 0.765, bid: 0.76, ask: 0.77 })

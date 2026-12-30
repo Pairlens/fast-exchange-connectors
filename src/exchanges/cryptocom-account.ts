@@ -17,15 +17,18 @@
  * - It does not say whether a fee is written with a minus. A fee is something
  *   paid, unless its rate is below zero.
  * - A key that may trade only works from the internet addresses it was made for.
- * - It has a field for the mark of whoever brings an order (`broker_id`), and
- *   nothing here fills it in.
+ * - It has a field for whoever brings an order (`broker_id`), and not for one
+ *   that waits for a trigger.
  */
 
+import { oneCode } from '../core/broker'
 import { decimal, minus, writeDecimal } from '../core/decimal'
 import { hex, hmacSha256 } from '../core/hmac'
+import { fitId } from '../core/own-id'
 import { above0, plainly, refusal, socket, spell } from './cryptocom-shared'
 import type {
   AccountFile,
+  ApiKey,
   Ask,
   News,
   OrderNews,
@@ -33,8 +36,9 @@ import type {
   Placed,
   Say,
   SocketRule,
+  TriggerKind,
 } from '../format'
-import type { Key, OrderState, TriggerKind } from '../types'
+import type { Key, OrderState } from '../types'
 import type { Frame } from './cryptocom-shared'
 
 type RawOrder = {
@@ -277,7 +281,7 @@ const list = (path: string, waits: boolean): Ask<Array<OrderNews>> =>
 
 const both = (lists: Array<Array<OrderNews>>) => lists.flat()
 
-export const cryptocomAccount: AccountFile = {
+export const cryptocomAccount: AccountFile<ApiKey, 'code'> = {
   keyFields: ['apiKey', 'secret'],
   sign: ({ to, body }, key, at) => {
     const params: Fields = JSON.parse(String(body))
@@ -288,12 +292,13 @@ export const cryptocomAccount: AccountFile = {
     }
   },
   hidesNo: true,
+  broker: oneCode,
 
-  ownId: (id) => id.replace(/[^\w-]/g, '').slice(0, 36),
+  ownId: (id) => fitId(id, /^[\w-]{1,36}$/),
   takesMoney: ({ type, side, hasTrigger }) =>
     type === 'market' && side === 'buy' && !hasTrigger,
 
-  place: (out) => {
+  place: (out, _, { broker }) => {
     const { market, side, type, size, isMoney, price, trigger } = out
     return say(
       `${trigger ? 'advanced/' : ''}create-order`,
@@ -309,7 +314,10 @@ export const cryptocomAccount: AccountFile = {
         ...(trigger
           ? { ref_price: trigger.price, ref_price_type: 'LAST_PRICE' }
           : // With the money that is there, and none that is borrowed.
-            { spot_margin: 'SPOT' }),
+            {
+              spot_margin: 'SPOT',
+              ...(broker ? { broker_id: broker.code } : {}),
+            }),
       },
       (said): Placed => ({ id: `${trigger ? WAITS : ''}${number(said)}` }),
     )

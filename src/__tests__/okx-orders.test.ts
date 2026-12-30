@@ -72,7 +72,7 @@ const no = (sCode: string, sMsg: string) => ({
 })
 
 const spot = {
-  id: 'mine1',
+  clientOrderId: 'mine1',
   mode: 'live',
   market: btc,
   side: 'buy',
@@ -83,7 +83,7 @@ const spot = {
 const { price: _, ...spotMarket } = { ...spot, type: 'market' } as const
 const future = { ...spot, market: perp, size: { coins: '0.5' } } as const
 const { price: __, ...futureMarket } = { ...future, type: 'market' } as const
-const stop = { kind: 'stop', price: '45000' } as const
+const stop = { stop: '45000' } as const
 
 describe('an order on OKX', () => {
   const cases: Array<[string, object, string, object]> = [
@@ -163,8 +163,7 @@ describe('an order on OKX', () => {
       {
         ...spotMarket,
         side: 'sell',
-        trigger: stop,
-        otherTrigger: { kind: 'target', price: '52000' },
+        trigger: { ...stop, target: '52000' },
       },
       'order-algo',
       {
@@ -211,7 +210,7 @@ describe('an order on OKX', () => {
         ...futureMarket,
         side: 'sell',
         reduceOnly: true,
-        trigger: { kind: 'target', price: '52000' },
+        trigger: { target: '52000' },
       },
       'order-algo',
       {
@@ -281,11 +280,14 @@ describe('an order on OKX', () => {
     const { net, account } = start()
     net.answer('/trade/order', placed)
     const id = '4b1d-a stop, long after 32 letters and more'
-    await account.placeOrder({ ...spot, id })
-    await account.order(btc, { ownId: id }).catch(() => {})
+    await account.placeOrder({ ...spot, clientOrderId: id })
+    // From another device, which has not heard its number.
+    const { net: second, account: other } = start()
+    second.answer('/trade/order', placed)
+    await other.order(btc, { clientOrderId: id }).catch(() => {})
     const { clOrdId } = JSON.parse(net.sent[0].body)
     expect(clOrdId).toMatch(/^[0-9a-f]{32}$/)
-    expect(net.sent[1].url).toContain(`clOrdId=${clOrdId}`)
+    expect(second.sent[0].url).toContain(`clOrdId=${clOrdId}`)
   })
 
   it('goes nowhere when OKX would not do what it says', async () => {
@@ -581,13 +583,12 @@ describe('reading an order', () => {
     )
     expect(await account.order(btc, { id: '77' })).toEqual({
       id: '77',
-      ownId: 'mine1',
+      clientOrderId: 'mine1',
       market: btc,
       side: 'buy',
       type: 'limit',
       price: '48000',
       trigger: null,
-      otherTrigger: null,
       paired: false,
       reduceOnly: false,
       wholePosition: false,
@@ -661,9 +662,9 @@ describe('reading an order', () => {
       .answer('/trade/order-algo?', done(rawWaiting()))
     expect(await account.order(perp, { id: '88' })).toMatchObject({
       id: '88',
-      ownId: 'mine1',
+      clientOrderId: 'mine1',
       type: 'market',
-      trigger: { kind: 'stop', price: '45000' },
+      trigger: { stop: '45000' },
       reduceOnly: true,
       // 50 contracts of 0.01 coins.
       size: '0.5',
@@ -682,8 +683,8 @@ describe('reading an order', () => {
       )
     expect(await account.order(perp, { id: '88' })).toMatchObject({
       id: '88',
-      ownId: 'mine1',
-      trigger: { kind: 'stop', price: '45000' },
+      clientOrderId: 'mine1',
+      trigger: { stop: '45000' },
       state: 'filled',
       filled: '0.5',
       averagePrice: '44990',
@@ -706,13 +707,15 @@ describe('cancelling', () => {
     net
       .answer('/trade/cancel-order', placed, gone)
       .answer('/trade/cancel-algos', waits)
-    expect(await account.cancelOrder(btc, '77')).toEqual({ state: 'cancelled' })
+    expect(await account.cancelOrder(btc, { id: '77' })).toEqual({
+      state: 'cancelled',
+    })
     expect(net.asked).toHaveLength(1)
     expect(JSON.parse(net.sent[0].body)).toEqual({
       instId: 'BTC-USDT',
       ordId: '77',
     })
-    expect(await account.cancelOrder(perp, '88')).toEqual({
+    expect(await account.cancelOrder(perp, { id: '88' })).toEqual({
       state: 'cancelled',
     })
     expect(JSON.parse(net.sent[2].body)).toEqual([
@@ -730,7 +733,7 @@ describe('cancelling', () => {
       .answer('algoId=88', done(rawWaiting({ ...wentOff, slOrdPx: '44900' })))
       .answer('ordId=99', done(became({ ordType: 'limit', px: '44900' })))
       .answer('"ordId":"99"', placed)
-    expect(await account.cancelOrder(perp, '88')).toEqual({
+    expect(await account.cancelOrder(perp, { id: '88' })).toEqual({
       state: 'cancelled',
     })
     expect(net.sent.at(-1)?.body).toContain('"ordId":"99"')
@@ -742,7 +745,7 @@ describe('cancelling', () => {
     net
       .answer('/trade/cancel', gone)
       .answer('/trade/order?', done(raw({ state: 'filled' })))
-    expect(await account.cancelOrder(btc, '77')).toMatchObject({
+    expect(await account.cancelOrder(btc, { id: '77' })).toMatchObject({
       state: 'refused',
       error: { kind: 'gone' },
     })
@@ -767,8 +770,7 @@ describe('its lists', () => {
     const all = await account.openOrders()
     expect(all.map(({ id }) => id)).toEqual(['77', '88'])
     expect(all[1]).toMatchObject({
-      trigger: { kind: 'stop', price: '45000' },
-      otherTrigger: { kind: 'target', price: '52000' },
+      trigger: { stop: '45000', target: '52000' },
     })
   })
 
@@ -896,12 +898,12 @@ describe('money and positions', () => {
     )
     const [first, second, ...rest] = await account.positions()
     expect(rest).toEqual([])
-    expect(second).toMatchObject({ market: xPerp, side: 'long', size: 0.03 })
+    expect(second).toMatchObject({ market: xPerp, side: 'long', size: '0.03' })
     expect([first]).toEqual([
       {
         market: perp,
         side: 'short',
-        size: 0.5,
+        size: '0.5',
         entry: 47930,
         mark: 48000,
         liquidation: null,
@@ -1037,8 +1039,8 @@ describe('listening to an account on OKX', () => {
       heard.map(({ id, state, filled }) => `${id} ${state} ${filled}`),
     ).toEqual(['88 open 0', '88 filled 0.5'])
     expect(heard[1]).toMatchObject({
-      ownId: 'mine1',
-      trigger: { kind: 'stop', price: '45000' },
+      clientOrderId: 'mine1',
+      trigger: { stop: '45000' },
       reduceOnly: true,
       averagePrice: '44990',
     })

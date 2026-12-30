@@ -287,7 +287,7 @@ describe('Kalshi', () => {
       bid: 0.63,
       ask: 0.64,
       volume24h: 793.91,
-      worth24h: null,
+      quoteVolume24h: null,
       openInterest: 22209.13,
       change24h: expect.closeTo((-0.02 / 0.66) * 100, 9),
     })
@@ -407,7 +407,7 @@ describe('What there is to bet on at Kalshi', () => {
       picture: null,
       oneWinner: false,
       endsAt: Date.parse(raw.close_time),
-      worth: null,
+      quoteVolume: null,
     })
     expect(found.volume).toBeCloseTo(
       event.markets.reduce((sum, each) => sum + Number(each.volume_fp), 0),
@@ -447,9 +447,9 @@ describe('What there is to bet on at Kalshi', () => {
       startsAt: null,
       measuresFrom: null,
       volume: 3851.61,
-      worth: null,
+      quoteVolume: null,
       volume24h: 473.82,
-      worth24h: null,
+      quoteVolume24h: null,
       liquidity: null,
       openInterest: 2843.59,
     })

@@ -19,10 +19,12 @@
  */
 
 import { compare, decimal, divide, plus, writeDecimal } from '../core/decimal'
-import { bytesOf, digest, digest512, hex, hmacSha512 } from '../core/hmac'
+import { bytesOf, digest512, hex, hmacSha512 } from '../core/hmac'
+import { fitId } from '../core/own-id'
 import { MAY_NOT, coinOf, isAbout, isAboutKey, momentOf } from './upbit-shared'
 import type {
   AccountFile,
+  ApiKey,
   Ask,
   Asks,
   OrderNews,
@@ -256,7 +258,7 @@ const FAR = 0.05
 const NO_ORDERS =
   'This key may not place orders. That is something to tick when a key is made at Upbit, next to the internet address it is for'
 
-export const upbitAccount: AccountFile = {
+export const upbitAccount: AccountFile<ApiKey, never> = {
   keyFields: ['apiKey', 'secret'],
   sign,
   // Nothing says what a key may do. So it is handed an order to look over: any
@@ -279,7 +281,7 @@ export const upbitAccount: AccountFile = {
     },
   }),
 
-  ownId: (id) => (/^[\w-]{1,36}$/.test(id) ? id : hex(digest(id).slice(0, 16))),
+  ownId: (id) => fitId(id, /^[\w-]{1,36}$/),
   noTriggers: true,
   worstPrice: { market: FAR, trigger: FAR, for: isMadeUp },
   takesMoney: ({ side, type }) => type === 'market' && side === 'buy',

@@ -35,7 +35,7 @@ import {
   refusal,
   signIn,
 } from './okx-account'
-import type { Ask, ExchangeFile, News, SocketRule } from '../format'
+import type { ApiKey, Ask, ExchangeFile, News, SocketRule } from '../format'
 import type { Candle, Level, Market, Ticker, Trade } from '../types'
 
 type OkxMarket = {
@@ -144,7 +144,7 @@ function ticker(raw: OkxTicker): Partial<Ticker> {
     change24h: before > 0 ? ((last - before) / before) * 100 : null,
     volume24h: number(raw.vol24h),
     // Money for spot. Coins for a future, where the other one is contracts.
-    worth24h:
+    quoteVolume24h:
       raw.instType === 'SPOT' || amount === null ? amount : amount * last,
     ts: Number(raw.ts),
   }
@@ -322,7 +322,7 @@ const TIMEFRAMES: ExchangeFile['timeframes'] = {
 
 const DEMO = { 'x-simulated-trading': '1' }
 
-export const okx: ExchangeFile = {
+export const okx: ExchangeFile<ApiKey | 'passphrase', 'code'> = {
   id: 'okx',
   name: 'OKX',
   kinds: ['spot', 'perp'],
@@ -425,7 +425,7 @@ export const okx: ExchangeFile = {
     get(`/market/books?instId=${id}&sz=400`, 1, ([raw]) => wholeBook(raw)),
   watchBook: ({ id }) => ({ ...topic('books', id), keep: 400 }),
 
-  fundings: () => ({
+  fundingRates: () => ({
     asks: [
       get('/public/funding-rate?instId=ANY', 2, (data) => data),
       ...lists('/public/mark-price', 4, PERPS),
@@ -450,8 +450,8 @@ export const okx: ExchangeFile = {
       })
     },
   }),
-  pastFundingsPerAsk: 400,
-  pastFundings: ({ id }, { limit, before }) =>
+  pastFundingRatesPerAsk: 400,
+  pastFundingRates: ({ id }, { limit, before }) =>
     get(
       `/public/funding-rate-history?instId=${id}&limit=${limit}${before === null ? '' : `&after=${before}`}`,
       4,
@@ -475,6 +475,8 @@ export const okx: ExchangeFile = {
     ),
     needsApp: true,
   }),
+
+  appOnly: 'pastOpenInterest',
 
   account: okxAccount,
 }

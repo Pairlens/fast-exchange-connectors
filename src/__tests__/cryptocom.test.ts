@@ -101,7 +101,7 @@ describe('Crypto.com', () => {
       high24h: Number(raw.h),
       low24h: Number(raw.l),
       volume24h: Number(raw.v),
-      worth24h: Number(raw.vv),
+      quoteVolume24h: Number(raw.vv),
       ts: raw.t,
     })
     expect(ticker.change24h).toBeCloseTo(Number(raw.c) * 100)
@@ -129,9 +129,9 @@ describe('Crypto.com', () => {
     const { exchange } = start()
     const all = await exchange.tickers()
     expect(all.has('BTCUSD-PERP')).toBe(false)
-    expect(all.get('BTC_USD')?.worth24h).toBe(226_610_831.76)
+    expect(all.get('BTC_USD')?.quoteVolume24h).toBe(226_610_831.76)
     // Its own figure for this pair is 700547.42, in dollars.
-    expect(all.get('ETH_BTC')?.worth24h).toBeCloseTo(453.2361 * 0.032356)
+    expect(all.get('ETH_BTC')?.quoteVolume24h).toBeCloseTo(453.2361 * 0.032356)
     expect(all.get('2Z_USD')).toMatchObject({ last: 0.01242, volume24h: 0 })
   })
 

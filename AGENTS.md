@@ -5,7 +5,7 @@
 ## The rules
 
 - **`src/core/` is written once, for all of them.** Connections, books, candles, budgets, orders, what happens after a cut. `src/exchanges/` holds one file per exchange for its prices and one for its accounts, which only say how messages are spelled. They open no connection, start no timer and remember nothing. When an exchange needs something `src/format.ts` cannot say, the format grows for all of them.
-- **An order leaves as it was asked for or not at all.** Nothing is rounded, guessed or filled in. No field may say who sent it: no broker code, no referral, no fee.
+- **An order leaves as it was asked for or not at all.** Nothing is rounded, guessed or filled in. No field may say who sent it: no broker code, no referral, no fee. The one exception is the `broker` that whoever uses the library sets (`docs/brokers.md`). It is off by default, no code of ours or of anybody is in the source, and `brokers.test.ts` holds both.
 - **An answer is `accepted`, `refused` or `unknown`**, and `unknown` only after the exchange was asked for the order by our id.
 - **Written from the exchange's own documentation**, never from another library's code, and tested on frames recorded from the exchange (`src/__tests__/frames/`). No recording may name an account.
 - **Nothing of Node or Bun in `src/`** outside the tests. `bun run typecheck` holds that.

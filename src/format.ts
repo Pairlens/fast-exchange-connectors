@@ -15,19 +15,20 @@
  * an answer that `refusal` had nothing against.
  */
 
-import type { TroubleKind } from './errors'
+import type { ErrorKind } from './errors'
 import type {
   AccountOrder,
   Balance,
+  Broker,
   Candle,
   EventsWanted,
-  Funding,
+  FundingRate,
   Key,
   Level,
   Leverage,
   Market,
   MarketKind,
-  PastFunding,
+  PastFundingRate,
   PastOpenInterest,
   Position,
   PredictionEvent,
@@ -35,8 +36,6 @@ import type {
   Ticker,
   Timeframe,
   Trade,
-  Trigger,
-  TriggerKind,
 } from './types'
 
 /** What an address can depend on. */
@@ -45,6 +44,8 @@ export type Where = {
   region: string | null
   /** The exchange's own test network or demo account. */
   paper: boolean
+  /** Whose app this is. Null unless whoever uses the library said so. */
+  broker: Broker | null
 }
 
 /** One request, and how to read what comes back. */
@@ -202,7 +203,7 @@ export type News =
   | { on: string; balances: Array<Balance> }
   | { on: string; positions: Array<PositionNews> }
   /** The exchange will not send this topic, in its own words. */
-  | { on: string; refused: string; kind?: TroubleKind }
+  | { on: string; refused: string; kind?: ErrorKind }
   /** What it has to say to a `Say`. */
   | { answers: number; said: unknown }
   /** It answered our ping. */
@@ -312,7 +313,7 @@ export type BookStream = Stream<BookNews> & {
 }
 
 export type Refusal = {
-  kind: TroubleKind
+  kind: ErrorKind
   /** The exchange's own words. */
   said?: string
   /**
@@ -339,12 +340,21 @@ export type Page = {
 
 // Accounts
 
+export type TriggerKind = 'stop' | 'target'
+/** One price something waits for. */
+export type Trigger = { price: string; kind: TriggerKind }
+
 /**
  * An order as a message tells it. What it does not say is left out: a field
  * that is null says that there is none.
  */
 export type OrderNews = {
   id: string
+  /** Ours, the way this exchange writes it. See `AccountFile.ownId`. */
+  ownId?: string | null
+  trigger?: Trigger | null
+  /** Of a pair in one order: whichever price comes first, the other is over. */
+  otherTrigger?: Trigger | null
   marketId: string
   side: Side
   /**
@@ -356,7 +366,9 @@ export type OrderNews = {
   nowId?: string
   /** What it cost, for an exchange that means the quote currency and says so nowhere. */
   quoteFee?: string
-} & Partial<Omit<AccountOrder, 'id' | 'market' | 'side'>>
+} & Partial<
+  Omit<AccountOrder, 'id' | 'clientOrderId' | 'market' | 'side' | 'trigger'>
+>
 
 /** One trade of ours. */
 export type Fill = {
@@ -416,11 +428,18 @@ export type Placed = {
   filled?: string
   averagePrice?: string
   /** It took the order and not what came along with it, in its own words. */
-  butNot?: string
+  exitsRefused?: string
 }
 
 /** `size` is counted the way the exchange counts it. */
-export type PositionNews = { marketId: string } & Omit<Position, 'market'>
+/** What a web page may hear of an exchange whose API it cannot ask. */
+export type PageHears = 'watchTicker' | 'watchTrades' | 'watchBook'
+
+/** `size` as the exchange wrote it. Its sign is not looked at. */
+export type PositionNews = { marketId: string; size: number | string } & Omit<
+  Position,
+  'market' | 'size'
+>
 
 /** What decides whether an exchange takes an order the way it is written. */
 export type OrderShape = Pick<OrderOut, 'market' | 'side' | 'type'> & {
@@ -431,7 +450,13 @@ export type OrderShape = Pick<OrderOut, 'market' | 'side' | 'type'> & {
 /** What goes onto a request that is signed. */
 export type Signature = Pick<Ask<unknown>, 'to' | 'headers' | 'body'>
 
-export type AccountFile = {
+/** What most exchanges call the two halves of a key. */
+export type ApiKey = 'apiKey' | 'secret'
+
+export type AccountFile<
+  KeyField extends string = string,
+  BrokerField extends string = string,
+> = {
   /**
    * For an exchange with two kinds of account under one kind of key, each with
    * requests of its own. `is` asks whether this one is of the other kind, once,
@@ -451,9 +476,20 @@ export type AccountFile = {
    */
   about?: Array<(key: Key) => Ask<Key | string> | Asks<Key | string> | null>
   /** What a key is made of, in the exchange's own words. */
-  keyFields: Array<string>
+  keyFields: ReadonlyArray<KeyField>
   /** What is wrong with a key by the look of it, as a sentence. */
   keyTrouble?: (key: Key) => string | null
+  /**
+   * How it is told whose app an order came through, for the program it has for
+   * that. The file marks its orders with what is in `Where.broker`, and with
+   * nothing at all while that is null. Left out where no way is documented.
+   */
+  broker?: {
+    /** What a mark is made of. */
+    fields: ReadonlyArray<BrokerField>
+    /** What is wrong with one by the look of it, as a sentence. */
+    trouble?: (broker: Broker) => string | null
+  }
   /** Asks the exchange what a key may do. Reads a sentence when it may not trade. */
   checkKey?: (key: Key) => Question<string | null> | Questions<string | null>
   /**
@@ -491,8 +527,11 @@ export type AccountFile = {
   /** Other names its answers have for a market, next to `id`. */
   marketNames?: (market: Market) => Array<string>
 
-  /** Our id for an order in the form it takes. The same one every time. */
-  ownId: (id: string) => string
+  /**
+   * Our id for an order in the form it takes, see `fitId`. The same one every
+   * time, and unchanged for one that is in that form already.
+   */
+  ownId: (id: string, broker: Broker | null) => string
   /** It takes limit orders and nothing else. */
   onlyLimits?: true
   /**
@@ -537,12 +576,12 @@ export type AccountFile = {
   takesPairs?: true
   /** It takes a stop and a target along with an order like this one. */
   takesExits?: (order: OrderShape) => boolean
-  place: (order: OrderOut, key: Key) => Question<Placed>
+  place: (order: OrderOut, key: Key, where: Where) => Question<Placed>
   /**
    * The exchange's number for an order, where that follows from what is in it.
    * When the answer to one got lost it is looked for by this, and not by our id.
    */
-  numberOf?: (order: OrderOut, key: Key) => string
+  numberOf?: (order: OrderOut, key: Key, where: Where) => string
   /**
    * For an exchange without a test network that looks an order over when asked,
    * and does not take it. On a paper account this goes out instead of `place`.
@@ -550,7 +589,8 @@ export type AccountFile = {
    * and the money it tells of is the real one. Of its `otherKind` it may be a
    * sentence that says why not.
    */
-  tryOut?: ((order: OrderOut, key: Key) => Question<void>) | string
+  tryOut?:
+    ((order: OrderOut, key: Key, where: Where) => Question<void>) | string
   /**
    * Every place the order may be in, as many exchanges keep stops apart. The
    * next one is asked when one says `gone`.
@@ -665,7 +705,10 @@ export type AccountFile = {
   ) => Array<Question<void>>
 }
 
-export type ExchangeFile = {
+export type ExchangeFile<
+  KeyField extends string = string,
+  BrokerField extends string = string,
+> = {
   /** Short and stable, for code: 'hyperliquid'. */
   id: string
   /** For people: 'Hyperliquid'. */
@@ -676,8 +719,14 @@ export type ExchangeFile = {
   rest: (where: Where) => string | null
   /** What every request carries, such as the mark of a demo account. */
   headers?: (where: Where) => Record<string, string>
-  /** Its API lets no web page read an answer. */
-  needsApp?: boolean
+  /**
+   * Its API lets no web page read an answer. No browser stops a page from
+   * hearing a socket, so `hears` says what one gets there all the same: what
+   * needs no answer from the API first.
+   */
+  needsApp?: true | { hears: ReadonlyArray<PageHears> }
+  /** The one thing no web page may read, where the rest is open to all. */
+  appOnly?: 'pastOpenInterest'
   /** How much may be asked in how much time, from one address. */
   budget: { weight: number; perMs: number }
   sockets: Record<string, SocketRule>
@@ -815,10 +864,10 @@ export type ExchangeFile = {
   watchBook?: (market: Market) => BookStream
 
   /** What every perpetual pays next. */
-  fundings?: () => Asks<Array<Funding>>
+  fundingRates?: () => Asks<Array<FundingRate>>
   /** The most payments one request brings. */
-  pastFundingsPerAsk?: number
-  pastFundings?: (market: Market, page: Page) => Ask<Array<PastFunding>>
+  pastFundingRatesPerAsk?: number
+  pastFundingRates?: (market: Market, page: Page) => Ask<Array<PastFundingRate>>
   /** How much of one contract is held, where `tickers` does not say it. */
   openInterest?: (market: Market) => Ask<PastOpenInterest>
   /** How much of a contract was held at the end of each of the last hours. */
@@ -828,7 +877,7 @@ export type ExchangeFile = {
   ) => Ask<Array<PastOpenInterest>>
 
   /** Left out where nobody can trade through us. */
-  account?: AccountFile
+  account?: AccountFile<KeyField, BrokerField>
 
   /**
    * What is different at its practice site, where that takes other questions
@@ -838,7 +887,7 @@ export type ExchangeFile = {
 }
 
 /** How long one candle is. A month is counted as 30 days. */
-export const SPAN_MS: Record<Timeframe, number> = {
+export const TIMEFRAME_MS: Record<Timeframe, number> = {
   '1m': 60_000,
   '3m': 180_000,
   '5m': 300_000,

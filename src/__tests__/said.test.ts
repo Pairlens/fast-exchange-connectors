@@ -22,7 +22,7 @@ afterEach(() => open?.close())
 
 const A = market('A', { kind: 'perp', settle: 'USD' })
 const order: Order = {
-  id: '1',
+  clientOrderId: '1',
   mode: 'live',
   market: A,
   side: 'buy',
@@ -110,7 +110,7 @@ describe('what is said on a connection', () => {
   it('has the token of its door, and gets the answer that is its own', async () => {
     const { net, account, said } = start()
     const [one, two] = ['1', '2'].map((id) =>
-      account.placeOrder({ ...order, id }),
+      account.placeOrder({ ...order, clientOrderId: id }),
     )
     await until(() => said().length === 2)
     const [first, second] = said()

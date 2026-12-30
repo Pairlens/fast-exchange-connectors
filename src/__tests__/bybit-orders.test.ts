@@ -82,7 +82,7 @@ const partsOf = ({
 const isAboutKey = ({ url }: { url: string }) => url.includes('query-api')
 
 const spot = {
-  id: 'mine-1',
+  clientOrderId: 'mine-1',
   mode: 'live',
   market: btc,
   side: 'buy',
@@ -93,8 +93,8 @@ const spot = {
 const { price: _, ...spotMarket } = { ...spot, type: 'market' } as const
 const future = { ...spot, market: perp, size: { coins: '0.5' } } as const
 const { price: __, ...futureMarket } = { ...future, type: 'market' } as const
-const stop = { kind: 'stop', price: '45000' } as const
-const target = { kind: 'target', price: '52000' } as const
+const stop = { stop: '45000' } as const
+const target = { target: '52000' } as const
 
 /** An order as its manual shows one. */
 const raw = (more: object = {}) => ({
@@ -339,8 +339,8 @@ describe('an order on ByBit', () => {
     const { net, account } = start(bybit)
     net.answer('POST', said({ orderId: '77' }))
     const id = `${'long '.repeat(20)}`
-    await account.placeOrder({ ...spot, id })
-    await account.placeOrder({ ...spot, id })
+    await account.placeOrder({ ...spot, clientOrderId: id })
+    await account.placeOrder({ ...spot, clientOrderId: id })
     const [one, two] = net.sent.map((each) => partsOf(each)[1].orderLinkId)
     expect(one).toMatch(/^[\da-f]{32}$/)
     expect(two).toBe(one)
@@ -393,7 +393,7 @@ describe('an order on ByBit Futures', () => {
     ],
     [
       'a stop that buys back',
-      { ...closing, side: 'buy', trigger: { ...stop, price: '52000' } },
+      { ...closing, side: 'buy', trigger: { stop: '52000' } },
       {
         ...plain,
         orderType: 'Market',
@@ -467,13 +467,12 @@ describe('reading an order', () => {
     )
     expect(order).toEqual({
       id: '1523347543495541248',
-      ownId: 'mine-1',
+      clientOrderId: 'mine-1',
       market: btc,
       side: 'buy',
       type: 'limit',
       price: '48000',
       trigger: null,
-      otherTrigger: null,
       paired: false,
       reduceOnly: false,
       wholePosition: false,
@@ -518,18 +517,18 @@ describe('reading an order', () => {
   })
 
   const triggers: Array<[string, typeof bybit, object, object]> = [
-    ['a stop', bybitFutures, waiting(), { kind: 'stop', price: '45000' }],
+    ['a stop', bybitFutures, waiting(), { stop: '45000' }],
     [
       'a target',
       bybitFutures,
       waiting({ triggerPrice: '52000', triggerDirection: 1 }),
-      { kind: 'target', price: '52000' },
+      { target: '52000' },
     ],
     [
       'a target that buys back',
       bybitFutures,
       waiting({ side: 'Buy' }),
-      { kind: 'target', price: '45000' },
+      { target: '45000' },
     ],
     [
       'one of a position, whichever way it goes',
@@ -539,19 +538,19 @@ describe('reading an order', () => {
         triggerDirection: 0,
         lastPriceOnCreated: '',
       }),
-      { kind: 'target', price: '45000' },
+      { target: '45000' },
     ],
     [
       'a stop for coins, which does not say which way',
       bybit,
       raw({ side: 'Sell', stopOrderType: 'tpslOrder', triggerPrice: '45000' }),
-      { kind: 'stop', price: '45000' },
+      { stop: '45000' },
     ],
     [
       'a target for coins',
       bybit,
       raw({ side: 'Sell', stopOrderType: 'tpslOrder', triggerPrice: '52000' }),
-      { kind: 'target', price: '52000' },
+      { target: '52000' },
     ],
   ]
   it.each(triggers)('that waits: %s', async (_name, file, answer, trigger) => {
@@ -573,7 +572,9 @@ describe('reading an order', () => {
     net
       .answer('orderStatus=', list(raw({ orderStatus: 'Cancelled' })))
       .answer('/order/', list())
-    expect(await account.order(perp, { ownId: 'mine-1' })).toMatchObject({
+    expect(
+      await account.order(perp, { clientOrderId: 'mine-1' }),
+    ).toMatchObject({
       state: 'cancelled',
       why: null,
     })
@@ -619,7 +620,9 @@ describe('cancelling', () => {
       no(170213, 'Order does not exist.'),
       said({ orderId: '77' }),
     )
-    expect(await account.cancelOrder(btc, '77')).toEqual({ state: 'cancelled' })
+    expect(await account.cancelOrder(btc, { id: '77' })).toEqual({
+      state: 'cancelled',
+    })
     const about = { category: 'spot', symbol: 'BTCUSDT', orderId: '77' }
     expect(net.sent.map(partsOf)).toEqual(
       ['Order', 'tpslOrder'].map((orderFilter) => [
@@ -634,7 +637,7 @@ describe('cancelling', () => {
     net
       .answer('POST', no(110001, 'order not exists or too late to cancel'))
       .answer('/order/realtime', list(raw({ orderStatus: 'Filled' })))
-    expect(await account.cancelOrder(perp, '77')).toMatchObject({
+    expect(await account.cancelOrder(perp, { id: '77' })).toMatchObject({
       state: 'refused',
       error: { kind: 'gone' },
     })
@@ -783,7 +786,7 @@ describe('money and positions', () => {
       {
         market: perp,
         side: 'short',
-        size: 0.5,
+        size: '0.5',
         entry: 48000,
         mark: 47900,
         liquidation: null,

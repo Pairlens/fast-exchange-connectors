@@ -15,6 +15,9 @@ export type SettledOrder = {
   order: SignedOrder
 }
 
+/** None of them named anybody who built the app. */
+const NOBODY = `0x${'0'.repeat(64)}`
+
 export const SETTLED: Array<SettledOrder> = [
   {
     contract: '0xe3333700ca9d93003f00f0f71f8515005f6c00aa',
@@ -34,6 +37,7 @@ export const SETTLED: Array<SettledOrder> = [
       side: 'buy',
       kind: 3,
       at: 1798627007128,
+      builder: NOBODY,
     },
   },
   {
@@ -54,6 +58,7 @@ export const SETTLED: Array<SettledOrder> = [
       side: 'buy',
       kind: 3,
       at: 1798627007227,
+      builder: NOBODY,
     },
   },
   {
@@ -74,6 +79,7 @@ export const SETTLED: Array<SettledOrder> = [
       side: 'buy',
       kind: 2,
       at: 1798626998620,
+      builder: NOBODY,
     },
   },
   {
@@ -94,6 +100,7 @@ export const SETTLED: Array<SettledOrder> = [
       side: 'buy',
       kind: 1,
       at: 1798626999178,
+      builder: NOBODY,
     },
   },
   {
@@ -114,6 +121,7 @@ export const SETTLED: Array<SettledOrder> = [
       side: 'buy',
       kind: 0,
       at: 1798626600312,
+      builder: NOBODY,
     },
   },
   {
@@ -134,6 +142,7 @@ export const SETTLED: Array<SettledOrder> = [
       side: 'buy',
       kind: 3,
       at: 1798616917922,
+      builder: NOBODY,
     },
   },
   {
@@ -154,6 +163,7 @@ export const SETTLED: Array<SettledOrder> = [
       side: 'buy',
       kind: 2,
       at: 1794876354818,
+      builder: NOBODY,
     },
   },
   {
@@ -174,6 +184,7 @@ export const SETTLED: Array<SettledOrder> = [
       side: 'buy',
       kind: 3,
       at: 1798626961245,
+      builder: NOBODY,
     },
   },
   {
@@ -194,6 +205,7 @@ export const SETTLED: Array<SettledOrder> = [
       side: 'buy',
       kind: 1,
       at: 1798626661259,
+      builder: NOBODY,
     },
   },
 ]

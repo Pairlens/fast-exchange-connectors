@@ -9,8 +9,10 @@
  * account answers to `v2` only and a unified one to `v3` only.
  */
 
+import { oneCode } from '../core/broker'
 import { decimal, writeDecimal } from '../core/decimal'
 import { base64, hmacSha256 } from '../core/hmac'
+import { fitId } from '../core/own-id'
 import type {
   AccountFile,
   Ask,
@@ -20,6 +22,7 @@ import type {
   Refusal,
   Signature,
   SocketRule,
+  Where,
 } from '../format'
 import type { Key, Market, OrderState, Side } from '../types'
 
@@ -119,12 +122,13 @@ const IN_ITS_BAND = 0.8
 
 /** What both kinds of account have in common. */
 export const common = {
-  keyFields: ['apiKey', 'secret', 'passphrase'],
+  keyFields: ['apiKey', 'secret', 'passphrase'] as const,
   // Its prices may be read by any page.
   needsApp: () => 'its accounts',
+  broker: oneCode,
   sign,
   // 32 of these are what both of its generations take.
-  ownId: (id) => id.replace(/[^\w-]/g, '').slice(0, 32),
+  ownId: (id) => fitId(id, /^[\w-]{1,32}$/),
   worstPrice: {
     market: (market) =>
       Math.min(FAR, (ownOf(market)?.band ?? FAR) * IN_ITS_BAND),
@@ -260,6 +264,7 @@ function sign(
   { to, method = 'GET', body = '' }: Ask<unknown>,
   key: Key,
   at: number,
+  { broker }: Where,
 ): Signature {
   return {
     to,
@@ -272,6 +277,7 @@ function sign(
       'Content-Type': 'application/json',
       // What it says no with is Chinese without this.
       locale: 'en-US',
+      ...(broker ? { 'X-CHANNEL-API-CODE': broker.code } : {}),
     },
   }
 }

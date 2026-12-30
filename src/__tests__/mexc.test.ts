@@ -99,7 +99,7 @@ describe('MEXC', () => {
       ask: Number(raw.askPrice),
       change24h: Number((Number(raw.priceChangePercent) * 100).toFixed(4)),
       volume24h: Number(raw.volume),
-      worth24h: Number(raw.quoteVolume),
+      quoteVolume24h: Number(raw.quoteVolume),
     })
     expect((await exchange.tickers()).size).toBe(reads.tickers.length)
     const book = await exchange.book(BTC)
@@ -107,7 +107,7 @@ describe('MEXC', () => {
     expect(book.asks).toEqual(levels(reads.book.asks) as never)
     expect(net.asked.at(-1)).toBe(`${API}/depth?symbol=BTCUSDT&limit=1000`)
     await expect(exchange.trades(BTC)).rejects.toThrow('last trades')
-    expect(() => exchange.watchTrades(BTC, () => {})).toThrow('trades')
+    expect(exchange.has).toMatchObject({ trades: false, watchTrades: false })
   })
 
   it('has candles, and looks back only with both ends', async () => {
@@ -161,7 +161,7 @@ describe('MEXC', () => {
       low24h: 47743.65,
       change24h: -1.23,
       volume24h: 3675.13705163,
-      worth24h: 177747241.23,
+      quoteVolume24h: 177747241.23,
     })
     await until(() => candles.length > 1)
     expect(candles.at(-1)?.candles.at(-1)).toEqual({

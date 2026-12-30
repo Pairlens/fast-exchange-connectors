@@ -15,6 +15,7 @@
  * - A fee somebody paid is less than zero.
  */
 
+import { fitId } from '../core/own-id'
 import { decimal, minus, writeDecimal } from '../core/decimal'
 import {
   above0,
@@ -22,15 +23,21 @@ import {
   common,
   get,
   idOf,
-  lettersOf,
   momentOf,
   newName,
   plain,
   signed,
 } from './htx-shared'
 import type { Fields } from './htx-shared'
-import type { AccountFile, Ask, News, OrderNews, OrderShape } from '../format'
-import type { Balance, Key, OrderState, Side, TriggerKind } from '../types'
+import type {
+  AccountFile,
+  Ask,
+  News,
+  OrderNews,
+  OrderShape,
+  TriggerKind,
+} from '../format'
+import type { Balance, Key, OrderState, Side } from '../types'
 
 type HtxOrder = {
   instId: string
@@ -261,7 +268,7 @@ export const htxUnified: AccountFile = {
         : 'This key may only look. Trading needs the permission "Trade"',
     ),
 
-  ownId: (id) => lettersOf(id, /^[0-9a-z]+$/i, 32),
+  ownId: (id) => fitId(id, /^[0-9a-z]{1,32}$/i),
   worstPrice: { market: FAR, trigger: FAR, for: isMadeUp },
   // One that waits is only taken in money when it buys.
   takesMoney: ({ type, side, hasTrigger }) =>

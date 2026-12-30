@@ -83,9 +83,9 @@ describe('Hyperliquid', () => {
       bid: null,
     })
     expect(btc.change24h).toBeCloseTo(-1.036, 3)
-    expect(btc.worth24h! / btc.volume24h!).toBeCloseTo(48620, -1)
+    expect(btc.quoteVolume24h! / btc.volume24h!).toBeCloseTo(48620, -1)
 
-    const [first] = await exchange.fundings()
+    const [first] = await exchange.fundingRates()
     expect(first).toMatchObject({ id: 'BTC', rate: 0.0000125, everyHours: 1 })
     expect(first.nextAt! % 3_600_000).toBe(0)
   })
@@ -114,8 +114,8 @@ describe('Hyperliquid', () => {
       const [bids, asks] = truth.levels.map((side) =>
         side.map(({ px, sz }) => [Number(px), Number(sz)]),
       )
-      expect(ours.bids).toEqual(bids as Book['bids'])
-      expect(ours.asks).toEqual(asks as Book['asks'])
+      expect(ours.bids).toEqual(bids as never)
+      expect(ours.asks).toEqual(asks as never)
     }
     expect(compared).toBe(2)
     expect(books.size).toBe(48)

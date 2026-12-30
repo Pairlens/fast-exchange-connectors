@@ -23,6 +23,7 @@ import { COMMON, EXECUTIONS, accountSocket, mayDo, say } from './kraken-private'
 import { above0, plain } from './kraken-shared'
 import type {
   AccountFile,
+  ApiKey,
   Look,
   News,
   OrderNews,
@@ -156,7 +157,7 @@ type OrdersSaid = { orders: Array<OrderNews>; whole?: boolean }
 const ordersIn = (news: News): OrdersSaid | null =>
   typeof news === 'object' && 'orders' in news ? news : null
 
-export const krakenFuturesAccount: AccountFile = {
+export const krakenFuturesAccount: AccountFile<ApiKey, never> = {
   ...COMMON,
   checkKey: mayDo(['query-funds', 'query-open-trades', 'create-ws-token']),
   leverageIsolates: true,

@@ -176,7 +176,7 @@ const fill = (raw: any): Fill => ({
 const position = (raw: KucoinPosition): PositionNews => ({
   marketId: raw.symbol,
   side: Number(raw.size) > 0 ? 'long' : 'short',
-  size: Math.abs(Number(raw.size)),
+  size: raw.size,
   entry: above0(raw.entryPrice),
   mark: above0(raw.markPrice),
   liquidation: above0(raw.liquidationPrice),

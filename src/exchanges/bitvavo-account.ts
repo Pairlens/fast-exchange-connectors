@@ -33,6 +33,7 @@ import {
 } from './bitvavo-shared'
 import type {
   AccountFile,
+  ApiKey,
   Fill,
   News,
   OrderNews,
@@ -41,8 +42,9 @@ import type {
   Question,
   Say,
   SocketRule,
+  TriggerKind,
 } from '../format'
-import type { Key, OrderState, Side, TriggerKind } from '../types'
+import type { Key, OrderState, Side } from '../types'
 import type { Frame } from './bitvavo-shared'
 
 type RawFill = {
@@ -277,7 +279,7 @@ const NOBODY = '00000000-0000-0000-0000-000000000000'
 const cancel = (id: string, orderId: string) =>
   ask('privateCancelOrder', { market: id, orderId, operatorId }, () => {})
 
-export const bitvavoAccount: AccountFile = {
+export const bitvavoAccount: AccountFile<ApiKey, never> = {
   keyFields: ['apiKey', 'secret'],
   keyTrouble: ({ apiKey }: Key) =>
     apiKey.length === 64

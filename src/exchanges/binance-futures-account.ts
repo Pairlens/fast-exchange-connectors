@@ -23,6 +23,7 @@ import {
   above0,
   act,
   own,
+  broker,
   ownId,
   pingFrame,
   plain,
@@ -34,14 +35,16 @@ import {
 } from './binance-shared'
 import type {
   AccountFile,
+  ApiKey,
   Fill,
   News,
   OrderNews,
   PositionNews,
   SocketAddress,
   SocketRule,
+  Trigger,
 } from '../format'
-import type { OrderState, Trigger } from '../types'
+import type { OrderState } from '../types'
 
 type Side = 'BUY' | 'SELL'
 type BinanceOrder = {
@@ -336,7 +339,7 @@ function position(raw: BinancePosition): Array<PositionNews> {
     {
       marketId: raw.symbol,
       side: size > 0 ? 'long' : 'short',
-      size: Math.abs(size),
+      size: raw.positionAmt,
       entry: above0(raw.entryPrice),
       mark: above0(raw.markPrice),
       liquidation: above0(raw.liquidationPrice),
@@ -353,8 +356,9 @@ function position(raw: BinancePosition): Array<PositionNews> {
 
 const ISOLATED = 'ISOLATED'
 
-export const binanceFuturesAccount: AccountFile = {
+export const binanceFuturesAccount: AccountFile<ApiKey, 'code'> = {
   keyFields: ['apiKey', 'secret'],
+  broker,
   sign: (ask, key, at) =>
     // Asking where to listen takes no signature, only a key.
     ask.to === LISTEN

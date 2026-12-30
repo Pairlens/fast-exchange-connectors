@@ -95,7 +95,7 @@ const row = (more: object = {}) => ({
 const PLACED = { symbol: 'BTCUSDT', orderId: 'C02__1', orderListId: -1 }
 
 const limit = {
-  id: ID,
+  clientOrderId: ID,
   mode: 'live',
   market: btc,
   side: 'buy',
@@ -177,7 +177,7 @@ describe('an order at MEXC', () => {
 
   it('never waits for a trigger', async () => {
     const { net, account } = start()
-    const trigger = { kind: 'stop', price: '45000' } as const
+    const trigger = { stop: '45000' } as const
     for (const order of [
       { ...market, side: 'sell', trigger },
       { ...limit, side: 'sell', trigger },
@@ -216,6 +216,7 @@ describe('an order at MEXC', () => {
         secret: '45d0b3c26f2644f19bfb98b07741b2f5',
       },
       1_644_489_390_087,
+      { broker: null },
     )
     expect(to).toEndWith(
       '&timestamp=1644489390087&signature=fd3e4e8543c5188531eb7279d68ae7d26a573d0fc5ab0d18eb692451654d837a',
@@ -224,7 +225,7 @@ describe('an order at MEXC', () => {
     const { net, account } = start()
     net.answer('POST', PLACED).answer('DELETE', row()).answer('GET', [])
     await account.placeOrder({ ...limit, market: odd })
-    await account.cancelOrder(odd, '1')
+    await account.cancelOrder(odd, { id: '1' })
     await account.openOrders()
     expect(net.sent).toHaveLength(3)
     for (const { url, body, headers } of net.sent) {
@@ -326,7 +327,7 @@ describe('an account at MEXC', () => {
     expect(await account.openOrders()).toMatchObject([
       {
         id: 'C02__443776347957968896088',
-        ownId: ID.replaceAll('-', ''),
+        clientOrderId: ID.replaceAll('-', ''),
         side: 'buy',
         type: 'limit',
         price: '50000',
@@ -340,11 +341,11 @@ describe('an account at MEXC', () => {
       },
       {
         id: '2',
-        ownId: null,
+        clientOrderId: null,
         side: 'sell',
         type: 'market',
         price: null,
-        trigger: { kind: 'stop', price: '45000' },
+        trigger: { stop: '45000' },
       },
       { id: '3', type: 'market', price: null },
     ])
@@ -411,7 +412,7 @@ describe('an account at MEXC', () => {
   it('cancels one, also when it was gone already', async () => {
     const { net, requests, account } = start()
     net.answer('DELETE', row({ status: 'CANCELED' }))
-    expect(await account.cancelOrder(btc, '7')).toMatchObject({
+    expect(await account.cancelOrder(btc, { id: '7' })).toMatchObject({
       state: 'cancelled',
     })
     expect(requests()).toEqual([
@@ -420,7 +421,7 @@ describe('an account at MEXC', () => {
     net
       .answer('DELETE', no(-2011, 'Unknown order sent.'))
       .answer('GET', row({ status: 'FILLED', executedQty: '0.01' }))
-    expect(await account.cancelOrder(btc, '7')).not.toMatchObject({
+    expect(await account.cancelOrder(btc, { id: '7' })).not.toMatchObject({
       state: 'cancelled',
     })
   })
@@ -551,7 +552,7 @@ describe('what an account hears', () => {
     say(ORDERS, 304, order([15, 2], [13, '0.01'], [6, '49998.5']))
     expect(heard.map(({ id }) => id)).toContain('C02__7')
     expect(heard[0]).toMatchObject({
-      ownId: 'ours',
+      clientOrderId: 'ours',
       type: 'limit',
       side: 'buy',
       price: '50000',
@@ -588,7 +589,7 @@ describe('what an account hears', () => {
     expect(heard).toMatchObject([
       {
         id: 'C02__583905164440776704043',
-        ownId: null,
+        clientOrderId: null,
         type: 'market',
         price: null,
         size: '0.0002',
@@ -609,7 +610,7 @@ describe('what an account hears', () => {
       {
         side: 'sell',
         type: 'market',
-        trigger: { kind: 'stop', price: '45000' },
+        trigger: { stop: '45000' },
         state: 'open',
       },
     ])

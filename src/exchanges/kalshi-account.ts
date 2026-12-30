@@ -21,7 +21,8 @@
 import { ed25519 } from '@noble/curves/ed25519.js'
 
 import { decimal, divide, plus, writeDecimal } from '../core/decimal'
-import { base64, bytesOf, digest, hex } from '../core/hmac'
+import { base64, bytesOf } from '../core/hmac'
+import { fitId } from '../core/own-id'
 import { sumOf } from '../core/order-keeper'
 import { BEFORE_ED25519, bytesAfter, readPem, rsaIn } from '../core/pem'
 import {
@@ -34,6 +35,7 @@ import {
 } from './kalshi-shared'
 import type {
   AccountFile,
+  ApiKey,
   Ask,
   OrderNews,
   OrderOut,
@@ -334,7 +336,7 @@ const OWN_ID = /^[\w:+=/-]{1,60}$/
 
 const MAY_TRADE = ['write', 'write::trade']
 
-export const kalshiAccount: AccountFile = {
+export const kalshiAccount: AccountFile<ApiKey, never> = {
   keyFields: ['apiKey', 'secret'],
   keyTrouble,
   checkKey: ({ apiKey }) => ({
@@ -358,7 +360,7 @@ export const kalshiAccount: AccountFile = {
     },
   }),
   sign,
-  ownId: (id) => (OWN_ID.test(id) ? id : hex(digest(id)).slice(0, 32)),
+  ownId: (id) => fitId(id, OWN_ID),
 
   onlyLimits: true,
   noTriggers: true,

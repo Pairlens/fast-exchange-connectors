@@ -207,7 +207,7 @@ const TICKER: Partial<
   highPrice24h: ['high24h', above0],
   lowPrice24h: ['low24h', above0],
   volume24h: ['volume24h', number],
-  turnover24h: ['worth24h', number],
+  turnover24h: ['quoteVolume24h', number],
   // A share of one: -0.0123 is 1.23% down.
   price24hPcnt: [
     'change24h',

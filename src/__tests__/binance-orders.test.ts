@@ -72,7 +72,7 @@ const no =
     Response.json({ code, msg }, { status })
 
 const spot = {
-  id: 'mine1',
+  clientOrderId: 'mine1',
   mode: 'live',
   market: btc,
   side: 'buy',
@@ -83,8 +83,8 @@ const spot = {
 const { price: _, ...spotMarket } = { ...spot, type: 'market' } as const
 const future = { ...spot, market: perp, size: { coins: '0.5' } } as const
 const { price: __, ...futureMarket } = { ...future, type: 'market' } as const
-const stop = { kind: 'stop', price: '45000' } as const
-const target = { kind: 'target', price: '52000' } as const
+const stop = { stop: '45000' } as const
+const target = { target: '52000' } as const
 
 /** An order in spot as its manual shows one. */
 const raw = (more: object = {}) => ({
@@ -260,8 +260,7 @@ describe('an order on Binance', () => {
   const pair = {
     ...spotMarket,
     side: 'sell',
-    trigger: stop,
-    otherTrigger: target,
+    trigger: { ...stop, ...target },
   } as const
   const both = {
     orderListId: 5,
@@ -306,8 +305,7 @@ describe('an order on Binance', () => {
     await account.placeOrder({
       ...pair,
       side: 'buy',
-      trigger: { kind: 'target', price: '45000' },
-      otherTrigger: { kind: 'stop', price: '52000' },
+      trigger: { target: '45000', stop: '52000' },
     })
     expect(partsOf(net.sent[0])[1]).toMatchObject({
       aboveType: 'STOP_LOSS',
@@ -451,7 +449,7 @@ describe('an order on Binance Futures', () => {
     ],
     [
       'a stop that opens',
-      { ...futureMarket, trigger: { kind: 'stop', price: '50000' } },
+      { ...futureMarket, trigger: { stop: '50000' } },
       'algoOrder',
       { ...waits, side: 'BUY', type: 'STOP_MARKET', triggerPrice: '50000' },
     ],
@@ -476,7 +474,7 @@ describe('an order on Binance Futures', () => {
       [{ ...futureMarket, size: { money: '100' } }, 'no size in money'],
       [{ ...future, exits: { stop: '45000' } }, 'no stop or target along'],
       [
-        { ...closing, trigger: stop, otherTrigger: target },
+        { ...closing, trigger: { ...stop, ...target } },
         'no stop and target as one',
       ],
     ]
@@ -547,11 +545,14 @@ describe('a signed request', () => {
     const { net, account } = start(binance)
     net.answer('POST', raw()).answer('GET', raw())
     const id = 'a stop, 4b1d, long after 36 letters and more'
-    await account.placeOrder({ ...spot, id })
-    await account.order(btc, { ownId: id })
+    await account.placeOrder({ ...spot, clientOrderId: id })
+    // From another device, which has not heard its number.
+    const { net: second, account: other } = start(binance)
+    second.answer('GET', raw())
+    await other.order(btc, { clientOrderId: id })
     const { newClientOrderId } = partsOf(net.sent[0])[1]
     expect(newClientOrderId).toMatch(/^[0-9a-f]{32}$/)
-    expect(partsOf(net.sent[1])[1].origClientOrderId).toBe(newClientOrderId)
+    expect(partsOf(second.sent[0])[1].origClientOrderId).toBe(newClientOrderId)
   })
 
   it('goes to the exchange of its country, and to the test network', async () => {
@@ -612,13 +613,12 @@ describe('reading an order', () => {
     )
     expect(await account.order(btc, { id: '77' })).toEqual({
       id: '77',
-      ownId: 'mine1',
+      clientOrderId: 'mine1',
       market: btc,
       side: 'sell',
       type: 'limit',
       price: '48000',
-      trigger: { kind: 'stop', price: '48100' },
-      otherTrigger: null,
+      trigger: { stop: '48100' },
       paired: false,
       reduceOnly: false,
       wholePosition: false,
@@ -648,17 +648,19 @@ describe('reading an order', () => {
     net
       .answer('/order?', no(-2013, 'Order does not exist.'))
       .answer('/algoOrder?', rawWaiting())
-    expect(await account.order(perp, { ownId: 'mine1' })).toMatchObject({
-      id: '88',
-      ownId: 'mine1',
-      type: 'market',
-      price: null,
-      trigger: { kind: 'stop', price: '45000' },
-      reduceOnly: true,
-      size: '0.5',
-      averagePrice: null,
-      state: 'open',
-    })
+    expect(await account.order(perp, { clientOrderId: 'mine1' })).toMatchObject(
+      {
+        id: '88',
+        clientOrderId: 'mine1',
+        type: 'market',
+        price: null,
+        trigger: { stop: '45000' },
+        reduceOnly: true,
+        size: '0.5',
+        averagePrice: null,
+        state: 'open',
+      },
+    )
   })
 
   it('follows one whose price came to what it became', async () => {
@@ -685,8 +687,8 @@ describe('reading an order', () => {
       )
     expect(await account.order(perp, { id: '88' })).toMatchObject({
       id: '88',
-      ownId: 'mine1',
-      trigger: { kind: 'stop', price: '45000' },
+      clientOrderId: 'mine1',
+      trigger: { stop: '45000' },
       filled: '0.5',
       averagePrice: '44990.1',
       state: 'filled',
@@ -708,10 +710,10 @@ describe('cancelling', () => {
         code: '200',
         msg: 'success',
       })
-    expect(await account.cancelOrder(perp, '77')).toEqual({
+    expect(await account.cancelOrder(perp, { id: '77' })).toEqual({
       state: 'cancelled',
     })
-    expect(await account.cancelOrder(perp, '88')).toEqual({
+    expect(await account.cancelOrder(perp, { id: '88' })).toEqual({
       state: 'cancelled',
     })
     expect(net.sent.map(partsOf)).toEqual([
@@ -735,7 +737,7 @@ describe('cancelling', () => {
     net
       .answer('DELETE', no(-2011, 'Unknown order sent.'))
       .answer('GET', raw({ status: 'FILLED', executedQty: '0.0123' }))
-    expect(await account.cancelOrder(btc, '77')).toMatchObject({
+    expect(await account.cancelOrder(btc, { id: '77' })).toMatchObject({
       state: 'refused',
       error: { kind: 'gone' },
     })
@@ -770,7 +772,7 @@ describe('its lists', () => {
         id,
         type,
         price,
-        trigger?.price ?? null,
+        trigger?.stop ?? trigger?.target ?? null,
         paired,
       ]),
     ).toEqual([
@@ -813,11 +815,11 @@ describe('its lists', () => {
       ])
     const all = await account.pastOrders(perp)
     expect(
-      all.map(({ id, state, averagePrice, ownId }) => [
+      all.map(({ id, state, averagePrice, clientOrderId }) => [
         id,
         state,
         averagePrice,
-        ownId,
+        clientOrderId,
       ]),
     ).toEqual([
       ['88', 'filled', '44990.1', 'mine1'],
@@ -909,7 +911,7 @@ describe('money and positions', () => {
       {
         market: perp,
         side: 'short',
-        size: 0.5,
+        size: '0.5',
         entry: 48000,
         mark: 47900,
         liquidation: null,
@@ -1072,7 +1074,11 @@ describe('listening to an account in spot', () => {
       ['open', '0.0023', '48000', '0.0000023'],
       ['filled', '0.0123', '47999.186991869918', '0.0000123'],
     ])
-    expect(orders[2]).toMatchObject({ id: '77', ownId: 'mine1', why: null })
+    expect(orders[2]).toMatchObject({
+      id: '77',
+      clientOrderId: 'mine1',
+      why: null,
+    })
   })
 
   it('knows an order that was cancelled by the id it had', async () => {
@@ -1081,7 +1087,10 @@ describe('listening to an account in spot', () => {
       { id: 'in', status: 200, result: { subscriptionId: 0 } },
       report({ x: 'CANCELED', X: 'CANCELED', c: 'the cancel', C: 'mine1' }),
     )
-    expect(orders.at(-1)).toMatchObject({ ownId: 'mine1', state: 'cancelled' })
+    expect(orders.at(-1)).toMatchObject({
+      clientOrderId: 'mine1',
+      state: 'cancelled',
+    })
   })
 
   it('stops when the key is not taken, and says why', async () => {
@@ -1185,11 +1194,17 @@ describe('listening to an account of futures', () => {
     t: 7,
     T: T + 1,
   }
-  const words = ({ id, ownId, state, trigger, averagePrice }: AccountOrder) => [
+  const words = ({
     id,
-    ownId,
+    clientOrderId,
     state,
-    trigger?.price ?? null,
+    trigger,
+    averagePrice,
+  }: AccountOrder) => [
+    id,
+    clientOrderId,
+    state,
+    trigger?.stop ?? trigger?.target ?? null,
     averagePrice,
   ]
 

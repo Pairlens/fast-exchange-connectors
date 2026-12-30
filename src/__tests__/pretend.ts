@@ -159,11 +159,11 @@ export const market = (base: string, more: Partial<Market> = {}): Market => ({
 export const keptList = (
   file: ExchangeFile,
   list: Array<Market>,
-  more: Partial<KeptMarkets & Where> = {},
+  more: Partial<KeptMarkets> & Partial<Where> = {},
 ): KeptMarkets => ({
   list,
   at: more.at ?? Date.now(),
-  from: file.rest({ region: null, paper: false, ...more }) ?? '',
+  from: file.rest({ region: null, paper: false, broker: null, ...more }) ?? '',
 })
 
 /** Takes everything, and signs with a word. */

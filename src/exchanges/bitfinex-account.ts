@@ -21,11 +21,13 @@
  *   (`meta.aff_code`), and nothing here fills it in.
  */
 
+import { oneCode } from '../core/broker'
 import { decimal, minus, multiply, plus, writeDecimal } from '../core/decimal'
 import { digest, hex, hmacSha384 } from '../core/hmac'
 import { ACCOUNT, coinOf, sideOf, sizeOf } from './bitfinex-shared'
 import type {
   AccountFile,
+  ApiKey,
   Ask,
   Fill,
   News,
@@ -361,7 +363,7 @@ function placed([, , , , [first]]: Array<any>): Placed {
 }
 
 /** The biggest number it takes from us has 45 bits. */
-const OWN_ID_BITS = 45n
+const OWN_ID_BITS = 45
 
 const PAST = 'r/orders/hist'
 /** An order that is looked up by our own id was sent a moment ago. */
@@ -403,19 +405,24 @@ const checkKey =
     },
   })
 
-export const bitfinexAccount: AccountFile = {
+export const bitfinexAccount: AccountFile<ApiKey, 'code'> = {
   keyFields: ['apiKey', 'secret'],
   checkKey: checkKey(false),
   sign,
   inTurn: true,
 
   ownId: (id) => {
+    const isOne = /^[1-9]\d{0,13}$/.test(id) && Number(id) < 2 ** OWN_ID_BITS
+    if (isOne) return id
     const start = BigInt(`0x${hex(digest(id)).slice(0, 16)}`)
     // One that is 0 would be none.
-    return String((start % (2n ** OWN_ID_BITS - 1n)) + 1n)
+    return String((start % (2n ** BigInt(OWN_ID_BITS) - 1n)) + 1n)
   },
 
-  place: (out) => {
+  // The code of an affiliate, which is how it rewards who writes an app.
+  broker: oneCode,
+
+  place: (out, _, { broker }) => {
     const { type, ...prices } = kindOf(out)
     return own(
       'w/order/submit',
@@ -426,6 +433,7 @@ export const bitfinexAccount: AccountFile = {
         ...prices,
         cid: Number(out.id),
         ...(out.postOnly ? { flags: POST_ONLY } : {}),
+        ...(broker ? { meta: { aff_code: broker.code } } : {}),
       },
       placed,
     )
@@ -474,7 +482,7 @@ export const bitfinexAccount: AccountFile = {
 }
 
 /** The same on a paper account, which has keys of its own. */
-export const bitfinexPaperAccount: AccountFile = {
+export const bitfinexPaperAccount: AccountFile<ApiKey, 'code'> = {
   ...bitfinexAccount,
   checkKey: checkKey(true),
 }

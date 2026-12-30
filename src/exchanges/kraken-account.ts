@@ -31,6 +31,7 @@ import {
 import { coinOf, plain } from './kraken-shared'
 import type {
   AccountFile,
+  ApiKey,
   Ask,
   OrderNews,
   OrderOut,
@@ -196,7 +197,7 @@ function balances(all: Record<string, KrakenMoney>): Array<Balance> {
     .map(([currency, money]) => ({ currency, ...money }))
 }
 
-export const krakenAccount: AccountFile = {
+export const krakenAccount: AccountFile<ApiKey, never> = {
   ...COMMON,
   checkKey: mayDo(['query-funds', 'query-open-trades']),
   marketNames: ({ own: names }) => (names ? [String(names.altname)] : []),

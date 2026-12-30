@@ -216,16 +216,16 @@ const fill = (raw: HlFill): Fill => ({
 
 function placed([first, ...exits]: Array<HlPlaced>): Placed {
   const lost = exits.find((each) => typeof each === 'object' && 'error' in each)
-  const butNot = lost ? { butNot: lost.error } : {}
+  const exitsRefused = lost ? { exitsRefused: lost.error } : {}
   if (typeof first === 'object' && 'resting' in first) {
-    return { id: String(first.resting.oid), ...butNot }
+    return { id: String(first.resting.oid), ...exitsRefused }
   }
   const { filled } = first as Extract<HlPlaced, { filled: object }>
   return {
     id: String(filled.oid),
     filled: writeDecimal(decimal(filled.totalSz)),
     averagePrice: writeDecimal(decimal(filled.avgPx)),
-    ...butNot,
+    ...exitsRefused,
   }
 }
 
@@ -265,7 +265,7 @@ const positions = ({ assetPositions }: HlPerpState): Array<PositionNews> =>
     return {
       marketId: position.coin,
       side: signed < 0 ? 'short' : 'long',
-      size,
+      size: position.szi,
       entry: numberOf(position.entryPx),
       mark: size > 0 ? worth / size : null,
       liquidation: numberOf(position.liquidationPx),
@@ -326,7 +326,16 @@ const walletOf = (key: Key): string => addressOf(key.privateKey)
 
 const statuses = (answer: any) => answer.response.data.statuses
 
-export const hyperliquidAccount: AccountFile = {
+const ADDRESS = /^0x[0-9a-f]{40}$/i
+
+/** It counts such a fee in tenths of a basis point. Null when it is none. */
+const tenthsOf = (feeBps: string): number | null =>
+  /^(\d(\.\d)?|10(\.0)?)$/.test(feeBps) ? Math.round(Number(feeBps) * 10) : null
+
+export const hyperliquidAccount: AccountFile<
+  'address' | 'privateKey',
+  'address' | 'feeBps'
+> = {
   keyFields: ['address', 'privateKey'],
   keyTrouble: (key) => {
     if (!/^0x[0-9a-f]{40}$/i.test(key.address)) {
@@ -364,8 +373,22 @@ export const hyperliquidAccount: AccountFile = {
   worstPrice: { market: 0.05, trigger: 0.1 },
   triggersClose: true,
   takesExits: () => true,
+  // The mark of a builder comes with a fee of its own, which the user pays on
+  // top of the exchange's. Nobody is charged one whose main wallet has not
+  // allowed this builder that much, and an order that asks for more is refused.
+  broker: {
+    fields: ['address', 'feeBps'],
+    trouble: ({ address, feeBps }) => {
+      if (!ADDRESS.test(address)) {
+        return 'The address of a builder is "0x" and 40 letters and digits'
+      }
+      return tenthsOf(feeBps) === null
+        ? 'The fee of a builder is 0 to 10 basis points, in steps of 0.1'
+        : null
+    },
+  },
 
-  place: (order) => {
+  place: (order, _, { broker }) => {
     const { market, size, trigger, exits } = order
     const a = assetOf(market)
     const isBuy = order.side === 'buy'
@@ -404,6 +427,14 @@ export const hyperliquidAccount: AccountFile = {
           })),
         ],
         grouping: exits.length > 0 ? 'normalTpsl' : 'na',
+        ...(broker
+          ? {
+              builder: {
+                b: broker.address.toLowerCase(),
+                f: tenthsOf(broker.feeBps) as number,
+              },
+            }
+          : {}),
       },
       (answer) => placed(statuses(answer)),
     )

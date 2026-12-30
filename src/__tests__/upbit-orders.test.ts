@@ -91,7 +91,7 @@ const traded = (volume: string, funds: string, created_at: string) => ({
 })
 
 const limit = {
-  id: ID,
+  clientOrderId: ID,
   mode: 'live',
   market: btc,
   side: 'buy',
@@ -210,7 +210,7 @@ describe('an order at Upbit', () => {
 
   it('goes nowhere when Upbit would not do what it says', async () => {
     const { net, account } = start()
-    const trigger = { kind: 'stop', price: '45000' } as const
+    const trigger = { stop: '45000' } as const
     const orders: Array<[object, string]> = [
       [{ ...market, side: 'sell', trigger }, 'takes no stop or target'],
       [{ ...market, side: 'sell', size: { money: '100' } }, 'money'],
@@ -295,7 +295,7 @@ describe('an account at Upbit', () => {
     ])
     expect(orders).toHaveLength(101)
     expect(orders.find(({ id }) => id === 'half')).toMatchObject({
-      ownId: ID,
+      clientOrderId: ID,
       market: btc,
       side: 'buy',
       type: 'limit',
@@ -396,11 +396,11 @@ describe('an account at Upbit', () => {
     net
       .answer('DELETE', row(), no('order_not_found', 'No such order.', 404))
       .answer('GET', no('order_not_found', 'No such order.', 404))
-    expect(await account.cancelOrder(btc, 'o-1')).toEqual({
+    expect(await account.cancelOrder(btc, { id: 'o-1' })).toEqual({
       state: 'cancelled',
     })
     expect(requests()).toEqual([['DELETE /order?uuid=o-1']])
-    expect(await account.cancelOrder(btc, 'o-1')).toMatchObject({
+    expect(await account.cancelOrder(btc, { id: 'o-1' })).toMatchObject({
       state: 'refused',
       error: { kind: 'gone' },
     })

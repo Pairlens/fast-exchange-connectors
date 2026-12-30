@@ -119,7 +119,7 @@ function unsigned(url: string): string {
 }
 
 const limit = {
-  id: ID,
+  clientOrderId: ID,
   mode: 'live',
   market: btc,
   side: 'buy',
@@ -128,8 +128,8 @@ const limit = {
   size: { coins: '0.01' },
 } as const
 const { price: _, ...market } = { ...limit, type: 'market' } as const
-const stop = { kind: 'stop', price: '45000' } as const
-const target = { kind: 'target', price: '60000' } as const
+const stop = { stop: '45000' } as const
+const target = { target: '60000' } as const
 
 /** What is asked of a real account and of one for practice. */
 type Case = [name: string, order: Order, real: object, practice: object]
@@ -499,7 +499,7 @@ describe('a stop at HTX', () => {
     ],
     [
       'that buys so many coins once the price has risen',
-      { ...market, trigger: { ...stop, price: '60000' } },
+      { ...market, trigger: { stop: '60000' } },
       {
         ...waits,
         orderSide: 'buy',
@@ -516,7 +516,7 @@ describe('a stop at HTX', () => {
       {
         ...market,
         size: { money: '600' },
-        trigger: { ...stop, price: '60000' },
+        trigger: { stop: '60000' },
       },
       {
         ...waits,
@@ -727,7 +727,11 @@ describe('an account at HTX', () => {
       )
       for (const { account } of [first, second]) {
         const found = await account.order(btc, { id: '59378' })
-        expect(found).toMatchObject({ id: '59378', ownId: ID, ...expected })
+        expect(found).toMatchObject({
+          id: '59378',
+          clientOrderId: ID,
+          ...expected,
+        })
       }
     })
   }
@@ -806,7 +810,7 @@ describe('an account at HTX', () => {
     expect(find('two')).toMatchObject({ trigger: target })
     expect(find('three')).toMatchObject({
       side: 'buy',
-      trigger: { kind: 'stop', price: '51000' },
+      trigger: { stop: '51000' },
     })
     expect(requests()).toHaveLength(4)
   })
@@ -835,7 +839,7 @@ describe('an account at HTX', () => {
       { id: '59378', type: 'limit', trigger: null, state: 'open' },
       { id: '777', type: 'market', trigger: stop, state: 'open' },
       { id: '778', type: 'limit', price: '59000', trigger: target },
-      { id: '779', trigger: stop, otherTrigger: target },
+      { id: '779', trigger: { ...stop, ...target } },
     ])
   })
 
@@ -895,7 +899,7 @@ describe('an account at HTX', () => {
     ] as const) {
       expect(await account.order(btc, { id })).toMatchObject({
         id,
-        ownId: ID,
+        clientOrderId: ID,
         side: 'sell',
         state: 'filled',
         filled: '0.01',
@@ -926,7 +930,7 @@ describe('an account at HTX', () => {
       .answer('/59378/submitcancel', ok('59378'))
       .answer('/cancellation', ok2({ accepted: [ID], rejected: [] }))
     for (const id of ['59378', ID]) {
-      expect(await account.cancelOrder(btc, id)).toMatchObject({
+      expect(await account.cancelOrder(btc, { id: id })).toMatchObject({
         state: 'cancelled',
       })
     }
@@ -944,7 +948,7 @@ describe('an account at HTX', () => {
         data: [{ ordId: '777', sCode: '104502', sMsg: 'does not exist' }],
       })
       .answer('/algo/orders', ok6({ algoId: '777', sCode: '0', sMsg: '' }))
-    expect(await second.account.cancelOrder(btc, '777')).toMatchObject({
+    expect(await second.account.cancelOrder(btc, { id: '777' })).toMatchObject({
       state: 'cancelled',
     })
     const { instId } = NEW
@@ -959,7 +963,7 @@ describe('an account at HTX', () => {
     net
       .answer('/cancellation', ok2({ accepted: [], rejected: [ID] }))
       .answer('/algo-orders/specific', ok2(null))
-    expect(await account.cancelOrder(btc, ID)).not.toMatchObject({
+    expect(await account.cancelOrder(btc, { id: ID })).not.toMatchObject({
       state: 'cancelled',
     })
   })
@@ -1279,7 +1283,7 @@ describe('what an account at HTX hears', () => {
       expect(heard.map(({ filled }) => filled)).toContain('0.004')
       expect(heard.at(-1)).toMatchObject({
         id: '59378',
-        ownId: ID,
+        clientOrderId: ID,
         state: 'filled',
         filled: '0.01',
         averagePrice: '49000',

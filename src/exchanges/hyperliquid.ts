@@ -17,7 +17,7 @@
  */
 
 import { unpackText } from '../core/inflate'
-import { SPAN_MS } from '../format'
+import { TIMEFRAME_MS } from '../format'
 import {
   accountNews,
   accountRefusal,
@@ -117,7 +117,7 @@ function ticker(raw: HlContext): Partial<Ticker> {
     last,
     change24h: before > 0 ? ((last - before) / before) * 100 : null,
     volume24h: Number(raw.dayBaseVlm),
-    worth24h: Number(raw.dayNtlVlm),
+    quoteVolume24h: Number(raw.dayNtlVlm),
     mark: Number(raw.markPx),
     index: Number(raw.oraclePx),
     funding: Number(raw.funding),
@@ -150,7 +150,10 @@ const topic = (name: string, ask: Record<string, string>) => ({
 const spell = (method: string) => (asks: Array<object>) =>
   asks.map((subscription) => JSON.stringify({ method, subscription }))
 
-export const hyperliquid: ExchangeFile = {
+export const hyperliquid: ExchangeFile<
+  'address' | 'privateKey',
+  'address' | 'feeBps'
+> = {
   id: 'hyperliquid',
   name: 'Hyperliquid',
   kinds: ['perp'],
@@ -249,7 +252,7 @@ export const hyperliquid: ExchangeFile = {
         req: {
           coin: id,
           interval: every,
-          startTime: Math.max(0, end - limit * SPAN_MS[every]),
+          startTime: Math.max(0, end - limit * TIMEFRAME_MS[every]),
           endTime: end,
         },
       },
@@ -283,7 +286,7 @@ export const hyperliquid: ExchangeFile = {
   book: ({ id }) => info({ type: 'l2Book', coin: id }, 2, wholeBook),
   watchBook: ({ id }) => topic(`l2:${id}`, { type: 'l2', c: id }),
 
-  fundings: () => ({
+  fundingRates: () => ({
     asks: [info({ type: 'metaAndAssetCtxs' }, 20, (answer) => answer)],
     read: ([[{ universe }, contexts]]: [[HlMeta, Array<HlContext>]]) => {
       const now = Date.now()
@@ -305,8 +308,8 @@ export const hyperliquid: ExchangeFile = {
       )
     },
   }),
-  pastFundingsPerAsk: 500,
-  pastFundings: ({ id }, { limit, before }) => {
+  pastFundingRatesPerAsk: 500,
+  pastFundingRates: ({ id }, { limit, before }) => {
     const end = before === null ? Date.now() : before - 1
     return info(
       {
