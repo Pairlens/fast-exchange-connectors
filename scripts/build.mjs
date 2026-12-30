@@ -1,0 +1,86 @@
+// Builds `dist`: JavaScript modules and their declarations, one file for each
+// source file. So a bundler takes the exchanges an app uses and no others, and
+// every one of them shares one copy of the core.
+
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+
+const require = createRequire(import.meta.url)
+const DIST = 'dist'
+
+// Progress goes to stderr, so that `npm pack --json`, which builds first, keeps
+// a clean stdout.
+const log = (message) => console.error(`[build] ${message}`)
+
+// TypeScript 7 has no JavaScript API to build with and does not export its
+// command line file, so that is found through package.json and run.
+const TSC = path.join(
+  path.dirname(require.resolve('typescript/package.json')),
+  require('typescript/package.json').bin.tsc,
+)
+
+function compile() {
+  const options = {
+    noEmit: 'false',
+    declaration: 'true',
+    sourceMap: 'true',
+    inlineSources: 'true',
+    outDir: DIST,
+    rootDir: 'src',
+  }
+  const args = Object.entries(options).flatMap(([name, value]) => [
+    `--${name}`,
+    value,
+  ])
+  // It reports on stdout: see `log`.
+  execFileSync(process.execPath, [TSC, '--project', 'tsconfig.json', ...args], {
+    stdio: ['ignore', 2, 2],
+  })
+}
+
+/** Every import that names a file of ours, in the code and in the types. */
+const IMPORTS = [
+  // import x from './y'   |   export * from './y'   |   import './y'
+  /\b(from|import)(\s+)(['"])(\.[^'"]*)\3/g,
+  // import('./y'), the types in declarations included
+  /\b(import)(\s*\()(['"])(\.[^'"]*)\3/g,
+]
+
+/**
+ * tsc leaves relative imports as they are in the source, without an extension.
+ * Node needs the path of a file, so they are completed here, and the build
+ * fails on one that leads nowhere.
+ */
+function completeImports() {
+  const lost = []
+  const files = fs
+    .readdirSync(DIST, { recursive: true, encoding: 'utf8' })
+    .filter((name) => /\.(js|d\.ts)$/.test(name))
+    .map((name) => path.join(DIST, name))
+  for (const file of files) {
+    let code = fs.readFileSync(file, 'utf8')
+    for (const pattern of IMPORTS) {
+      code = code.replace(pattern, (_, keyword, gap, quote, spec) => {
+        const at = [spec, `${spec}/index`].find((each) => {
+          const base = path.resolve(path.dirname(file), each)
+          // A file with nothing but types has declarations only.
+          return fs.existsSync(`${base}.js`) || fs.existsSync(`${base}.d.ts`)
+        })
+        if (at === undefined) lost.push(`${file} -> ${spec}`)
+        return `${keyword}${gap}${quote}${at ?? spec}.js${quote}`
+      })
+    }
+    fs.writeFileSync(file, code)
+  }
+  if (lost.length > 0) {
+    log(`imports that lead nowhere:\n  ${lost.join('\n  ')}`)
+    process.exit(1)
+  }
+  log(`${files.length} files in ${DIST}`)
+}
+
+fs.rmSync(DIST, { recursive: true, force: true })
+compile()
+completeImports()

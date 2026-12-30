@@ -1,0 +1,23 @@
+# Releasing
+
+1. Write the version into `package.json` and the release into `CHANGELOG.md`. Merge that as a pull request.
+2. Look at what the last version on npm had and this one does not: `npm pack` for both, and compare the `.d.ts` files.
+3. Push the tag `v0.2.0`, or start the Publish workflow by hand on `main`. It runs every check, then publishes the version if npm does not have it yet. So it can be started again after a failure.
+
+A version with a suffix, `0.2.0-beta.1`, goes to the `next` channel and nobody gets it who did not ask for it.
+
+A version on npm cannot be taken back or replaced. What went wrong is put right with the next one.
+
+## The very first version
+
+npm lets a workflow publish without a token once the package trusts it, and only a package that exists can. So the first version went up by hand, as `0.1.0-beta.0`, by somebody who may publish under `@pairlens` and has two-factor sign-in:
+
+```bash
+npm login
+bun install
+npm publish --tag next
+npm trust github @pairlens/fast-exchange-connectors \
+  --repo Pairlens/fast-exchange-connectors --file publish.yml --allow-publish
+```
+
+`npm publish` builds the package first. While npm does not know the package the workflow publishes nothing.

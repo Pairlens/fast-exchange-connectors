@@ -1,0 +1,189 @@
+{
+  "name": "@pairlens/fast-exchange-connectors",
+  "version": "0.1.0-beta.0",
+  "description": "One way to talk to 17 exchanges: live prices, order books, candles, accounts and orders, in the browser, on a server and in a desktop app. Nothing is added to your orders.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Pairlens/fast-exchange-connectors.git"
+  },
+  "homepage": "https://github.com/Pairlens/fast-exchange-connectors#readme",
+  "bugs": {
+    "url": "https://github.com/Pairlens/fast-exchange-connectors/issues"
+  },
+  "keywords": [
+    "crypto",
+    "exchange",
+    "trading",
+    "orderbook",
+    "websocket",
+    "candles",
+    "binance",
+    "okx",
+    "bybit",
+    "kraken",
+    "hyperliquid",
+    "polymarket",
+    "kalshi",
+    "typescript"
+  ],
+  "type": "module",
+  "packageManager": "bun@1.5.0",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./format": {
+      "types": "./dist/format.d.ts",
+      "default": "./dist/format.js"
+    },
+    "./binance": {
+      "types": "./dist/exchanges/binance.d.ts",
+      "default": "./dist/exchanges/binance.js"
+    },
+    "./binance-futures": {
+      "types": "./dist/exchanges/binance-futures.d.ts",
+      "default": "./dist/exchanges/binance-futures.js"
+    },
+    "./bitfinex": {
+      "types": "./dist/exchanges/bitfinex.d.ts",
+      "default": "./dist/exchanges/bitfinex.js"
+    },
+    "./bitget": {
+      "types": "./dist/exchanges/bitget.d.ts",
+      "default": "./dist/exchanges/bitget.js"
+    },
+    "./bitvavo": {
+      "types": "./dist/exchanges/bitvavo.d.ts",
+      "default": "./dist/exchanges/bitvavo.js"
+    },
+    "./bybit": {
+      "types": "./dist/exchanges/bybit.d.ts",
+      "default": "./dist/exchanges/bybit.js"
+    },
+    "./bybit-futures": {
+      "types": "./dist/exchanges/bybit-futures.d.ts",
+      "default": "./dist/exchanges/bybit-futures.js"
+    },
+    "./coinbase": {
+      "types": "./dist/exchanges/coinbase.d.ts",
+      "default": "./dist/exchanges/coinbase.js"
+    },
+    "./cryptocom": {
+      "types": "./dist/exchanges/cryptocom.d.ts",
+      "default": "./dist/exchanges/cryptocom.js"
+    },
+    "./gate": {
+      "types": "./dist/exchanges/gate.d.ts",
+      "default": "./dist/exchanges/gate.js"
+    },
+    "./htx": {
+      "types": "./dist/exchanges/htx.d.ts",
+      "default": "./dist/exchanges/htx.js"
+    },
+    "./hyperliquid": {
+      "types": "./dist/exchanges/hyperliquid.d.ts",
+      "default": "./dist/exchanges/hyperliquid.js"
+    },
+    "./kalshi": {
+      "types": "./dist/exchanges/kalshi.d.ts",
+      "default": "./dist/exchanges/kalshi.js"
+    },
+    "./kraken": {
+      "types": "./dist/exchanges/kraken.d.ts",
+      "default": "./dist/exchanges/kraken.js"
+    },
+    "./kraken-futures": {
+      "types": "./dist/exchanges/kraken-futures.d.ts",
+      "default": "./dist/exchanges/kraken-futures.js"
+    },
+    "./kucoin": {
+      "types": "./dist/exchanges/kucoin.d.ts",
+      "default": "./dist/exchanges/kucoin.js"
+    },
+    "./kucoin-futures": {
+      "types": "./dist/exchanges/kucoin-futures.d.ts",
+      "default": "./dist/exchanges/kucoin-futures.js"
+    },
+    "./mexc": {
+      "types": "./dist/exchanges/mexc.d.ts",
+      "default": "./dist/exchanges/mexc.js"
+    },
+    "./okx": {
+      "types": "./dist/exchanges/okx.d.ts",
+      "default": "./dist/exchanges/okx.js"
+    },
+    "./polymarket": {
+      "types": "./dist/exchanges/polymarket.d.ts",
+      "default": "./dist/exchanges/polymarket.js"
+    },
+    "./upbit": {
+      "types": "./dist/exchanges/upbit.d.ts",
+      "default": "./dist/exchanges/upbit.js"
+    },
+    "./upbit-hosts": {
+      "types": "./dist/exchanges/upbit-hosts.d.ts",
+      "default": "./dist/exchanges/upbit-hosts.js"
+    },
+    "./core/candle-buffer": {
+      "types": "./dist/core/candle-buffer.d.ts",
+      "default": "./dist/core/candle-buffer.js"
+    },
+    "./core/europe": {
+      "types": "./dist/core/europe.d.ts",
+      "default": "./dist/core/europe.js"
+    },
+    "./core/limiter": {
+      "types": "./dist/core/limiter.d.ts",
+      "default": "./dist/core/limiter.js"
+    },
+    "./core/session": {
+      "types": "./dist/core/session.d.ts",
+      "default": "./dist/core/session.js"
+    },
+    "./core/wake": {
+      "types": "./dist/core/wake.d.ts",
+      "default": "./dist/core/wake.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc && tsc --project tsconfig.test.json",
+    "test": "bun test --parallel",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "lint:package": "publint --strict && attw --pack . --profile esm-only",
+    "smoke": "node scripts/smoke-test.mjs",
+    "prepack": "bun run build"
+  },
+  "dependencies": {
+    "@noble/curves": "^2.5.1",
+    "@noble/hashes": "^2.5.1"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.6",
+    "@types/bun": "^1.5.0",
+    "prettier": "^3.10.3",
+    "publint": "^0.3.25",
+    "typescript": "^7.1.2"
+  },
+  "prettier": {
+    "semi": false,
+    "singleQuote": true,
+    "trailingComma": "all"
+  }
+}

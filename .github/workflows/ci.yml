@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  all:
+    uses: ./.github/workflows/checks.yml
+
+  # The one name `main` asks for, whatever the jobs above are called.
+  checks:
+    needs: all
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.all.result }}" = success

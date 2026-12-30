@@ -1,0 +1,3 @@
+dist
+bun.lock
+src/__tests__/frames
