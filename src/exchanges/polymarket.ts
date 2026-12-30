@@ -74,7 +74,7 @@ type RawMarket = {
   outcomes: string
   outcomePrices?: string
   clobTokenIds?: string
-  /** What the answers of a newer question are called. */
+  /** What the answers of a newer question are called. Some older ones say it too. */
   positionIds?: Array<string>
   version?: string
   negRisk?: boolean
@@ -190,8 +190,12 @@ function moment(text: string | undefined): number | null {
   return Number.isFinite(at) ? at : null
 }
 
-const idsOf = (raw: RawMarket): Array<string> =>
-  raw.positionIds?.length ? raw.positionIds : listOf(raw.clobTokenIds)
+/** Some older questions have both kinds, and a book under the older one only. */
+const idsOf = (raw: RawMarket): Array<string> => {
+  const [positions, tokens] = [raw.positionIds ?? [], listOf(raw.clobTokenIds)]
+  const isNewer = raw.version === 'v2' || tokens.length === 0
+  return isNewer && positions.length > 0 ? positions : tokens
+}
 
 const isPending = (raw: RawMarket): boolean =>
   /propos|disput|request|pending/i.test(

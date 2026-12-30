@@ -16,6 +16,9 @@ Kalshi is asked once for all eight, which is over in the time of that one reques
   and a chart of one week does not need that.
 - **What `events` says about one event is remembered.** Its outcomes are not looked up one by one
   any more before their first candle, price or book.
+- **Some of Polymarket's busiest questions had no chart, no price and no book**, and no order for
+  them could leave. Polymarket gives a part of its older questions a second number for each
+  answer, and nothing is found under that one.
 - **Polymarket's history** comes in up to three parts, which are asked for at the same time.
 - **Kalshi's candles** of several outcomes leave as one request when you want them in the same
   moment. It costs as much as one of them did.

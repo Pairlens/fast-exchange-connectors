@@ -98,6 +98,16 @@ describe('what there is at Polymarket', () => {
     })
   })
 
+  it('goes by the older numbers of an older question that has both', async () => {
+    const { net, exchange } = start()
+    const both = { ...RAW_NOMINEE, positionIds: ['7001', '7002'] }
+    net.answer(`/events/${reads.event.id}`, { ...reads.event, markets: [both] })
+    const [event] = await exchange.events({ id: reads.event.id })
+    const ids = event.markets[0].outcomes.map(({ id }) => id)
+    expect(ids).toEqual([YES_ID, NO_ID])
+    expect((await exchange.market(YES)).id).toBe(YES_ID)
+  })
+
   it('does not ask for a name that cannot be one of its own', async () => {
     const { net, exchange } = start()
     await expect(exchange.market({ outcome: 'BTC-UP' })).rejects.toMatchObject({
