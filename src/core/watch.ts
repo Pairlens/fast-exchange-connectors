@@ -8,9 +8,10 @@
  * says to all of them. Whoever comes later gets what there is at once.
  */
 
-import { isExchangeError, mayPass } from '../errors'
-import { SPAN_MS } from '../format'
+import { isExchangeError, isTemporary } from '../errors'
+import { TIMEFRAME_MS } from '../format'
 import { BookKeeper } from './book'
+import { tell } from './hears'
 import { CandleBuffer, sortCandlesAscending } from './candle-buffer'
 import type {
   BookNews,
@@ -30,7 +31,7 @@ import type {
   Timeframe,
   Trade,
 } from '../types'
-import type { ExchangeError } from '../errors'
+import type { ErrorKind, ExchangeError } from '../errors'
 import type { Asker } from './asker'
 import type { Listener, TopicPool } from './pool'
 
@@ -42,7 +43,7 @@ export type StreamState =
    * The connection is gone, and the next try is after this long. `since` is
    * when it was last heard, and 0 when it never was.
    */
-  | { is: 'waiting'; retryInMs: number; error: unknown; since: number }
+  | { is: 'waiting'; retryInMs: number; error: ExchangeError; since: number }
   /** The exchange will not send this. It is not asked again. */
   | { is: 'refused'; error: ExchangeError }
 
@@ -64,7 +65,9 @@ export type Deps = {
   file: ExchangeFile
   ask: Asker
   pool: (topic: Topic) => TopicPool
-  refused: (said: string) => ExchangeError
+  refused: (said: string, kind?: ErrorKind) => ExchangeError
+  /** Anything that was thrown while asking, as an error of ours. */
+  broken: (error: unknown) => ExchangeError
 }
 
 export const HISTORY = 300
@@ -79,9 +82,15 @@ const BOOK_RETRY_MS = [0, 1_000, 2_000, 5_000, 15_000, 30_000]
 /** How long a book has to hold before a hole in it counts as the first again. */
 const BOOK_STEADY_MS = 60_000
 
+type Listening<T> = {
+  hear: Hear<T>
+  onState?: HearState
+  /** Was told what there is. Until then nothing is told in between. */
+  isIn: boolean
+}
+
 export class Shared<T> {
-  private readonly hears = new Map<number, [Hear<T>, HearState | undefined]>()
-  private next = 0
+  private readonly all = new Set<Listening<T>>()
   private stop: (() => void) | null = null
   private last: StreamState = { is: 'starting' }
 
@@ -90,36 +99,51 @@ export class Shared<T> {
     private readonly onEmpty: () => void,
   ) {}
 
+  /**
+   * Nobody is told anything before they have the way to stop it in their hands:
+   * `const stop = watch(…, () => stop())` works.
+   */
   add(hear: Hear<T>, onState?: HearState): () => void {
-    const id = this.next++
-    const isFirst = this.hears.size === 0
-    this.hears.set(id, [hear, onState])
-    onState?.(this.last)
+    const isFirst = this.all.size === 0
+    const mine: Listening<T> = { hear, onState, isIn: false }
+    this.all.add(mine)
     if (isFirst) {
-      const stop = this.source.start({
+      this.stop = this.source.start({
         say: (news) => {
-          for (const [each] of [...this.hears.values()]) each(news)
+          if (this.last.is === 'refused') return
+          // Whoever leaves while it goes round is not in here any more.
+          for (const each of this.all) if (each.isIn) tell(each.hear, news)
         },
         state: (state) => {
           if (state.is === 'live' && this.last.is === 'live') return
+          // One no is enough, and nothing is left running behind it.
+          if (this.last.is === 'refused') return
           this.last = state
-          for (const [, each] of [...this.hears.values()]) each?.(state)
+          if (state.is === 'refused') queueMicrotask(() => this.halt())
+          for (const each of this.all) if (each.isIn) tell(each.onState, state)
         },
       })
-      this.stop = stop
-    } else {
-      const now = this.source.now()
-      if (now !== null) hear(now)
     }
+    queueMicrotask(() => {
+      if (!this.all.has(mine)) return
+      mine.isIn = true
+      tell(onState, this.last)
+      const now = this.all.has(mine) ? this.source.now() : null
+      if (now !== null) tell(hear, now)
+    })
     return () => {
-      if (!this.hears.delete(id) || this.hears.size > 0) return
+      if (!this.all.delete(mine) || this.all.size > 0) return
       this.end()
       this.onEmpty()
     }
   }
 
   end(): void {
-    this.hears.clear()
+    this.all.clear()
+    this.halt()
+  }
+
+  private halt(): void {
     this.stop?.()
     this.stop = null
   }
@@ -170,7 +194,7 @@ export function keepAsking<T>(
         const asked = isExchangeError(error) ? (error.retryAfterMs ?? 0) : 0
         const wait = Math.max(asked, stepOf(RETRY_MS, n))
         then.failed(error, wait)
-        if (!stopped && mayPass(error)) {
+        if (!stopped && isTemporary(error)) {
           timers.after(wait, () => attempt(n + 1))
         }
       },
@@ -209,7 +233,8 @@ export function listen(
           if (stopped) return
           if ('refused' in news) {
             stop()
-            out.state({ is: 'refused', error: deps.refused(news.refused) })
+            const error = deps.refused(news.refused, news.kind)
+            out.state({ is: 'refused', error })
             return
           }
           on.news(news)
@@ -258,7 +283,7 @@ export function scaleCandles(
 }
 
 /** Weeks begin on a Monday, and the first day of 1970 was a Thursday. */
-const FIRST_MONDAY = 4 * SPAN_MS['1d']
+const FIRST_MONDAY = 4 * TIMEFRAME_MS['1d']
 
 /**
  * When the candle began that this moment is in. `daysBegin` is for an exchange
@@ -269,9 +294,9 @@ export function startOf(
   timeframe: Timeframe,
   daysBegin = 0,
 ): number {
-  const span = SPAN_MS[timeframe]
+  const span = TIMEFRAME_MS[timeframe]
   // A day that begins in the evening is the next one already.
-  const day = daysBegin > 0 ? daysBegin - SPAN_MS['1d'] : 0
+  const day = daysBegin > 0 ? daysBegin - TIMEFRAME_MS['1d'] : 0
   if (timeframe === '1M') {
     const date = new Date(ts - day)
     return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1) + day
@@ -339,7 +364,7 @@ export function candleSource(
   wanted = HISTORY,
 ): Source<CandleNews> {
   const buffer = new CandleBuffer(KEPT_CANDLES)
-  const span = SPAN_MS[timeframe]
+  const span = TIMEFRAME_MS[timeframe]
   const { writesQuiet } = deps.file
   const isFilledIn =
     typeof writesQuiet === 'function' ? writesQuiet(market) : writesQuiet
@@ -389,7 +414,7 @@ export function candleSource(
             out.say({ whole: true, candles: buffer.snapshot() })
           },
           failed: (error) => {
-            if (!mayPass(error) && isExchangeError(error)) {
+            if (!isTemporary(error) && isExchangeError(error)) {
               stop()
               out.state({ is: 'refused', error })
               return
@@ -459,7 +484,7 @@ export function foldedSource(
   }: Record<'timeframe' | 'source', Timeframe> & { daysBegin?: number },
   of: (wanted: number) => Source<CandleNews>,
 ): Source<CandleNews> {
-  const parts = of((HISTORY * SPAN_MS[timeframe]) / SPAN_MS[source])
+  const parts = of((HISTORY * TIMEFRAME_MS[timeframe]) / TIMEFRAME_MS[source])
   /** Those from this moment on. */
   const since = (ts: number): Array<Candle> => {
     const from = startOf(ts, timeframe, daysBegin)
@@ -492,7 +517,7 @@ const NO_TICKER: Omit<Ticker, 'last' | 'ts'> = {
   high24h: null,
   low24h: null,
   volume24h: null,
-  worth24h: null,
+  quoteVolume24h: null,
   change24h: null,
   mark: null,
   index: null,
@@ -710,7 +735,10 @@ export function tradeSource(
 
 // Books
 
-const scaleLevels = (levels: Array<Level>, units: number): Array<Level> =>
+const scaleLevels = (
+  levels: ReadonlyArray<Level>,
+  units: number,
+): ReadonlyArray<Level> =>
   units === 1
     ? levels
     : levels.map(([price, size]): Level => [price, times(size, units)])
@@ -775,7 +803,7 @@ export function bookSource(
             show()
           },
           failed: (error) => {
-            if (mayPass(error) || !isExchangeError(error)) return
+            if (isTemporary(error) || !isExchangeError(error)) return
             stop()
             out.state({ is: 'refused', error })
           },

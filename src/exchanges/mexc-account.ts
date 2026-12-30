@@ -22,8 +22,9 @@
  *   an order on paper is here.
  */
 
+import { oneCode } from '../core/broker'
 import { compare, decimal, divide, plus, writeDecimal } from '../core/decimal'
-import { SPAN_MS } from '../format'
+import { TIMEFRAME_MS } from '../format'
 import {
   ENVELOPE,
   above0,
@@ -39,6 +40,7 @@ import {
 import type { Packed } from '../core/protobuf'
 import type {
   AccountFile,
+  ApiKey,
   Fill,
   News,
   OrderNews,
@@ -253,10 +255,11 @@ const farOf = (band: number): number => Math.min(FAR, band * 0.8)
 
 type MexcMoney = { asset: string; free: string; locked: string }
 
-const WEEK_MS = 7 * SPAN_MS['1d']
+const WEEK_MS = 7 * TIMEFRAME_MS['1d']
 
-export const mexcAccount: AccountFile = {
+export const mexcAccount: AccountFile<ApiKey, 'code'> = {
   keyFields: ['apiKey', 'secret'],
+  broker: oneCode,
   sign: signed,
   checkKey: ({ apiKey }) =>
     own(

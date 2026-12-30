@@ -4,13 +4,15 @@
  * An exchange somebody can use: a file that describes one, brought to life.
  */
 
-import { ExchangeError, isExchangeError, mayPass } from '../errors'
-import { SPAN_MS } from '../format'
+import { ExchangeError, asExchangeError, isExchangeError } from '../errors'
+import { TIMEFRAME_MS } from '../format'
 import { webNetwork } from '../network'
 import { createAccount } from './account'
 import { askAll, createAsker, inTurn } from './asker'
 import { askedBook, askedCandles, askedTicker, askedTrades } from './asked'
 import { TopicPool } from './pool'
+import { brokerTrouble } from './broker'
+import { orComplain, starting, tell, turnOf } from './hears'
 import { createLater } from './later'
 import { createOutcomes } from './outcomes'
 import { tradedSource } from './traded'
@@ -30,6 +32,7 @@ import {
   times,
   tradeSource,
 } from './watch'
+import type { ErrorKind } from '../errors'
 import type { Account } from './account'
 import type { Asker, Signer } from './asker'
 import type {
@@ -37,6 +40,7 @@ import type {
   Ask,
   ExchangeFile,
   Page,
+  PageHears,
   SocketAddress,
   SocketRule,
   Topic,
@@ -45,14 +49,15 @@ import type {
 import type { Network } from '../network'
 import type {
   Book,
+  Broker,
   Candle,
   CandleNews,
   EventsWanted,
-  Funding,
+  FundingRate,
   Key,
   Market,
   MarketKind,
-  PastFunding,
+  PastFundingRate,
   PastOpenInterest,
   PredictionEvent,
   Ticker,
@@ -67,7 +72,7 @@ import type { Hear, HearState, Source } from './watch'
  */
 export type KeptMarkets = { list: Array<Market>; at: number; from: string }
 
-export type ExchangeOptions = {
+export type ExchangeOptions<BrokerField extends string = string> = {
   /** How to reach the internet. What the platform has built in when left out. */
   network?: Network
   /** The country the user declared, as two letters. */
@@ -76,6 +81,16 @@ export type ExchangeOptions = {
   paper?: boolean
   /** Only these kinds of markets. Everything it has when left out. */
   kinds?: Array<MarketKind>
+  /**
+   * Marks every order as one that came through your app, for the broker,
+   * referral or builder programme of this exchange. Left out nothing marks
+   * them, and there is no mark of ours.
+   *
+   * What it is made of depends on the exchange, and one that documents no way
+   * takes none. On Hyperliquid and Polymarket such a mark can cost the user a
+   * fee on top, so tell them. See docs/brokers.md.
+   */
+  broker?: [BrokerField] extends [never] ? never : Broker<BrokerField>
   /**
    * The list of markets as it was the last time, so nothing waits for a new
    * one. A new one is still fetched when this is older than an hour. It may
@@ -94,10 +109,18 @@ export type ExchangeOptions = {
   bookLevels?: number
   /** The time between a ping and its answer, in milliseconds. */
   onLatency?: (ms: number) => void
-  /** Something went wrong that nobody was waiting for. For a log. */
-  onTrouble?: (error: ExchangeError) => void
+  /**
+   * Something went wrong that nobody was waiting for, such as a watch without
+   * an `onState` that was refused. That one goes to the console otherwise.
+   */
+  onError?: (error: ExchangeError) => void
 }
 
+/**
+ * A market by what it trades. A perpetual is told from coins by what it is
+ * settled in, so without `settle` this is the spot market, on every exchange
+ * that has one.
+ */
 export type MarketName = { base: string; quote: string; settle?: string }
 
 /** One outcome, by the exchange's own name for it: the `id` of its market. */
@@ -109,10 +132,46 @@ export type MarketLike = Market | MarketName | OutcomeName
 /** Ends a watch. Calling it twice does no harm. */
 export type Stop = () => void
 
-export type Exchange = {
+/**
+ * What can be asked of an exchange, by the name of the function. What is not
+ * here all of them have.
+ */
+export type Abilities = Readonly<
+  Record<
+    | 'markets'
+    | 'events'
+    | 'candles'
+    | 'ticker'
+    | 'tickers'
+    | 'book'
+    | 'trades'
+    | 'fundingRates'
+    | 'pastFundingRates'
+    | 'openInterest'
+    | 'pastOpenInterest'
+    | 'watchCandles'
+    | 'watchTicker'
+    | 'watchTrades'
+    | 'watchBook'
+    | 'connect',
+    boolean
+  >
+>
+
+export type Exchange<KeyField extends string = string> = {
   readonly id: string
   readonly name: string
+  /** The kinds of markets it was opened for. */
+  readonly kinds: ReadonlyArray<MarketKind>
   readonly timeframes: Array<Timeframe>
+  /**
+   * What it can do from here: less in a web page than in an app, and an account
+   * may depend on the country. The other functions are there all the same, and
+   * a `refused` or `needs-app` error is what they answer. Where a web page may
+   * watch and not ask, it needs the market from somewhere else, such as a
+   * server of yours: `watchBook` takes a whole `Market` too.
+   */
+  readonly has: Abilities
 
   /** Everything it lists. Asks again when the list is older than an hour. */
   markets: () => Promise<Array<Market>>
@@ -138,12 +197,12 @@ export type Exchange = {
   tickers: () => Promise<Map<string, Ticker>>
   book: (market: MarketLike) => Promise<Book>
   trades: (market: MarketLike) => Promise<Array<Trade>>
-  fundings: () => Promise<Array<Funding>>
+  fundingRates: () => Promise<Array<FundingRate>>
   /** Oldest first. */
-  pastFundings: (
+  pastFundingRates: (
     market: MarketLike,
     limit?: number,
-  ) => Promise<Array<PastFunding>>
+  ) => Promise<Array<PastFundingRate>>
   /** How much of one contract is held now. */
   openInterest: (market: MarketLike) => Promise<PastOpenInterest>
   /** One for each of the last hours, oldest first. */
@@ -181,10 +240,11 @@ export type Exchange = {
    * companies: a key of one is nobody at the others. The exchange's own when
    * left out.
    */
-  connect: (account: {
-    key: Key | (() => Promise<Key>)
+  // Written as a method so that an exchange with any key is an `Exchange`.
+  connect(account: {
+    key: Key<KeyField> | (() => Promise<Key<KeyField>>)
     region?: string
-  }) => Account
+  }): Account
 
   /** Somebody declared another country. Connections move when that matters. */
   setRegion: (region: string | null) => void
@@ -200,6 +260,13 @@ const DEFAULT_EVENTS = 40
 /** So many pages in a row with nothing in them, and that is where it began. */
 const QUIET_PAGES = 8
 
+export function createExchange<
+  KeyField extends string,
+  BrokerField extends string,
+>(
+  given: ExchangeFile<KeyField, BrokerField>,
+  options?: ExchangeOptions<BrokerField>,
+): Exchange<KeyField>
 export function createExchange(
   given: ExchangeFile,
   options: ExchangeOptions = {},
@@ -211,6 +278,7 @@ export function createExchange(
   const where: Where = {
     region: options.region ?? null,
     paper: options.paper ?? false,
+    broker: options.broker ?? null,
   }
   const pools = new Map<string, TopicPool>()
   /** All of them, those of accounts too, and what tells where each one is. */
@@ -225,6 +293,9 @@ export function createExchange(
     more?: ConstructorParameters<typeof ExchangeError>[3],
   ) => new ExchangeError(kind, file.id, message, more)
 
+  const broken = (error: unknown): ExchangeError =>
+    asExchangeError(error, file.id, `${file.name} could not be reached`)
+
   const request = createAsker({ file, network, where: () => where })
   const ask: Asker = (question, sign) =>
     closed
@@ -233,6 +304,11 @@ export function createExchange(
 
   if (options.paper && file.rest(where) === null) {
     throw trouble('refused', `${file.name} has no test network`)
+  }
+
+  if (where.broker) {
+    const why = brokerTrouble(file.name, file.account?.broker, where.broker)
+    if (why) throw trouble('refused', why)
   }
 
   const unreadable = (cause: unknown) =>
@@ -272,7 +348,7 @@ export function createExchange(
       .then((parts) => {
         const kept = { list: parts.flat(), at: Date.now(), from }
         lists.set(from, kept)
-        options.onMarkets?.(kept)
+        tell(options.onMarkets, kept)
         return kept.list
       })
       .finally(() => listing.delete(from))
@@ -314,8 +390,20 @@ export function createExchange(
     return settle ? `${base}/${quote}:${settle}` : `${base}/${quote}`
   }
 
-  const unlisted = (name: MarketName | OutcomeName) =>
-    trouble('unlisted', `${file.name} does not have ${nameOf(name)}`)
+  const unlisted = (name: MarketName | OutcomeName) => {
+    const nothing = `${file.name} does not have ${nameOf(name)}`
+    const other = isOfCoins(name) ? named(name, () => true) : null
+    return trouble(
+      'unlisted',
+      other
+        ? `${nothing} on spot. It has ${nameOf(other)}, which needs its settle`
+        : nothing,
+    )
+  }
+
+  /** On an exchange that has both, a name without `settle` means coins. */
+  const isOfCoins = (name: MarketName | OutcomeName): name is MarketName =>
+    !('outcome' in name) && !name.settle && kinds.includes('spot')
 
   const { outcomeId = (name: string) => name } = options
 
@@ -330,12 +418,21 @@ export function createExchange(
       id.catch(() => {})
       return null
     }
+    return named(name, ({ kind }) => !isOfCoins(name) || kind === 'spot')
+  }
+
+  /** The first in the list that is called this. */
+  function named(
+    { base, quote, settle }: MarketName,
+    isMeant: (market: Market) => boolean,
+  ): Market | null {
     const inList = (same: (a: string, b: string) => boolean) =>
       listed()?.list.find(
         (each) =>
-          same(each.base, name.base) &&
-          same(each.quote, name.quote) &&
-          (name.settle === undefined || same(each.settle ?? '', name.settle)),
+          isMeant(each) &&
+          same(each.base, base) &&
+          same(each.quote, quote) &&
+          (settle === undefined || same(each.settle ?? '', settle)),
       )
     return (
       inList((a, b) => a === b) ??
@@ -367,7 +464,7 @@ export function createExchange(
   }
 
   /** Those of these names that it has, or its whole list where it has one. */
-  const named = (ids: Array<string>): Promise<Array<Market>> =>
+  const byIds = (ids: Array<string>): Promise<Array<Market>> =>
     file.outcomes ? outcomes().find(ids) : markets()
 
   const find = async (which: MarketLike): Promise<Market> =>
@@ -449,7 +546,7 @@ export function createExchange(
       limit,
       until,
       more,
-      file.pagesAreTime && SPAN_MS[timeframe],
+      file.pagesAreTime && TIMEFRAME_MS[timeframe],
     )
     return scaleCandles(pages, of)
   }
@@ -469,7 +566,7 @@ export function createExchange(
     const source = sourceOf(timeframe, of)
     if (source === timeframe) return candlePages(of, source, limit, before, 2)
     // One more, as the first one may begin before the parts we get.
-    const each = SPAN_MS[timeframe] / SPAN_MS[source]
+    const each = TIMEFRAME_MS[timeframe] / TIMEFRAME_MS[source]
     const wanted = (limit + 1) * each
     const parts = await candlePages(of, source, wanted, before, 2)
     return foldCandles(parts, timeframe, file.daysBegin).slice(-limit)
@@ -512,7 +609,7 @@ export function createExchange(
         },
         ...(signIn && rule.signIn ? { signIn: () => signIn(rule) } : {}),
         onLatency: options.onLatency,
-        onTrouble: options.onTrouble,
+        onError: options.onError,
       })
       among.set(name, made)
       everyPool.set(made, () => JSON.stringify(rule.url(from)))
@@ -523,8 +620,15 @@ export function createExchange(
     file,
     ask,
     pool: poolIn(pools),
-    refused: (said: string) =>
-      trouble('refused', `${file.name} will not send this`, { said }),
+    broken,
+    refused: (said: string, kind: ErrorKind = 'refused') =>
+      trouble(
+        kind,
+        kind === 'needs-app'
+          ? `${file.name} lets no web page hear this`
+          : `${file.name} will not send this`,
+        { said },
+      ),
   }
 
   /** Connections for prices that somebody asks for once. */
@@ -552,33 +656,46 @@ export function createExchange(
     hear: Hear<T>,
     onState?: HearState,
   ): Stop => {
-    if (closed) throw trouble('closed', `${file.name} was closed`)
+    const say = starting(orComplain(onState, options.onError))
     let stop: Stop | null = null
+    let isOver = false
+    const refuse = (error: unknown): void =>
+      queueMicrotask(() => {
+        if (!isOver) say({ is: 'refused', error: broken(error) })
+      })
     const start = (of: Market): void => {
       const key = `${name} ${of.kind} ${of.id}`
       let shared = watches.get(key) as Shared<T> | undefined
       if (!shared) {
-        shared = new Shared<T>(source(of), () => watches.delete(key))
+        try {
+          shared = new Shared<T>(source(of), () => watches.delete(key))
+        } catch (error) {
+          refuse(error)
+          return
+        }
         watches.set(key, shared)
       }
-      stop = shared.add(hear, onState)
+      stop = shared.add(hear, say)
     }
     const here = 'id' in which ? which : (known(which) ?? guess(which))
-    if (here) {
+    if (closed) {
+      refuse(trouble('closed', `${file.name} was closed`))
+    } else if (here) {
       start(here)
     } else {
       const name = which
-      onState?.({ is: 'starting' })
+      queueMicrotask(() => {
+        if (!isOver) say({ is: 'starting' })
+      })
       stop = keepAsking(() => market(name), {
         got: start,
         failed: (error, retryInMs) => {
-          if (mayPass(error) || !isExchangeError(error)) {
-            onState?.({ is: 'waiting', retryInMs, error, since: 0 })
-          } else onState?.({ is: 'refused', error })
+          say(turnOf(broken(error), retryInMs))
         },
       })
     }
     return () => {
+      isOver = true
       stop?.()
       stop = null
     }
@@ -609,7 +726,7 @@ export function createExchange(
     const moment = () => (lastMoment = Math.max(Date.now(), lastMoment + 1))
     // Without the reason, which could have the key in it.
     const cannotSign = () =>
-      trouble('key', `This key for ${file.name} cannot sign`)
+      trouble('key', `This key for ${file.name} cannot sign`, { unsent: true })
     const sign: Signer = async (question) => {
       const barred = network.isWebPage && rules.needsApp?.(home)
       if (barred) {
@@ -666,19 +783,21 @@ export function createExchange(
         name: file.name,
         file: of,
         key,
+        where: home,
         mode,
         kinds,
         ask: asks,
         refusal: (answer) => file.refusal?.(200, answer) ?? null,
         sign,
         trouble,
-        named,
+        broken,
+        named: byIds,
         isAskedEach: file.outcomes !== undefined,
         find,
         book: async (of, levels = 1) =>
           fullBook(await ask({ ...file.book(of), urgent: true }), of, levels),
         pool: poolIn(own, home, { ask: asks, sign, signIn }),
-        onTrouble: options.onTrouble,
+        onError: options.onError,
         onClose,
       })
     }
@@ -724,6 +843,7 @@ export function createExchange(
               return open(of)
             },
             closed: () => trouble('closed', 'This account was closed'),
+            onError: options.onError,
             odd: (cause) =>
               trouble('refused', `${file.name} was not asked`, { cause }),
             onClose,
@@ -736,7 +856,39 @@ export function createExchange(
   return {
     id: file.id,
     name: file.name,
-    timeframes: (Object.keys(SPAN_MS) as Array<Timeframe>).filter(
+    kinds,
+    get has() {
+      const { isWebPage } = network
+      const { account, needsApp } = file
+      const can = (it: unknown) => !!it && !(isWebPage && needsApp)
+      const hears = (what: PageHears): boolean =>
+        !isWebPage ||
+        !needsApp ||
+        (needsApp !== true && needsApp.hears.includes(what))
+      return {
+        markets: can(file.markets),
+        events: can(file.outcomes),
+        candles: can(true),
+        ticker: can(true),
+        tickers: can(file.tickers ?? file.hearsTickers),
+        book: can(true),
+        trades: can(file.trades),
+        fundingRates: can(file.fundingRates),
+        pastFundingRates: can(file.pastFundingRates),
+        openInterest: can(kinds.some((kind) => kind !== 'spot')),
+        pastOpenInterest:
+          can(file.pastOpenInterest) &&
+          !(isWebPage && file.appOnly === 'pastOpenInterest'),
+        watchCandles: can(true),
+        watchTicker: hears('watchTicker'),
+        watchTrades:
+          !!(file.watchTrades ?? (file.asksEveryMs && file.trades)) &&
+          hears('watchTrades'),
+        watchBook: hears('watchBook'),
+        connect: can(account && !(isWebPage && account.needsApp?.(where))),
+      }
+    },
+    timeframes: (Object.keys(TIMEFRAME_MS) as Array<Timeframe>).filter(
       (each) => file.timeframes[file.folds?.[each] ?? each] !== undefined,
     ),
     markets,
@@ -748,23 +900,8 @@ export function createExchange(
       return askAll(ask, file.outcomes.events(wanted, limit), unreadable)
     },
     candles,
-    ticker: async (which) => {
-      const of = await findToRead(which)
-      if (file.hearsTickers) {
-        const heard = (await hear([of])).get(of.id)
-        if (heard) return heard
-        throw trouble('unlisted', `${file.name} has no price for ${of.id}`)
-      }
-      if (!file.ticker) {
-        const inAll = (await tickers()).get(of.id)
-        if (inAll) return inAll
-        throw trouble('unlisted', `${file.name} has no price for ${of.id}`)
-      }
-      const ticker = fullTicker(file, await ask(file.ticker(of)), of)
-      if (ticker) return ticker
-      throw trouble('unlisted', `${file.name} has no price for ${of.id}`)
-    },
-    tickers: () => tickers(),
+    ticker,
+    tickers,
     book: async (which) => {
       const of = await findToRead(which)
       return fullBook(await ask(file.book(of)), of, bookLevels)
@@ -774,17 +911,17 @@ export function createExchange(
       if (!file.trades) throw cannot('last trades')
       return readTrades(await ask(file.trades(of)), of)
     },
-    fundings: async () => {
-      if (!file.fundings) throw cannot('funding')
-      return askAll(ask, file.fundings(), unreadable)
+    fundingRates: async () => {
+      if (!file.fundingRates) throw cannot('funding')
+      return askAll(ask, file.fundingRates(), unreadable)
     },
-    pastFundings: async (which, limit = 100) => {
+    pastFundingRates: async (which, limit = 100) => {
       const of = await find(which)
-      if (!file.pastFundings) throw cannot('past funding')
-      const page = file.pastFundings
+      if (!file.pastFundingRates) throw cannot('past funding')
+      const page = file.pastFundingRates
       return pagesBack(
         (range) => page(of, range),
-        () => file.pastFundingsPerAsk ?? limit,
+        () => file.pastFundingRatesPerAsk ?? limit,
         limit,
         null,
         0,
@@ -792,7 +929,13 @@ export function createExchange(
     },
     openInterest: async (which) => {
       const of = await find(which)
-      if (!file.openInterest) throw cannot('open interest')
+      // Coins change hands and are gone. Only a contract is held open.
+      if (of.kind === 'spot') throw cannot('open interest')
+      if (!file.openInterest) {
+        const { openInterest, ts } = await ticker(of)
+        if (openInterest === null) throw cannot('open interest')
+        return { openInterest, ts }
+      }
       const { openInterest, ts } = await ask(file.openInterest(of))
       return { openInterest: times(openInterest, of.contractSize), ts }
     },
@@ -807,9 +950,8 @@ export function createExchange(
         }))
         .sort((a, b) => a.ts - b.ts)
     },
-    watchCandles: (which, timeframe, hear, onState) => {
-      sourceOf(timeframe)
-      return watch(
+    watchCandles: (which, timeframe, hear, onState) =>
+      watch(
         which,
         `candles ${timeframe}`,
         (of) => {
@@ -832,8 +974,7 @@ export function createExchange(
         },
         hear,
         onState,
-      )
-    },
+      ),
     watchTicker: (which, hear, onState) =>
       watch(
         which,
@@ -845,11 +986,11 @@ export function createExchange(
       ),
     watchTrades: (which, hear, onState) => {
       const { asksEveryMs, trades, watchTrades } = file
-      if (!watchTrades && !(asksEveryMs && trades)) throw cannot('trades')
-      const source = (of: Market) =>
-        watchTrades
-          ? tradeSource(deps, of, watchTrades(of))
-          : askedTrades(deps, of)
+      const source = (of: Market) => {
+        if (watchTrades) return tradeSource(deps, of, watchTrades(of))
+        if (asksEveryMs && trades) return askedTrades(deps, of)
+        throw cannot('trades')
+      }
       return watch(which, 'trades', source, hear, onState)
     },
     watchBook: (which, hear, onState) =>
@@ -884,6 +1025,23 @@ export function createExchange(
       everyPool.clear()
       pools.clear()
     },
+  }
+
+  async function ticker(which: MarketLike): Promise<Ticker> {
+    const of = await findToRead(which)
+    if (file.hearsTickers) {
+      const heard = (await hear([of])).get(of.id)
+      if (heard) return heard
+      throw trouble('unlisted', `${file.name} has no price for ${of.id}`)
+    }
+    if (!file.ticker) {
+      const inAll = (await tickers()).get(of.id)
+      if (inAll) return inAll
+      throw trouble('unlisted', `${file.name} has no price for ${of.id}`)
+    }
+    const ticker = fullTicker(file, await ask(file.ticker(of)), of)
+    if (ticker) return ticker
+    throw trouble('unlisted', `${file.name} has no price for ${of.id}`)
   }
 
   async function tickers(): Promise<Map<string, Ticker>> {

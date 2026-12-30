@@ -6,8 +6,8 @@
  * what comes out looks the same as from a stream.
  */
 
-import { isExchangeError, mayPass } from '../errors'
-import { SPAN_MS } from '../format'
+import { isExchangeError, isTemporary } from '../errors'
+import { TIMEFRAME_MS } from '../format'
 import { CandleBuffer } from './candle-buffer'
 import {
   HISTORY,
@@ -32,9 +32,6 @@ import type { Deps, Out, Source } from './watch'
 /** The longest pause between two tries at an exchange that does not answer. */
 const MOST_MS = 60_000
 
-const everyMs = (deps: Deps, what: keyof Pace): number =>
-  deps.file.asksEveryMs?.[what] ?? MOST_MS
-
 type Pace = NonNullable<ExchangeFile['asksEveryMs']>
 
 /** An outcome that has paid trades no more, so once is enough. */
@@ -47,11 +44,14 @@ const isOver = ({ outcome }: Market): boolean =>
  * exchange that is busy did answer, and said for how long.
  */
 function askOver<T>(
-  { pause, once }: { pause: number; once: boolean },
+  deps: Deps,
+  { what, market }: { what: keyof Pace; market: Market },
   ask: () => Promise<T>,
   got: (answer: T) => void,
   out: Out<never>,
 ): () => void {
+  const pause = deps.file.asksEveryMs?.[what] ?? MOST_MS
+  const once = isOver(market)
   const timers = clock()
   let stopped = false
   let misses = 0
@@ -68,7 +68,7 @@ function askOver<T>(
       },
       (error: unknown) => {
         if (stopped) return
-        if (isExchangeError(error) && !mayPass(error)) {
+        if (isExchangeError(error) && !isTemporary(error)) {
           out.state({ is: 'refused', error })
           return
         }
@@ -80,7 +80,8 @@ function askOver<T>(
           Math.min(longer, MOST_MS),
         )
         if (misses > 1 || since === 0) {
-          out.state({ is: 'waiting', retryInMs, error, since })
+          const why = deps.broken(error)
+          out.state({ is: 'waiting', retryInMs, error: why, since })
         }
         timers.after(retryInMs, attempt)
       },
@@ -109,7 +110,7 @@ export function askedCandles(
   wanted = HISTORY,
 ): Source<CandleNews> {
   const buffer = new CandleBuffer(Math.max(KEPT_CANDLES, wanted))
-  const span = SPAN_MS[timeframe]
+  const span = TIMEFRAME_MS[timeframe]
   /** History is in, so what is here is whole. */
   let whole = false
 
@@ -125,7 +126,8 @@ export function askedCandles(
     now: () => (whole ? { whole: true, candles: buffer.snapshot() } : null),
     start: (out) =>
       askOver(
-        { pause: everyMs(deps, 'candles'), once: isOver(market) },
+        deps,
+        { what: 'candles', market },
         () => history(missing()),
         (candles) => {
           if (!whole) {
@@ -160,7 +162,8 @@ export function askedTicker(deps: Deps, market: Market): Source<Ticker> {
       const question = deps.file.ticker?.(market)
       if (!question) return () => {}
       return askOver(
-        { pause: everyMs(deps, 'ticker'), once: isOver(market) },
+        deps,
+        { what: 'ticker', market },
         () => deps.ask(question),
         (said) => {
           last = fullTicker(deps.file, said, market)
@@ -180,7 +183,8 @@ export function askedTrades(deps: Deps, market: Market): Source<Array<Trade>> {
       const question = deps.file.trades?.(market)
       if (!question) return () => {}
       return askOver(
-        { pause: everyMs(deps, 'trades'), once: isOver(market) },
+        deps,
+        { what: 'trades', market },
         () => deps.ask(question),
         (all) => {
           const news = kept.add(all)
@@ -202,7 +206,8 @@ export function askedBook(
     now: () => shown,
     start: (out) =>
       askOver(
-        { pause: everyMs(deps, 'book'), once: isOver(market) },
+        deps,
+        { what: 'book', market },
         () => deps.ask(deps.file.book(market)),
         (news) => {
           shown = fullBook(news, market, levels)

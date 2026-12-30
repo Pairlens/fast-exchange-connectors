@@ -116,7 +116,7 @@ const partsOf = ({
 const own = (path: string) => `POST https://api.kraken.com/0/private/${path}`
 
 const spot = {
-  id: ID,
+  clientOrderId: ID,
   mode: 'live',
   market: btc,
   side: 'buy',
@@ -127,8 +127,8 @@ const spot = {
 const { price: _, ...spotMarket } = { ...spot, type: 'market' } as const
 const future = { ...spot, market: perp } as const
 const { price: __, ...futureMarket } = { ...future, type: 'market' } as const
-const stop = { kind: 'stop', price: '29000' } as const
-const target = { kind: 'target', price: '52000' } as const
+const stop = { stop: '29000' } as const
+const target = { target: '52000' } as const
 
 /** An order as its manual shows one. */
 const raw = ({ descr = {}, ...more }: Record<string, any> = {}) => ({
@@ -361,8 +361,14 @@ describe('an order on Kraken', () => {
   it('has an id that Kraken keeps as it is', async () => {
     const { net, account } = start(kraken)
     net.answer('/AddOrder', said({ txid: [TXID] }))
-    await account.placeOrder({ ...spot, id: 'bot 7, bar 1798585505' })
-    await account.placeOrder({ ...spot, id: 'bot 7, bar 1798585505' })
+    await account.placeOrder({
+      ...spot,
+      clientOrderId: 'bot 7, bar 1798585505',
+    })
+    await account.placeOrder({
+      ...spot,
+      clientOrderId: 'bot 7, bar 1798585505',
+    })
     const [one, two] = net.sent.map((each) => partsOf(each)[1].cl_ord_id)
     expect(one).toMatch(
       /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/,
@@ -453,7 +459,7 @@ describe('an account on Kraken', () => {
     const all = await account.openOrders()
     const by = new Map(all.map((each) => [each.id, each]))
     expect(by.get('A')).toMatchObject({
-      ownId: ID,
+      clientOrderId: ID,
       market: { id: 'BTC/USD' },
       side: 'buy',
       type: 'limit',
@@ -470,14 +476,14 @@ describe('an account on Kraken', () => {
     expect(by.get('B')).toMatchObject({
       type: 'limit',
       price: '28990',
-      trigger: { kind: 'stop', price: '29000' },
+      trigger: { stop: '29000' },
       averagePrice: null,
       fee: null,
     })
     expect(by.get('C')).toMatchObject({
       type: 'market',
       price: null,
-      trigger: { kind: 'stop', price: '45600' },
+      trigger: { stop: '45600' },
     })
   })
 
@@ -524,14 +530,16 @@ describe('an account on Kraken', () => {
   it('takes an order back by its number', async () => {
     const { net, account } = start(kraken)
     net.answer('/CancelOrder', said({ count: 1 }))
-    expect(await account.cancelOrder(btc, TXID)).toEqual({ state: 'cancelled' })
+    expect(await account.cancelOrder(btc, { id: TXID })).toEqual({
+      state: 'cancelled',
+    })
     expect(net.sent.map(partsOf)).toEqual([
       [own('CancelOrder'), { txid: TXID }],
     ])
     net
       .answer('/CancelOrder', no('EOrder:Unknown order'))
       .answer('/QueryOrders', said({ [TXID]: raw({ status: 'closed' }) }))
-    expect(await account.cancelOrder(btc, TXID)).toMatchObject({
+    expect(await account.cancelOrder(btc, { id: TXID })).toMatchObject({
       state: 'refused',
       error: { kind: 'gone' },
     })
@@ -689,7 +697,7 @@ describe('an account on Kraken', () => {
     expect(await account.openOrders()).toEqual([])
     expect(await account.pastOrders()).toEqual([])
     expect(await account.order(btc, { id: TXID })).toBeNull()
-    expect(await account.cancelOrder(btc, TXID)).toMatchObject({
+    expect(await account.cancelOrder(btc, { id: TXID })).toMatchObject({
       state: 'refused',
       error: { message: expect.stringContaining('keeps no orders on paper') },
     })
@@ -916,7 +924,7 @@ describe('an account on Kraken Futures', () => {
       expect.objectContaining({
         market: expect.objectContaining({ id: 'PF_XBTUSD' }),
         side: 'short',
-        size: 0.04,
+        size: '0.04',
         entry: 26911.75,
         mark: 29900.8,
         liquidation: 39572.8,

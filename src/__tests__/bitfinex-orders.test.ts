@@ -15,7 +15,7 @@ import type { AccountOrder, Balance, Market, Order } from '../types'
 const key = { apiKey: 'my-key', secret: 'my-secret' }
 const ID = '6d1b345e-2821-40e2-ad83-4ecb18a06876'
 /** What Bitfinex gets to see of that. */
-const CID = Number(bitfinex.account!.ownId(ID))
+const CID = Number(bitfinex.account!.ownId(ID, null))
 const API = 'https://api.bitfinex.com/v2/auth/'
 const AT = 1_798_605_000_000
 
@@ -94,7 +94,7 @@ function start({ paper = false } = {}) {
 }
 
 const limit = {
-  id: ID,
+  clientOrderId: ID,
   mode: 'live',
   market: btc,
   side: 'buy',
@@ -103,8 +103,8 @@ const limit = {
   size: { coins: '0.01' },
 } as const
 const { price: _, ...market } = { ...limit, type: 'market' } as const
-const stop = { kind: 'stop', price: '45000' } as const
-const target = { kind: 'target', price: '60000' } as const
+const stop = { stop: '45000' } as const
+const target = { target: '60000' } as const
 
 const hmac = (said: string) =>
   createHmac('sha384', key.secret).update(said).digest('hex')
@@ -164,7 +164,7 @@ describe('an order at Bitfinex', () => {
       {
         ...limit,
         price: '41000',
-        trigger: { kind: 'target', price: '40000' },
+        trigger: { target: '40000' },
       },
       { ...buys, type: 'EXCHANGE LIMIT', price: '40000' },
     ],
@@ -208,7 +208,7 @@ describe('an order at Bitfinex', () => {
   })
 
   it('has a number of ours that is whole, short and always the same', () => {
-    const { ownId } = bitfinex.account!
+    const ownId = (id: string) => bitfinex.account!.ownId(id, null)
     expect(ownId(ID)).toBe(ownId(ID))
     const all = new Set(
       Array.from({ length: 500 }, (_, at) => ownId(`order-${at}`)),
@@ -229,7 +229,7 @@ describe('an order at Bitfinex', () => {
       { ...limit, size: { coins: '0.000000001' } },
       // It takes no amount of money.
       { ...market, size: { money: '600' } },
-      { ...market, side: 'sell', trigger: { kind: 'stop', price: '45000.5' } },
+      { ...market, side: 'sell', trigger: { stop: '45000.5' } },
     ]
     for (const order of orders) {
       const result = await account.placeOrder(order)
@@ -314,7 +314,7 @@ describe('an account at Bitfinex', () => {
     ])
     const by = new Map(all.map((order) => [order.id, order]))
     expect(by.get('1747566428')).toMatchObject({
-      ownId: String(CID),
+      clientOrderId: String(CID),
       market: btc,
       side: 'buy',
       type: 'limit',
@@ -332,12 +332,12 @@ describe('an account at Bitfinex', () => {
       type: 'market',
       price: null,
       size: '0.02',
-      trigger: { kind: 'stop', price: '45000' },
+      trigger: { stop: '45000' },
     })
     expect(by.get('3')).toMatchObject({
       type: 'limit',
       price: '44900',
-      trigger: { kind: 'stop', price: '45000' },
+      trigger: { stop: '45000' },
     })
     expect(by.get('5')).toMatchObject({
       market: shib,
@@ -421,13 +421,13 @@ describe('an account at Bitfinex', () => {
   it('cancels, and says when there was nothing to cancel', async () => {
     const { net, account, asked } = start()
     net.answer('/w/order/cancel', notice('oc-req', row()))
-    await account.cancelOrder(btc, '1747566428')
+    await account.cancelOrder(btc, { id: '1747566428' })
     expect(asked()).toEqual([['w/order/cancel', { id: 1747566428 }]])
     net
       .answer('/w/order/cancel', no(10001, 'Order not found.'))
       .answer('/r/orders/hist', [])
       .answer('/r/orders', [])
-    expect(await account.cancelOrder(btc, '1')).toMatchObject({
+    expect(await account.cancelOrder(btc, { id: '1' })).toMatchObject({
       state: 'refused',
       error: { kind: 'gone' },
     })
@@ -612,7 +612,7 @@ describe('what happens to an account at Bitfinex', () => {
     await wait(20)
     expect(heard.at(-1)).toMatchObject({
       id: '1747566428',
-      ownId: String(CID),
+      clientOrderId: String(CID),
       state: 'filled',
       filled: '0.01',
       averagePrice: '48999',
@@ -643,7 +643,7 @@ describe('what happens to an account at Bitfinex', () => {
     expect(heard.at(-1)).toMatchObject({
       state: 'filled',
       averagePrice: '44990',
-      trigger: { kind: 'stop', price: '45000' },
+      trigger: { stop: '45000' },
     })
   })
 

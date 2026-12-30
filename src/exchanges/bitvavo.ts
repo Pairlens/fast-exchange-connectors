@@ -21,7 +21,14 @@
 
 import { bitvavoAccount, bitvavoAccountSocket } from './bitvavo-account'
 import { plain, refusal, says, socket } from './bitvavo-shared'
-import type { Ask, BookNews, ExchangeFile, News, SocketRule } from '../format'
+import type {
+  ApiKey,
+  Ask,
+  BookNews,
+  ExchangeFile,
+  News,
+  SocketRule,
+} from '../format'
 import type { Candle, Level, Market, Ticker, Timeframe, Trade } from '../types'
 import type { Frame } from './bitvavo-shared'
 
@@ -106,7 +113,7 @@ function day(raw: Day): Partial<Ticker> {
     low24h: above0(raw.low),
     change24h: last && open ? (last / open - 1) * 100 : null,
     volume24h: Number(raw.volume),
-    worth24h: Number(raw.volumeQuote),
+    quoteVolume24h: Number(raw.volumeQuote),
     ts: raw.timestamp,
   }
 }
@@ -269,7 +276,7 @@ const askBook = (id: string): Ask<BookNews> =>
     upTo: LEVELS,
   }))
 
-export const bitvavo: ExchangeFile = {
+export const bitvavo: ExchangeFile<ApiKey, never> = {
   id: 'bitvavo',
   name: 'Bitvavo',
   kinds: ['spot'],

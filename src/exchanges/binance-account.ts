@@ -24,6 +24,7 @@ import {
   above0,
   act,
   own,
+  broker,
   ownId,
   plain,
   priceOrNull,
@@ -33,14 +34,15 @@ import {
 } from './binance-shared'
 import type {
   AccountFile,
+  ApiKey,
   Fill,
   News,
   OrderNews,
   OrderOut,
   Placed,
   SocketRule,
+  Trigger,
 } from '../format'
-import type { Trigger } from '../types'
 
 type BinanceOrder = {
   symbol: string
@@ -311,8 +313,9 @@ function placePair(out: OrderOut, trigger: Trigger, other: Trigger) {
 
 type BinanceMoney = { asset: string; free: string; locked: string }
 
-export const binanceAccount: AccountFile = {
+export const binanceAccount: AccountFile<ApiKey, 'code'> = {
   keyFields: ['apiKey', 'secret'],
+  broker,
   sign: signed,
   needsApp: () => 'its accounts',
 

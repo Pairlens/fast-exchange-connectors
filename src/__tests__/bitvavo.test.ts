@@ -114,7 +114,7 @@ describe('Bitvavo', () => {
       high24h: Number(raw.high),
       low24h: Number(raw.low),
       volume24h: Number(raw.volume),
-      worth24h: Number(raw.volumeQuote),
+      quoteVolume24h: Number(raw.volumeQuote),
       change24h: expect.closeTo(
         ((Number(raw.last) - Number(raw.open)) / Number(raw.open)) * 100,
         8,
@@ -138,8 +138,8 @@ describe('Bitvavo', () => {
       ts: last.timestamp,
     })
     const { bids, asks, ts } = await exchange.book(BTC)
-    expect(bids[0]).toEqual(reads.book.bids[0].map(Number) as Book['bids'][0])
-    expect(asks[0]).toEqual(reads.book.asks[0].map(Number) as Book['asks'][0])
+    expect(bids[0]).toEqual(reads.book.bids[0].map(Number) as never)
+    expect(asks[0]).toEqual(reads.book.asks[0].map(Number) as never)
     // It says when in nanoseconds.
     expect(ts).toBe(Math.floor(reads.book.timestamp / 1e6))
     await expect(
@@ -208,8 +208,8 @@ describe('Bitvavo', () => {
     const { bids, asks } = seen.at(-1)!
     const top = (side: Array<Array<string>>) =>
       side.slice(0, 20).map((each) => each.map(Number))
-    expect(bids.slice(0, 20)).toEqual(top(books.last.bids) as Book['bids'])
-    expect(asks.slice(0, 20)).toEqual(top(books.last.asks) as Book['asks'])
+    expect(bids.slice(0, 20)).toEqual(top(books.last.bids) as never)
+    expect(asks.slice(0, 20)).toEqual(top(books.last.asks) as never)
     expect(net.asked.filter((url) => url.includes('/book'))).toEqual([
       `${HOST}/FUN-EUR/book?depth=1000`,
     ])

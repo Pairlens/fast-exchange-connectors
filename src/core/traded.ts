@@ -14,8 +14,8 @@
  * then, and we heard every price.
  */
 
-import { isExchangeError, mayPass } from '../errors'
-import { SPAN_MS } from '../format'
+import { isExchangeError, isTemporary } from '../errors'
+import { TIMEFRAME_MS } from '../format'
 import { CandleBuffer } from './candle-buffer'
 import {
   HISTORY,
@@ -103,7 +103,7 @@ export function tradedSource(
   }
   const most = Math.max(KEPT_CANDLES, wanted)
   const buffer = new CandleBuffer(most)
-  const span = SPAN_MS[timeframe]
+  const span = TIMEFRAME_MS[timeframe]
   /** History is in, so what is here is whole. */
   let whole = false
   /** The trades that came in while history was on its way. */
@@ -187,7 +187,7 @@ export function tradedSource(
             out.say({ whole: true, candles: now })
           },
           failed: (error) => {
-            if (!mayPass(error) && isExchangeError(error)) {
+            if (!isTemporary(error) && isExchangeError(error)) {
               stop()
               out.state({ is: 'refused', error })
               return

@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { createExchange } from '../core/exchange'
 import { bitget } from '../exchanges/bitget'
-import { SPAN_MS } from '../format'
+import { TIMEFRAME_MS } from '../format'
 import books from './frames/bitget-book.json'
 import reads from './frames/bitget-reads.json'
 import streams from './frames/bitget-streams.json'
@@ -19,7 +19,7 @@ const API = 'https://api.bitget.com'
 const BTC = { base: 'BTC', quote: 'USDT' }
 /** Apple, as a coin. */
 const SHARE = { base: 'RAAPL', quote: 'USDT' }
-const HOUR = SPAN_MS['1h']
+const HOUR = TIMEFRAME_MS['1h']
 
 function start({ paper = false } = {}) {
   const net = new FakeNet()
@@ -101,7 +101,7 @@ describe('Bitget', () => {
       // It tells a fraction.
       change24h: Number(raw.price24hPcnt) * 100,
       volume24h: Number(raw.volume24h),
-      worth24h: Number(raw.turnover24h),
+      quoteVolume24h: Number(raw.turnover24h),
       ts: Number(raw.ts),
     })
     expect((await exchange.tickers()).size).toBe(reads.tickers.data.length)
@@ -177,7 +177,7 @@ describe('Bitget', () => {
     // Six days, of which the first is the 21st in Hong Kong.
     const first = Date.UTC(2026, 11, 20, 16)
     const days = Array.from({ length: 6 }, (_, i) =>
-      [first + i * SPAN_MS['1d'], 1, 2, 0.5, 1.5, 10, 0, 0].map(String),
+      [first + i * TIMEFRAME_MS['1d'], 1, 2, 0.5, 1.5, 10, 0, 0].map(String),
     )
     net.answer('/candles', { code: '00000', data: days })
     await exchange.markets()
@@ -186,8 +186,8 @@ describe('Bitget', () => {
     })
     // Where Bitget begins one of its own, for a coin.
     const grid = Date.UTC(2026, 11, 29, 16)
-    expect((grid - one.ts) % SPAN_MS['3d']).toBe(0)
-    expect(two.ts - one.ts).toBe(SPAN_MS['3d'])
+    expect((grid - one.ts) % TIMEFRAME_MS['3d']).toBe(0)
+    expect(two.ts - one.ts).toBe(TIMEFRAME_MS['3d'])
     expect(rest).toEqual([])
   })
 
@@ -247,7 +247,7 @@ describe('Bitget', () => {
     await until(() => asked().length > 1 && Object.keys(heard).length > 1)
     const [minute] = streams.minute.data
     const last = Number(reads.minutes.data[2][0])
-    const later = last + SPAN_MS['1m']
+    const later = last + TIMEFRAME_MS['1m']
     for (const start of [last, later]) {
       at('/v3/').says({
         ...streams.minute,
@@ -284,7 +284,7 @@ describe('Bitget', () => {
         })
       }
       say(last.ts)
-      say(last.ts + 3 * SPAN_MS['1m'])
+      say(last.ts + 3 * TIMEFRAME_MS['1m'])
       exchange.close()
       return news.at(-1)?.candles.length
     }

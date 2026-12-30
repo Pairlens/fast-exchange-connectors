@@ -5,7 +5,8 @@
  * for a price that rises or for one that falls.
  */
 
-import type { Side, Trigger, TriggerKind } from '../types'
+import type { Trigger, TriggerKind } from '../format'
+import type { Side } from '../types'
 
 export const rises = (side: Side, { kind }: Pick<Trigger, 'kind'>): boolean =>
   (kind === 'target') === (side === 'sell')

@@ -22,7 +22,7 @@ afterEach(() => open?.close())
 
 const A = market('A')
 const order = (mode: Order['mode'] = 'live'): Order => ({
-  id: '1',
+  clientOrderId: '1',
   mode,
   market: A,
   side: 'buy',
@@ -174,7 +174,7 @@ describe('an account whose requests repeat what only the exchange knows', () => 
     const account = connect()
     const [first, second] = await Promise.all([
       account.placeOrder(order()),
-      account.placeOrder({ ...order(), id: '2' }),
+      account.placeOrder({ ...order(), clientOrderId: '2' }),
     ])
     expect([first, second]).toMatchObject([
       { state: 'accepted', id: 'secret 5' },

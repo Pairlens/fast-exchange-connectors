@@ -9,7 +9,7 @@ import type { ExchangeFile } from '../format'
 const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
 const KINDS = { spot: 'coins', perp: 'perpetuals', outcome: 'questions' }
 
-const LIVE = { region: null, paper: false }
+const LIVE = { region: null, paper: false, broker: null }
 
 const rows = readme
   .slice(readme.indexOf('## Exchanges'), readme.indexOf('## Everything'))

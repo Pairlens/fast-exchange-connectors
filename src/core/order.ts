@@ -21,15 +21,21 @@ import {
 } from './decimal'
 import { coins } from './order-keeper'
 import { rises } from './trigger'
-import type { AccountFile, OrderOut, OrderShape } from '../format'
-import type { Book, Market, Order, Side, Trigger } from '../types'
+import type {
+  AccountFile,
+  OrderOut,
+  OrderShape,
+  Trigger,
+  TriggerKind,
+} from '../format'
+import type { Book, Market, Order, Side, StopAndTarget } from '../types'
 import type { Decimal } from './decimal'
 
 const ZERO = decimal(0)
 const ONE = decimal(1)
 
 const KNOWN = new Set([
-  'id',
+  'clientOrderId',
   'mode',
   'market',
   'side',
@@ -40,7 +46,6 @@ const KNOWN = new Set([
   'postOnly',
   'reduceOnly',
   'trigger',
-  'otherTrigger',
   'exits',
   'leverage',
 ])
@@ -107,6 +112,27 @@ function sizeOf(
   }
 }
 
+/** What is in one of these, and nothing that nobody would see was ignored. */
+function pricesIn(
+  given: StopAndTarget,
+  what: string,
+  market: Market,
+): Record<TriggerKind, string | null> {
+  const isOdd = (each: string): boolean => each !== 'stop' && each !== 'target'
+  const odd = Object.keys(given).find(isOdd)
+  if (odd !== undefined) {
+    no(`${what} is a stop, a target or both, and has no ${odd}`)
+  }
+  const { stop, target } = given
+  if (stop === undefined && target === undefined) {
+    no(`${what} is a stop, a target or both, and here is neither`)
+  }
+  return {
+    stop: stop === undefined ? null : priceOf(stop, 'A stop', market),
+    target: target === undefined ? null : priceOf(target, 'A target', market),
+  }
+}
+
 /** So much worse than this price, for whoever is on this side. */
 export function worse(
   price: Decimal,
@@ -140,14 +166,19 @@ export const worstShareOf = (
 export function readOrder(
   order: Order,
   market: Market,
-  account: { mode: Order['mode']; name: string; file: AccountFile },
+  account: {
+    mode: Order['mode']
+    name: string
+    file: AccountFile
+    ownId: (id: string) => string
+  },
 ): OrderOut {
-  const { file, mode, name } = account
+  const { file, mode, name, ownId } = account
   for (const field of Object.keys(order)) {
     if (!KNOWN.has(field)) no(`An order has no field called ${field}`)
   }
-  if (typeof order.id !== 'string' || order.id === '') {
-    no('An order needs an id of its own')
+  if (typeof order.clientOrderId !== 'string' || order.clientOrderId === '') {
+    no('An order needs an id of its own, its clientOrderId')
   }
   if (order.mode !== mode) {
     no(
@@ -159,10 +190,10 @@ export function readOrder(
   if (order.side !== 'buy' && order.side !== 'sell') {
     no('An order buys or sells')
   }
-  const { side, type, trigger, otherTrigger, exits } = order
+  const { side, type, trigger, exits } = order
   const { reduceOnly = false } = order
   const out: OrderOut = {
-    id: file.ownId(order.id),
+    id: ownId(order.clientOrderId),
     at: Date.now(),
     market,
     side,
@@ -211,9 +242,8 @@ export function readOrder(
 
   if (trigger) {
     if (file.noTriggers) no(`${name} takes no stop or target`)
-    if (trigger.kind !== 'stop' && trigger.kind !== 'target') {
-      no('A trigger is a stop or a target')
-    }
+    const { stop, target } = pricesIn(trigger, 'A trigger', market)
+    const isPair = stop !== null && target !== null
     if (file.triggersClose && market.kind === 'perp' && !reduceOnly) {
       no(
         `${name} only takes a stop or a target that closes a position. Make it reduce-only`,
@@ -224,42 +254,31 @@ export function readOrder(
     if (
       (areLimits === true || areLimits === side) &&
       type === 'market' &&
-      !otherTrigger
+      !isPair
     ) {
       no(
         `${name} takes no stop or target that ${areLimits === true ? 'goes' : 'buys'} at market. Give it a limit price`,
       )
     }
-    out.trigger = {
-      kind: trigger.kind,
-      price: priceOf(trigger.price, 'A trigger price', market),
+    if (isPair) {
+      if (!file.takesPairs) no(`${name} takes no stop and target as one order`)
+      if (type !== 'market') {
+        no('A stop and a target as one order both wait, and go at market')
+      }
+      const isUp = compare(decimal(target), decimal(stop)) > 0
+      if (isUp !== (side === 'sell')) {
+        no('A stop and a target are on both sides of the price')
+      }
+      out.otherTrigger = { kind: 'target', price: target }
     }
+    out.trigger =
+      stop === null
+        ? { kind: 'target', price: target as string }
+        : { kind: 'stop', price: stop }
     if (type === 'market' && out.price === null && worst) {
       const at = decimal(out.trigger.price)
       out.price = worse(at, side, worst.trigger, market)
     }
-  }
-
-  if (otherTrigger) {
-    if (!file.takesPairs) no(`${name} takes no stop and target as one order`)
-    const { kind } = otherTrigger
-    if (!out.trigger || type !== 'market') {
-      return no('A stop and a target as one order both wait, and go at market')
-    }
-    const price = priceOf(otherTrigger.price, 'A trigger price', market)
-    const [stop, target] =
-      kind === 'target'
-        ? [out.trigger.price, price]
-        : [price, out.trigger.price]
-    const isUp = compare(decimal(target), decimal(stop)) > 0
-    if (
-      (kind !== 'stop' && kind !== 'target') ||
-      kind === out.trigger.kind ||
-      isUp !== (side === 'sell')
-    ) {
-      no('A pair is one stop and one target, on both sides of the price')
-    }
-    out.otherTrigger = { kind, price }
   }
 
   if (exits) {
@@ -269,10 +288,10 @@ export function readOrder(
     if (!file.takesExits?.(shape)) {
       no(`${name} takes no stop or target along with this order`)
     }
+    const prices = pricesIn(exits, 'What closes a position', market)
     for (const kind of ['target', 'stop'] as const) {
-      const at = exits[kind]
-      if (at === undefined) continue
-      const price = priceOf(at, `A ${kind}`, market)
+      const price = prices[kind]
+      if (price === null) continue
       out.exits.push({
         kind,
         trigger: price,
@@ -281,7 +300,6 @@ export function readOrder(
           : null,
       })
     }
-    if (out.exits.length === 0) no('Neither a stop nor a target was given')
   }
   return out
 }

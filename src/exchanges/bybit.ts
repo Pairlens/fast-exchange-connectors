@@ -20,7 +20,7 @@
 
 import { accountSocket, bybitAccount } from './bybit-account'
 import { get, plain, priceSocket, reads } from './bybit-shared'
-import type { ExchangeFile } from '../format'
+import type { ApiKey, ExchangeFile } from '../format'
 import type { Market } from '../types'
 
 type BybitPair = {
@@ -54,7 +54,7 @@ const market = ({ lotSizeFilter: size, ...raw }: BybitPair): Market => ({
   contractSize: 1,
 })
 
-export const bybit: ExchangeFile = {
+export const bybit: ExchangeFile<ApiKey, 'code'> = {
   ...reads('spot'),
   id: 'bybit',
   name: 'ByBit',

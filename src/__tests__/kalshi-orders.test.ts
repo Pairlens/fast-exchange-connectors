@@ -67,7 +67,7 @@ const taken = {
 }
 
 const limit = {
-  id: ID,
+  clientOrderId: ID,
   mode: 'live',
   market: YES,
   side: 'buy',
@@ -176,7 +176,7 @@ describe('An order for Kalshi', () => {
     const { price: _, ...rest } = limit
     const wrong: Array<[Order, RegExp]> = [
       [{ ...rest, type: 'market' }, /limit orders only/],
-      [{ ...limit, trigger: { kind: 'stop', price: '0.5' } }, /trigger|stop/i],
+      [{ ...limit, trigger: { stop: '0.5' } }, /trigger|stop/i],
       [{ ...limit, price: '0.635' }, /0\.63|0\.64/],
       [{ ...limit, price: '1' }, /below 1/],
       [{ ...limit, reduceOnly: true }, /outcome/],
@@ -301,7 +301,9 @@ describe('Cancelling at Kalshi', () => {
   it('names the question, or it looks in the wrong place', async () => {
     const { net, account, requests } = start()
     net.answer('DELETE ', { order_id: 'o-1', reduced_by: '10.00' })
-    expect(await account.cancelOrder(NO, 'o-1')).toEqual({ state: 'cancelled' })
+    expect(await account.cancelOrder(NO, { id: 'o-1' })).toEqual({
+      state: 'cancelled',
+    })
     expect(requests()).toEqual([
       [
         `DELETE ${WRITES}/portfolio/events/orders/o-1?market_ticker=${FED.ticker}`,
@@ -317,7 +319,7 @@ describe('Cancelling at Kalshi', () => {
         order: { ...raw, status: 'executed' },
       })
       .answer('/portfolio/fills', { fills: [], cursor: '' })
-    expect(await account.cancelOrder(YES, 'o-1')).toMatchObject({
+    expect(await account.cancelOrder(YES, { id: 'o-1' })).toMatchObject({
       state: 'refused',
       error: { kind: 'gone' },
     })
@@ -371,7 +373,7 @@ describe('A Kalshi account', () => {
     expect(of('f')).toEqual(['sell', 'Yes', '0.63'])
     expect(of('g')).toEqual(['buy', 'No', '0.37'])
     expect(all.find(({ id }) => id === 'a')).toMatchObject({
-      ownId: ID,
+      clientOrderId: ID,
       type: 'limit',
       size: '10',
       filled: '4',
@@ -459,7 +461,7 @@ describe('A Kalshi account', () => {
     expect(position).toMatchObject({
       market: { id: NO.outcome, outcome: { label: 'No' } },
       side: 'long',
-      size: 10,
+      size: '10',
       entry: 0.37,
       margin: 3.7,
     })

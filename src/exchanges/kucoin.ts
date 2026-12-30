@@ -16,7 +16,7 @@
  * - No web page may read what it answers.
  */
 
-import { SPAN_MS } from '../format'
+import { TIMEFRAME_MS } from '../format'
 import { kucoinAccount, kucoinAccountSocket } from './kucoin-account'
 import { kucoinUnifiedSocket } from './kucoin-unified'
 import {
@@ -44,8 +44,9 @@ import {
   watchBook,
 } from './kucoin-shared'
 import type { KucoinPrice, OlderCandle, OlderFrame } from './kucoin-shared'
-import type { ExchangeFile, News } from '../format'
+import type { ApiKey, ExchangeFile, News } from '../format'
 import type { Market } from '../types'
+import type { KucoinBroker } from './kucoin-private'
 
 type KucoinPair = {
   symbol: string
@@ -93,19 +94,20 @@ function news({ topic: on = '', data }: OlderFrame): Array<News> {
         low24h: above0(day.low),
         change24h: changeOf(day.lastTradedPrice, day.open),
         volume24h: Number(day.vol),
-        worth24h: Number(day.volValue),
+        quoteVolume24h: Number(day.volValue),
       },
     },
   ]
 }
 
-export const kucoin: ExchangeFile = {
+export const kucoin: ExchangeFile<ApiKey | 'passphrase', KucoinBroker> = {
   id: 'kucoin',
   name: 'KuCoin',
   kinds: ['spot'],
   // It has no test network. See `tryOut` of its account.
   rest: () => HOST,
-  needsApp: true,
+  // Its ticker is on a socket whose address the API hands out.
+  needsApp: { hears: ['watchTrades', 'watchBook'] },
   budget: BUDGET,
   refusal: refusal(),
   sockets: {
@@ -142,8 +144,8 @@ export const kucoin: ExchangeFile = {
   candles: ({ id }, every, { limit, before }) => {
     // A quiet pair has fewer than there are minutes, so it is asked for all it
     // may say at once. The newest come first.
-    const end = Math.ceil((before ?? Date.now() + SPAN_MS[every]) / 1000)
-    const start = end - (CANDLES * SPAN_MS[every]) / 1000
+    const end = Math.ceil((before ?? Date.now() + TIMEFRAME_MS[every]) / 1000)
+    const start = end - (CANDLES * TIMEFRAME_MS[every]) / 1000
     return get(
       '/api/v1/market/candles',
       {

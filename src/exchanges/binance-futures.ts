@@ -36,7 +36,7 @@ import {
   wholeBook,
 } from './binance-shared'
 import type { BinanceDay } from './binance-shared'
-import type { ExchangeFile, Where } from '../format'
+import type { ApiKey, ExchangeFile, Where } from '../format'
 import type { Market } from '../types'
 
 type BinanceContract = {
@@ -117,7 +117,7 @@ const USUAL_HOURS = 8
 
 const isPaper = ({ paper }: Where) => paper
 
-export const binanceFutures: ExchangeFile = {
+export const binanceFutures: ExchangeFile<ApiKey, 'code'> = {
   id: 'binance-futures',
   name: 'Binance Futures',
   kinds: ['perp'],
@@ -192,7 +192,7 @@ export const binanceFutures: ExchangeFile = {
     whole: bookOf(id, LEVELS, 20),
   }),
 
-  fundings: () => ({
+  fundingRates: () => ({
     asks: [marks, get('/fapi/v1/fundingInfo', FUNDING_WEIGHT, (all) => all)],
     read: ([now, rules]: [Array<BinanceMark>, Array<BinanceFundingRule>]) => {
       const hours = new Map(
@@ -211,8 +211,8 @@ export const binanceFutures: ExchangeFile = {
         }))
     },
   }),
-  pastFundingsPerAsk: 200,
-  pastFundings: ({ id }, { limit, before }) =>
+  pastFundingRatesPerAsk: 200,
+  pastFundingRates: ({ id }, { limit, before }) =>
     get(
       `/fapi/v1/fundingRate?${named(id)}&limit=${limit}${before === null ? '' : `&endTime=${before - 1}`}`,
       FUNDING_WEIGHT,

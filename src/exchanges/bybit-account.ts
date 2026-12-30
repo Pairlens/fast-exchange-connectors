@@ -24,8 +24,10 @@
  * - A list of futures wants to know which dollar they are settled in.
  */
 
+import { oneCode } from '../core/broker'
 import { compare, decimal, minus, plus, writeDecimal } from '../core/decimal'
-import { digest, hex, hmacSha256 } from '../core/hmac'
+import { hex, hmacSha256 } from '../core/hmac'
+import { fitId } from '../core/own-id'
 import {
   PING,
   above0,
@@ -39,6 +41,7 @@ import {
 } from './bybit-shared'
 import type {
   AccountFile,
+  ApiKey,
   Ask,
   News,
   OrderNews,
@@ -46,8 +49,10 @@ import type {
   PositionNews,
   Signature,
   SocketRule,
+  Trigger,
+  Where,
 } from '../format'
-import type { Balance, Key, OrderState, Trigger } from '../types'
+import type { Balance, Key, OrderState } from '../types'
 import type { Category, Fields } from './bybit-shared'
 
 type BybitOrder = {
@@ -221,6 +226,7 @@ function sign(
   { to, headers, body }: Ask<unknown>,
   key: Key,
   at: number,
+  { broker }: Where,
 ): Signature {
   const said = body ?? to.split('?')[1] ?? ''
   return {
@@ -234,6 +240,8 @@ function sign(
       'X-BAPI-SIGN': hex(
         hmacSha256(key.secret, `${at}${key.apiKey}${LATE_MS}${said}`),
       ),
+      // No web page may set the other name it takes for this, which is Referer.
+      ...(broker ? { 'X-Referer': broker.code } : {}),
     },
   }
 }
@@ -344,7 +352,7 @@ const isolatedNow = own(
   ({ marginMode }: { marginMode: string }) => marginMode === 'ISOLATED_MARGIN',
 )
 
-export function bybitAccount(category: Category): AccountFile {
+export function bybitAccount(category: Category): AccountFile<ApiKey, 'code'> {
   const isSpot = category === 'spot'
   const topic = `order.${category}`
   const orders = (all: Array<BybitOrder>) =>
@@ -361,11 +369,11 @@ export function bybitAccount(category: Category): AccountFile {
           : null,
       ),
     checkFirst: ({ type }) => isSpot && type === 'market',
+    broker: oneCode,
     sign,
 
     // 36 letters, digits, dashes and lines.
-    ownId: (id) =>
-      /^[\w-]{1,36}$/.test(id) ? id : hex(digest(id).slice(0, 16)),
+    ownId: (id) => fitId(id, /^[\w-]{1,36}$/),
     takesMoney: ({ type }) => isSpot && type === 'market',
     takesExits: ({ type }) => !isSpot || type === 'limit',
 

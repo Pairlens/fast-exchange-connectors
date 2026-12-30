@@ -20,7 +20,7 @@ function start(
     pretend({ sockets: { public: { ...plainSocket, ...rule } }, ...more }),
     {
       network: net.network,
-      onTrouble: (error) => troubles.push(error.kind),
+      onError: (error) => troubles.push(error.kind),
     },
   )
   open = exchange
@@ -54,8 +54,11 @@ describe('topics', () => {
     expect([a.heard, again.heard]).toEqual([[5], [5]])
     expect(a.states).toEqual(['starting', 'live'])
 
-    // Whoever comes later hears the last one at once.
-    expect(watch('A').heard).toEqual([5])
+    // Whoever comes later hears the last one, once the watch is theirs to stop.
+    const { heard } = watch('A')
+    expect(heard).toEqual([])
+    await until(() => heard.length > 0)
+    expect(heard).toEqual([5])
   })
 
   it('are given back when the last one leaves', async () => {
@@ -401,7 +404,10 @@ describe('a connection', () => {
     net.socket.says(price('A', 1))
     expect(net.socket.closed).toBe(true)
     expect(a.heard).toEqual([])
-    expect(() => watch('B')).toThrow('closed')
-    expect(exchange.markets()).rejects.toThrow('closed')
+    const late = watch('B')
+    await until(() => late.states.length > 0)
+    expect(late.states).toEqual(['refused'])
+    expect(net.sockets).toHaveLength(1)
+    await expect(exchange.markets()).rejects.toThrow('closed')
   })
 })

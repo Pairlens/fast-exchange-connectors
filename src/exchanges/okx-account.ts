@@ -22,23 +22,20 @@
 
 import { decimal, divide, minus, writeDecimal } from '../core/decimal'
 import { isEuropean } from '../core/europe'
-import { base64, digest, hmacSha256 } from '../core/hmac'
+import { base64, hmacSha256 } from '../core/hmac'
+import { fitId } from '../core/own-id'
 import type {
   AccountFile,
+  ApiKey,
   Ask,
   News,
   OrderNews,
   PositionNews,
   Refusal,
+  TriggerKind,
   Where,
 } from '../format'
-import type {
-  Balance,
-  Key,
-  MarketKind,
-  OrderState,
-  TriggerKind,
-} from '../types'
+import type { Balance, Key, MarketKind, OrderState } from '../types'
 
 type OkxOrder = {
   instId: string
@@ -420,7 +417,7 @@ const position = (raw: OkxPosition): PositionNews => {
   return {
     marketId: raw.instId,
     side: raw.posSide === 'net' ? (signed < 0 ? 'short' : 'long') : raw.posSide,
-    size: Math.abs(signed),
+    size: raw.pos,
     entry: number(raw.avgPx),
     mark: number(raw.markPx),
     liquidation: number(raw.liqPx),
@@ -449,18 +446,21 @@ const TYPES: Partial<Record<MarketKind, Array<string>>> = {
 
 const STOPS = 'ordType=conditional,oco'
 
-export const okxAccount: AccountFile = {
+export const okxAccount: AccountFile<ApiKey | 'passphrase', 'code'> = {
   keyFields: ['apiKey', 'secret', 'passphrase'],
+  // Also for whoever has a code of its AI Builder programme.
+  broker: {
+    fields: ['code'],
+    trouble: ({ code }) =>
+      /^[0-9a-z]{1,16}$/i.test(code)
+        ? null
+        : 'An OKX broker code is up to 16 letters and digits',
+  },
   sign,
   needsApp: (where) => CLOSED[companyOf(where)],
 
   // Letters and digits, 32 at most.
-  ownId: (id) =>
-    /^[0-9a-z]{1,32}$/i.test(id)
-      ? id
-      : [...digest(id).slice(0, 16)]
-          .map((byte) => byte.toString(16).padStart(2, '0'))
-          .join(''),
+  ownId: (id) => fitId(id, /^[0-9a-z]{1,32}$/i),
   // One that waits is only taken in money when it buys.
   takesMoney: ({ market, side, type, hasTrigger }) =>
     market.kind === 'spot' &&
@@ -471,7 +471,7 @@ export const okxAccount: AccountFile = {
   takesExits: ({ market, side, type, isMoney }) =>
     market.kind === 'perp' || type === 'limit' || isMoney === (side === 'buy'),
 
-  place: (out) => {
+  place: (out, _, { broker }) => {
     const { id, market, side, size, isMoney, price, exits } = out
     const { trigger, otherTrigger } = out
     const isSpot = market.kind === 'spot'
@@ -487,6 +487,7 @@ export const okxAccount: AccountFile = {
         ? { tgtCcy: isMoney ? 'quote_ccy' : 'base_ccy' }
         : {}),
       ...(out.reduceOnly ? { reduceOnly: true } : {}),
+      ...(broker ? { tag: broker.code } : {}),
     }
     const wait = (kind: TriggerKind, at: string, then: string | null) =>
       kind === 'stop'

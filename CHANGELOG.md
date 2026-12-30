@@ -4,6 +4,55 @@ All notable changes to `@pairlens/fast-exchange-connectors` are documented here.
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Until 1.0
 a new minor version may change how something is called.
 
+## 0.2.0
+
+A review of everything you can call, before anybody gets used to it. Several names changed.
+TypeScript finds each of them for you, and the table below says what it was.
+
+- **Your own broker or referral code**, for whoever has a deal with an exchange:
+  `createExchange(okx, { broker: { code: 'YOURCODE' } })`. Eleven exchanges document a way to
+  mark an order, and [docs/brokers.md](docs/brokers.md) has what each of them takes. It is off
+  unless you set it, and nothing of ours is in there.
+- **An order goes by the id you gave it.** `cancelOrder` and `order` take `{ clientOrderId }`
+  as well as `{ id }`, and what comes back about an order has your id as you wrote it, also
+  where the exchange got it in a shorter form.
+- **Two long ids never become one.** At Gate and Bitget an id that was too long was cut at the
+  end, so `rebalance-2026-12-30-account-main-1` and `-2` could be the same order to them. It
+  is hashed now, as it was everywhere else. An order placed there with 0.1 under a long id is
+  found by its number, and not by that id.
+- **`exchange.has`** says what works before you ask: `has.fundingRates`, `has.watchTrades`. In
+  a web page it says what a web page gets.
+- **`account.checkOrder`** says what is wrong with an order without sending it.
+- **A watch never throws.** What will never bring anything says `refused` and why, through
+  `onState`, or to `onError` and then the console when nobody listens. Nothing is told before
+  you have the function that stops it, and a mistake in one listener no longer keeps the
+  others from hearing.
+- **Every error of a watch is an `ExchangeError`**, with a `kind`. A socket that did not open
+  gave a plain one before. What a web page may not hear is `needs-app` and not `refused`.
+- **The kind of key is in the types.** `createExchange(okx).connect` asks for a passphrase and
+  `createExchange(binance).connect` does not.
+- **A size of a position is exact.** It is text like every other size, so it can go into the
+  order that closes it.
+- **A name without `settle` is the market for coins**, at an exchange that has both.
+- A key with a character that fits into no header (such as a curly quote) is an error of the
+  kind `key`, and the order was never sent. It was `unknown` before.
+- Web workers count as a web page.
+
+| It was                                               | It is                                                                |
+| ---------------------------------------------------- | -------------------------------------------------------------------- |
+| `id` of an order you place                           | `clientOrderId`                                                      |
+| `ownId` of an order you get                          | `clientOrderId`                                                      |
+| `cancelOrder(market, id)`                            | `cancelOrder(market, { id })`                                        |
+| `order(market, { ownId })`                           | `order(market, { clientOrderId })`                                   |
+| `trigger: { kind: 'stop', price }`                   | `trigger: { stop: price }`                                           |
+| `trigger` and `otherTrigger`                         | `trigger: { stop, target }`                                          |
+| `butNot` of an accepted order                        | `exitsRefused`                                                       |
+| `worth24h`, `worth`                                  | `quoteVolume24h`, `quoteVolume`                                      |
+| `fundings`, `pastFundings`, `Funding`, `PastFunding` | `fundingRates`, `pastFundingRates`, `FundingRate`, `PastFundingRate` |
+| `size` of a position, a number                       | text                                                                 |
+| `onTrouble`                                          | `onError`                                                            |
+| `mayPass`, `SPAN_MS`, `TroubleKind`                  | `isTemporary`, `TIMEFRAME_MS`, `ErrorKind`                           |
+
 ## 0.1.1
 
 - **A book, for whoever comes back at once.** Somebody who stopped watching a book and

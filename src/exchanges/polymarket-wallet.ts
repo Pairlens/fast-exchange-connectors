@@ -158,6 +158,8 @@ export type SignedOrder = {
   side: Side
   kind: number
   at: number
+  /** 32 bytes, all zero for nobody. */
+  builder: string
 }
 
 /** Which of its contracts settles the trades of this question. */
@@ -181,7 +183,7 @@ export function domainOf({ own }: Pick<Market, 'own'>): TypedDomain {
   }
 }
 
-/** Nobody earns with our orders, and there is nothing to say about them. */
+/** There is nothing to say about our orders. */
 const NOTHING = new Uint8Array(32)
 
 const recordOf = (order: SignedOrder): TypedRecord => ({
@@ -210,7 +212,7 @@ const recordOf = (order: SignedOrder): TypedRecord => ({
     signatureType: BigInt(order.kind),
     timestamp: BigInt(order.at),
     metadata: NOTHING,
-    builder: NOTHING,
+    builder: fromHex(order.builder),
   },
 })
 

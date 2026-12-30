@@ -8,7 +8,8 @@
  * known, this is that account and nothing more.
  */
 
-import { isExchangeError, mayPass } from '../errors'
+import { isExchangeError } from '../errors'
+import { orComplain, starting, turnOf } from './hears'
 import { keepAsking } from './watch'
 import type { ExchangeError } from '../errors'
 import type { Account } from './account'
@@ -23,6 +24,7 @@ export type LaterOptions = {
   closed: () => ExchangeError
   /** For something that went wrong and is no answer of the exchange. */
   odd: (cause: unknown) => ExchangeError
+  onError?: (error: ExchangeError) => void
   onClose: () => void
 }
 
@@ -70,26 +72,36 @@ export function createLater(options: LaterOptions): Account {
     onState?: HearState,
   ): Stop => {
     if (found) return listen(found)(hear, onState)
-    onState?.({ is: 'starting' })
+    const say = starting(orComplain(onState, options.onError))
+    let isOver = false
+    queueMicrotask(() => {
+      if (!isOver) say({ is: 'starting' })
+    })
     let stop = keepAsking(account, {
       got: (of) => {
-        stop = listen(of)(hear, onState)
+        stop = listen(of)(hear, say)
       },
       failed: (error, retryInMs) =>
-        onState?.(
-          isExchangeError(error) && !mayPass(error)
-            ? { is: 'refused', error }
-            : { is: 'waiting', retryInMs, error, since: 0 },
+        say(
+          turnOf(
+            isExchangeError(error) ? error : options.odd(error),
+            retryInMs,
+          ),
         ),
     })
-    return () => stop()
+    return () => {
+      isOver = true
+      stop()
+    }
   }
 
   return {
     mode: options.mode,
     check: async () => (await account()).check(),
     placeOrder: (order) => orRefused((of) => of.placeOrder(order)),
-    cancelOrder: (market, id) => orRefused((of) => of.cancelOrder(market, id)),
+    checkOrder: async (order) => (await account()).checkOrder(order),
+    cancelOrder: (market, which) =>
+      orRefused((of) => of.cancelOrder(market, which)),
     order: async (...args) => (await account()).order(...args),
     openOrders: async () => (await account()).openOrders(),
     pastOrders: async (market) => (await account()).pastOrders(market),

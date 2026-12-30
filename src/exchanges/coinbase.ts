@@ -24,14 +24,14 @@
  *   does not.
  */
 
-import { SPAN_MS } from '../format'
+import { TIMEFRAME_MS } from '../format'
 import {
   BROKERAGE,
   coinbaseAccount,
   coinbaseAccountSocket,
   refusal,
 } from './coinbase-account'
-import type { Ask, ExchangeFile, News, Topic } from '../format'
+import type { ApiKey, Ask, ExchangeFile, News, Topic } from '../format'
 import type { Candle, Level, Market, Ticker, Timeframe, Trade } from '../types'
 
 const PRICES = 'https://api.exchange.coinbase.com'
@@ -299,7 +299,7 @@ const socket = (room: number) => ({
 
 const seconds = (ms: number): number => Math.floor(ms / 1_000)
 
-export const coinbase: ExchangeFile = {
+export const coinbase: ExchangeFile<ApiKey, never> = {
   id: 'coinbase',
   name: 'Coinbase',
   kinds: ['spot'],
@@ -342,7 +342,7 @@ export const coinbase: ExchangeFile = {
   candlesPerAsk: CANDLES,
   pagesAreTime: true,
   candles: (of, every, { limit, before }) => {
-    const span = SPAN_MS[every]
+    const span = TIMEFRAME_MS[every]
     const when =
       before === null
         ? `end=${seconds(Date.now())}`

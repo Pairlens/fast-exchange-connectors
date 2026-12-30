@@ -35,6 +35,7 @@ import { above0, momentOf, plain, sideOf } from './kucoin-shared'
 import { kucoinUnifiedFutures } from './kucoin-unified'
 import type {
   AccountFile,
+  ApiKey,
   Fill,
   News,
   OrderNews,
@@ -43,6 +44,7 @@ import type {
 } from '../format'
 import type { Balance, Leverage } from '../types'
 import type { Fields, OlderFrame } from './kucoin-shared'
+import type { KucoinBroker } from './kucoin-private'
 
 type KucoinOrder = {
   id: string
@@ -137,7 +139,7 @@ const timesOf = (raw: KucoinPosition | undefined): number =>
 const position = (raw: KucoinPosition): PositionNews => ({
   marketId: raw.symbol,
   side: raw.positionSide === 'SHORT' || raw.currentQty < 0 ? 'short' : 'long',
-  size: Math.abs(raw.currentQty),
+  size: raw.currentQty,
   entry: above0(raw.avgEntryPrice),
   mark: above0(raw.markPrice),
   liquidation: above0(raw.liquidationPrice),
@@ -268,7 +270,10 @@ const list = (path: string, about: Fields, weight: number) =>
     order,
   )
 
-export const kucoinFuturesAccount: AccountFile = {
+export const kucoinFuturesAccount: AccountFile<
+  ApiKey | 'passphrase',
+  KucoinBroker
+> = {
   ...common,
   otherKind: {
     is: isUnified,

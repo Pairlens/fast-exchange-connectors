@@ -114,7 +114,7 @@ describe('Bitfinex', () => {
       high24h: high,
       low24h: low,
       volume24h: volume,
-      worth24h: volume * last,
+      quoteVolume24h: volume * last,
       change24h: by * 100,
     })
     const all = await exchange.tickers()

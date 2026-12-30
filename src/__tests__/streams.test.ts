@@ -85,6 +85,7 @@ describe('candles', () => {
 
     // Somebody who comes later gets all of it.
     const { heard: later } = watch(exchange)
+    await until(() => later.length > 0)
     expect(later[0].candles.at(-1)?.volume).toBe(2)
   })
 
@@ -250,7 +251,7 @@ describe('candles', () => {
     net.answer('&2', bars(1, 0)).answer(`&before=${now - MINUTE}`, [])
     const all = await exchange.candles(market('A'), '1m', { limit: 4 })
     expect(all).toHaveLength(2)
-    expect(() => exchange.watchCandles(market('A'), '3d', () => {})).toThrow(
+    await expect(exchange.candles(market('A'), '3d')).rejects.toThrow(
       'no 3d candles',
     )
   })
@@ -360,6 +361,9 @@ describe('trades', () => {
     expect(heard).toEqual([['a', 'b'], ['c']])
     heard.length = 0
     exchange.watchTrades(market('A'), hear)
+    // And not before they know how to stop it.
+    expect(heard).toEqual([])
+    await until(() => heard.length > 0)
     expect(heard).toEqual([['a', 'b', 'c']])
   })
 })

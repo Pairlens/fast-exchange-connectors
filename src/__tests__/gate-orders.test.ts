@@ -16,7 +16,7 @@ import type { AccountOrder, Market, Order } from '../types'
 const key = { apiKey: 'my-key', secret: 'my-secret' }
 const ID = '6d1b345e-2821-40e2-ad83-4ecb18a06876'
 /** What it has room for. */
-const SHORT = ID.slice(0, 28)
+const SHORT = '0c36552e99ca6dc25ef50593de88'
 const API = 'https://api.gateio.ws/api/v4'
 
 const btc: Market = {
@@ -108,7 +108,7 @@ const stopRow = (more: object = {}) => ({
 })
 
 const limit = {
-  id: ID,
+  clientOrderId: ID,
   mode: 'live',
   market: btc,
   side: 'buy',
@@ -117,8 +117,8 @@ const limit = {
   size: { coins: '0.01' },
 } as const
 const { price: _, ...market } = { ...limit, type: 'market' } as const
-const stop = { kind: 'stop', price: '45000' } as const
-const target = { kind: 'target', price: '60000' } as const
+const stop = { stop: '45000' } as const
+const target = { target: '60000' } as const
 
 describe('an order at Gate', () => {
   const about = {
@@ -216,7 +216,7 @@ describe('an order at Gate', () => {
     net.answer('POST', row()).answer('DELETE', row()).answer('GET', [])
     await account.placeOrder(limit)
     await account.pastOrders()
-    await account.cancelOrder(odd, '1')
+    await account.cancelOrder(odd, { id: '1' })
     const signed = (words: Array<string>) =>
       createHmac('sha512', key.secret).update(words.join('\n')).digest('hex')
     const digest = (body: string) =>
@@ -303,7 +303,7 @@ describe('a stop at Gate', () => {
     ],
     [
       'that buys once the price has risen',
-      { ...limit, price: '60500', trigger: { ...stop, price: '60000' } },
+      { ...limit, price: '60500', trigger: { stop: '60000' } },
       { price: '60000', rule: '>=' },
       {
         ...put,
@@ -361,7 +361,7 @@ describe('a stop at Gate', () => {
     expect(
       await account.placeOrder({
         ...market,
-        trigger: { ...stop, price: '60000' },
+        trigger: { stop: '60000' },
       }),
     ).toMatchObject({
       state: 'refused',
@@ -408,7 +408,7 @@ describe('an account at Gate', () => {
     expect(all).toHaveLength(101)
     expect(all.find(({ id }) => id === '3')).toBeUndefined()
     expect(all.find(({ id }) => id === '4')).toMatchObject({
-      ownId: SHORT,
+      clientOrderId: SHORT,
       side: 'buy',
       type: 'limit',
       price: '50000',
@@ -420,7 +420,7 @@ describe('an account at Gate', () => {
       updatedAt: 1_710_488_334_074,
     })
     expect(all.find(({ id }) => id === '1283293')).toMatchObject({
-      ownId: null,
+      clientOrderId: null,
       side: 'sell',
       type: 'market',
       price: null,
@@ -547,7 +547,7 @@ describe('an account at Gate', () => {
     net
       .answer('/spot/orders/', NOT_THERE)
       .answer('/price_orders/1283293', stopRow({ status: 'cancelled' }))
-    expect(await account.cancelOrder(btc, '1283293')).toMatchObject({
+    expect(await account.cancelOrder(btc, { id: '1283293' })).toMatchObject({
       state: 'cancelled',
     })
     expect(requests().map(([what]) => what)).toEqual([
@@ -688,7 +688,7 @@ describe('what an account hears', () => {
       ['1852454420', 'filled', '0.01'],
     ])
     expect(heard.at(-1)).toMatchObject({
-      ownId: SHORT,
+      clientOrderId: SHORT,
       averagePrice: '49999',
       fee: { amount: '0.00001', currency: 'BTC' },
     })

@@ -28,8 +28,15 @@ import {
   signed,
 } from './bitget-shared'
 import type { Arg, BitgetFee, BitgetFrame } from './bitget-shared'
-import type { AccountFile, Ask, News, OrderNews, Topic } from '../format'
-import type { Balance, OrderState, Trigger } from '../types'
+import type {
+  AccountFile,
+  Ask,
+  News,
+  OrderNews,
+  Topic,
+  Trigger,
+} from '../format'
+import type { Balance, OrderState } from '../types'
 
 type BitgetOrder = {
   orderId: string

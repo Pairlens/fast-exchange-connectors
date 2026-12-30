@@ -101,7 +101,7 @@ describe('ByBit', () => {
       high24h: 0.00000229,
       low24h: 0.000002254,
       volume24h: 21678.9,
-      worth24h: 0.0495742299,
+      quoteVolume24h: 0.0495742299,
       change24h: 0.57,
       mark: null,
       index: null,
@@ -359,14 +359,14 @@ describe('ByBit Futures', () => {
 
   it('has what is paid next, and what was', async () => {
     const { net, exchange } = perps()
-    const all = await exchange.fundings()
+    const all = await exchange.fundingRates()
     // One that ends pays nothing.
     expect(all.map(({ id }) => id).sort()).toEqual(['BTCPERP', 'BTCUSDT'])
     expect(all.find(({ id }) => id === 'BTCUSDT')).toMatchObject({
       everyHours: 8,
       nextAt: 1_798_588_800_000,
     })
-    expect(await exchange.pastFundings(BTC_PERP, 3)).toEqual([
+    expect(await exchange.pastFundingRates(BTC_PERP, 3)).toEqual([
       { ts: 1_798_502_400_000, rate: 0.00001421 },
       { ts: 1_798_531_200_000, rate: 0.00001765 },
       { ts: 1_798_560_000_000, rate: 0.00000632 },

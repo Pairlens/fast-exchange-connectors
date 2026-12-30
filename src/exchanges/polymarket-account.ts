@@ -58,7 +58,7 @@ import type {
   Signature,
   SocketRule,
 } from '../format'
-import type { Balance, Key, OrderState, Side } from '../types'
+import type { Balance, Broker, Key, OrderState, Side } from '../types'
 import type { SignedOrder, Wallet } from './polymarket-wallet'
 
 // Keys
@@ -356,7 +356,7 @@ function spends(
 const CENT_STEP = '0.01'
 
 /** What we sign. The same order always gives the same one. */
-function toSign(out: OrderOut, key: Key): SignedOrder {
+function toSign(out: OrderOut, key: Key, broker: Broker | null): SignedOrder {
   const { gives, wants } = amounts(out)
   const kind = Number(key.kind)
   return {
@@ -370,17 +370,19 @@ function toSign(out: OrderOut, key: Key): SignedOrder {
     side: out.side,
     kind,
     at: out.at,
+    builder: broker ? broker.code.toLowerCase() : NOTHING,
   }
 }
 
+/** Nobody earns with an order unless somebody set a code of their own. */
 const NOTHING = `0x${'0'.repeat(64)}`
 
-function describe(out: OrderOut, key: Key): string {
-  const order = toSign(out, key)
+function describe(out: OrderOut, key: Key, broker: Broker | null): string {
+  const order = toSign(out, key, broker)
   return JSON.stringify({
     deferExec: false,
     order: {
-      builder: NOTHING,
+      builder: order.builder,
       expiration: '0',
       maker: checksummed(order.maker),
       makerAmount: String(order.makerAmount),
@@ -662,7 +664,7 @@ export const accountSocket: SocketRule = {
 const reach = (best: number): number =>
   Math.min(0.05, Math.max(0.01, best * 0.1))
 
-export const polymarketAccount: AccountFile = {
+export const polymarketAccount: AccountFile<'privateKey', 'code'> = {
   keyFields: ['privateKey'],
   keyTrouble: ({ privateKey }) =>
     PRIVATE_KEY.test(privateKey)
@@ -678,20 +680,30 @@ export const polymarketAccount: AccountFile = {
   noTriggers: true,
   walksBook: reach,
   takesMoney: ({ side, type }) => type === 'market' && side === 'buy',
+  // Whoever has a code sets a fee for it at Polymarket, which may be zero. The
+  // user pays it on top of Polymarket's own.
+  broker: {
+    fields: ['code'],
+    trouble: ({ code }) =>
+      /^0x[0-9a-f]{64}$/i.test(code)
+        ? null
+        : 'A Polymarket builder code is "0x" and 64 letters and digits',
+  },
   // How soon after an order it can be asked for one is said nowhere.
   tellsLate: true,
 
-  place: (out, key) => ({
+  place: (out, key, { broker }) => ({
     to: '/order',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: describe(out, key),
+    body: describe(out, key, broker),
     weight: 1,
     signed: true,
     urgent: true,
     read: (answer: RawPlaced) => placed(answer, out, amounts(out).gives),
   }),
-  numberOf: (out, key) => numberOf(toSign(out, key), domainOf(out.market)),
+  numberOf: (out, key, { broker }) =>
+    numberOf(toSign(out, key, broker), domainOf(out.market)),
   cancel: (_, id) => [
     {
       to: '/order',

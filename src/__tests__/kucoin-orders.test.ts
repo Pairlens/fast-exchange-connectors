@@ -90,7 +90,7 @@ function start(
 }
 
 const spot = {
-  id: ID,
+  clientOrderId: ID,
   mode: 'live',
   market: btc,
   side: 'buy',
@@ -101,8 +101,8 @@ const spot = {
 const { price: _, ...spotMarket } = { ...spot, type: 'market' } as const
 const future = { ...spot, market: perp } as const
 const { price: __, ...futureMarket } = { ...future, type: 'market' } as const
-const stop = { kind: 'stop', price: '45000' } as const
-const target = { kind: 'target', price: '60000' } as const
+const stop = { stop: '45000' } as const
+const target = { target: '60000' } as const
 
 const API = 'https://api.kucoin.com'
 const FUTURES = 'https://api-futures.kucoin.com'
@@ -173,7 +173,7 @@ describe('an order for coins', () => {
     ],
     [
       'one that buys when the price breaks out',
-      { ...spotMarket, trigger: { kind: 'stop', price: '60000' } },
+      { ...spotMarket, trigger: { stop: '60000' } },
       STOP,
       {
         ...about,
@@ -210,7 +210,7 @@ describe('an order for coins', () => {
       'KC-API-PASSPHRASE': mac('my-words'),
       'KC-API-KEY-VERSION': '3',
     })
-    await account.cancelOrder(btc, 'o-1').catch(() => {})
+    await account.cancelOrder(btc, { id: 'o-1' }).catch(() => {})
     const taken = net.sent.at(-1)!
     const then = taken.headers['KC-API-TIMESTAMP']
     expect(taken.url).toBe(`${API}${HF}/o-1?symbol=BTC-USDT`)
@@ -323,7 +323,7 @@ describe('a classic account for coins', () => {
     expect(all).toMatchObject([
       {
         id: 'o-1',
-        ownId: ID,
+        clientOrderId: ID,
         side: 'buy',
         type: 'limit',
         price: '50000',
@@ -338,7 +338,7 @@ describe('a classic account for coins', () => {
         side: 'sell',
         type: 'market',
         price: null,
-        trigger: { kind: 'stop', price: '45000' },
+        trigger: { stop: '45000' },
         size: '0.01',
         state: 'open',
       },
@@ -409,7 +409,7 @@ describe('a classic account for coins', () => {
       )
     expect(await account.order(btc, { id: 'vs-1' })).toMatchObject({
       id: 'vs-1',
-      trigger: { kind: 'stop', price: '45000' },
+      trigger: { stop: '45000' },
       state: 'filled',
       averagePrice: '44900',
     })
@@ -418,8 +418,8 @@ describe('a classic account for coins', () => {
   it('cancels each at its own place', async () => {
     const { net, account, requests } = start(kucoin)
     net.answer('DELETE', said({ cancelledOrderIds: ['vs-1'] }))
-    await account.cancelOrder(btc, 'o-1')
-    await account.cancelOrder(btc, 'vs-1')
+    await account.cancelOrder(btc, { id: 'o-1' })
+    await account.cancelOrder(btc, { id: 'vs-1' })
     expect(requests().map(([to]) => to)).toEqual([
       `DELETE ${API}/api/v1/hf/orders/o-1?symbol=BTC-USDT`,
       `DELETE ${API}/api/v1/stop-order/vs-1`,
@@ -582,9 +582,9 @@ describe('a classic account for coins', () => {
     await until(() => heard.length > 0)
     expect(heard[0]).toMatchObject({
       id: 'vs-1',
-      ownId: ID,
+      clientOrderId: ID,
       type: 'market',
-      trigger: { kind: 'stop', price: '45000' },
+      trigger: { stop: '45000' },
       state: 'open',
     })
     socket.says(word('triggered'), {
@@ -608,7 +608,7 @@ describe('a classic account for coins', () => {
     await until(() => heard.at(-1)?.state === 'filled')
     expect(heard.at(-1)).toMatchObject({
       id: 'vs-1',
-      trigger: { kind: 'stop', price: '45000' },
+      trigger: { stop: '45000' },
     })
   })
 
@@ -654,7 +654,7 @@ describe('an order for futures', () => {
         ...future,
         price: '44000',
         reduceOnly: true,
-        trigger: { kind: 'target', price: '45000' },
+        trigger: { target: '45000' },
       },
       PATH,
       {
@@ -817,7 +817,7 @@ describe('a classic account for futures', () => {
         type: 'market',
         size: '0.01',
         averagePrice: null,
-        trigger: { kind: 'stop', price: '45000' },
+        trigger: { stop: '45000' },
         reduceOnly: true,
       },
     ])
@@ -869,7 +869,7 @@ describe('a classic account for futures', () => {
       {
         market: { id: 'XBTUSDTM' },
         side: 'short',
-        size: 0.02,
+        size: '0.02',
         entry: 50_000,
         mark: 48_000,
         liquidation: 59_000,
@@ -1149,8 +1149,8 @@ describe('a unified account', () => {
       )
     expect(await account.order(btc, { id: '9' })).toMatchObject({
       id: '9',
-      ownId: ID,
-      trigger: { kind: 'stop', price: '45000' },
+      clientOrderId: ID,
+      trigger: { stop: '45000' },
       state: 'filled',
       averagePrice: '44900',
       fee: { amount: '0.449', currency: 'USDT' },
@@ -1201,7 +1201,7 @@ describe('a unified account', () => {
       ]),
     )
     expect(await account.positions()).toMatchObject([
-      { side: 'short', size: 0.02, isolated: false, worth: 960, profit: 40 },
+      { side: 'short', size: '0.02', isolated: false, worth: 960, profit: 40 },
     ])
   })
 
@@ -1294,8 +1294,8 @@ describe('a unified account', () => {
     expect(heard.map(({ id, state }) => `${id} ${state}`)).toContain('9 open')
     expect(heard.at(-1)).toMatchObject({
       id: '9',
-      ownId: ID,
-      trigger: { kind: 'stop', price: '45000' },
+      clientOrderId: ID,
+      trigger: { stop: '45000' },
       averagePrice: '44900',
       fee: { amount: '0.449', currency: 'USDT' },
     })
@@ -1326,7 +1326,7 @@ describe('a no to an order', () => {
     ]) {
       const { net, account, exchange } = start(kucoin)
       net.answer('DELETE', no('400100', words))
-      expect(await account.cancelOrder(btc, 'o-1')).toMatchObject({
+      expect(await account.cancelOrder(btc, { id: 'o-1' })).toMatchObject({
         state: 'refused',
         error: { kind: 'gone', said: words },
       })

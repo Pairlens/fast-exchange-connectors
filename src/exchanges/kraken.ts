@@ -21,7 +21,7 @@
  *   outside of one.
  */
 
-import { SPAN_MS } from '../format'
+import { TIMEFRAME_MS } from '../format'
 import { krakenAccount, krakenAccountSocket } from './kraken-account'
 import {
   FOLDS,
@@ -37,7 +37,7 @@ import {
   watchTrades,
 } from './kraken-shared'
 import { refusal } from './kraken-refusal'
-import type { Ask, ExchangeFile } from '../format'
+import type { ApiKey, Ask, ExchangeFile } from '../format'
 import type { Candle, Level, Market, Timeframe, Trade } from '../types'
 
 const PRICES = 'wss://ws.kraken.com/v2'
@@ -147,9 +147,9 @@ const placesOf = ({ own }: Market) =>
 const CANDLES = 720
 /** Seconds, and it leaves out the one it is told. */
 const since = (before: number, limit: number, every: Timeframe): number =>
-  Math.floor((before - (limit + 1) * SPAN_MS[every]) / 1_000)
+  Math.floor((before - (limit + 1) * TIMEFRAME_MS[every]) / 1_000)
 
-export const kraken: ExchangeFile = {
+export const kraken: ExchangeFile<ApiKey, never> = {
   id: 'kraken',
   name: 'Kraken',
   kinds: ['spot'],

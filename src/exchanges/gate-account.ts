@@ -22,8 +22,10 @@
  * - A trade may cost its own coin, or GT, or points.
  */
 
+import { oneCode } from '../core/broker'
 import { decimal, minus, plus, writeDecimal } from '../core/decimal'
 import { digest512, hex } from '../core/hmac'
+import { fitId } from '../core/own-id'
 import { kindOf, rises } from '../core/trigger'
 import {
   above0,
@@ -38,6 +40,7 @@ import {
 import type { GateTopic } from './gate-shared'
 import type {
   AccountFile,
+  ApiKey,
   Ask,
   News,
   OrderNews,
@@ -437,11 +440,12 @@ const balance = (currency: string, available: string, held: string) => ({
   available: plain(available),
 })
 
-const classic: AccountFile = {
+const classic: AccountFile<ApiKey, 'code'> = {
   keyFields: ['apiKey', 'secret'],
   // Its prices may be read by any page.
   needsApp: () => 'its accounts',
-  sign: ({ to, method = 'GET', body }, key, at) => {
+  broker: oneCode,
+  sign: ({ to, method = 'GET', body }, key, at, { broker }) => {
     const [path, about = ''] = to.split('?')
     const ts = String(Math.floor(at / 1000))
     const words = [
@@ -459,13 +463,14 @@ const classic: AccountFile = {
         KEY: key.apiKey,
         Timestamp: ts,
         SIGN: seal(key, words),
+        ...(broker ? { 'X-Gate-Channel-Id': broker.code } : {}),
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
     }
   },
 
   // 28 letters, digits, dots, dashes and underscores after its "t-".
-  ownId: (id) => id.replace(/[^\w.-]/g, '').slice(0, 28),
+  ownId: (id) => fitId(id, /^[\w.-]{1,28}$/, 28),
   worstPrice: {
     market: 0.05,
     trigger: 0.05,
@@ -526,7 +531,7 @@ const classic: AccountFile = {
   }),
 }
 
-export const gateAccount: AccountFile = {
+export const gateAccount: AccountFile<ApiKey, 'code'> = {
   ...classic,
   otherKind: {
     is: isUnified,

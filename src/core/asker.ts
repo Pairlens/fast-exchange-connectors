@@ -5,12 +5,12 @@
  * and with one kind of answer when it says no.
  */
 
-import { ExchangeError, isExchangeError, mayPass } from '../errors'
+import { ExchangeError, isExchangeError, isTemporary } from '../errors'
 import { readJson } from './json'
 import { createRequestLimiter } from './limiter'
 import type { Ask, Asks, ExchangeFile, Signature, Where } from '../format'
 import type { Network } from '../network'
-import type { TroubleKind } from '../errors'
+import type { ErrorKind } from '../errors'
 
 const TIMEOUT_MS = 15_000
 /** How long to stay away after a "too many requests" that did not say. */
@@ -62,6 +62,9 @@ async function those(
   return all.map((each) => (each.status === 'fulfilled' ? each.value : null))
 }
 
+/** What nobody can send in a header, `fetch` refuses before anything leaves. */
+const FITS_HEADER = /^[\t\x20-\x7e\x80-\xff]*$/
+
 export type AskerOptions = {
   file: ExchangeFile
   network: Network
@@ -79,7 +82,7 @@ export function createAsker(options: AskerOptions): Asker {
   const underway = new Map<string, Promise<unknown>>()
 
   const trouble = (
-    kind: TroubleKind,
+    kind: ErrorKind,
     message: string,
     more?: ConstructorParameters<typeof ExchangeError>[3],
   ) => new ExchangeError(kind, file.id, message, more)
@@ -106,6 +109,14 @@ export function createAsker(options: AskerOptions): Asker {
     const { to, headers, body } = sign ? { ...ask, ...(await sign(ask)) } : ask
     const url = to.startsWith('/') ? from + to : to
     const all = { ...file.headers?.(where()), ...headers }
+    if (sign && !Object.values(all).every((value) => FITS_HEADER.test(value))) {
+      // Such as "…", or a quote that a chat has made a nicer one of.
+      throw trouble(
+        'key',
+        `This key for ${file.name} has a character in it that no key has`,
+        { unsent: true },
+      )
+    }
     const stop = new AbortController()
     const timer = setTimeout(
       () => stop.abort(),
@@ -237,7 +248,7 @@ export function createAsker(options: AskerOptions): Asker {
         return await askOnce(ask, sign)
       } catch (error) {
         const other =
-          isExchangeError(error) && error.said !== null && !mayPass(error)
+          isExchangeError(error) && error.said !== null && !isTemporary(error)
             ? ask.orElse?.(error.said)
             : null
         if (!other) throw error
@@ -257,7 +268,7 @@ function wordsIn(answer: unknown): string | undefined {
     : undefined
 }
 
-function kindOf(status: number): TroubleKind {
+function kindOf(status: number): ErrorKind {
   if (status === 429 || status === 418) return 'busy'
   if (status === 451) return 'region'
   if (status === 401) return 'key'
@@ -266,7 +277,7 @@ function kindOf(status: number): TroubleKind {
   return 'refused'
 }
 
-export function sentence(name: string, kind: TroubleKind): string {
+export function sentence(name: string, kind: ErrorKind): string {
   switch (kind) {
     case 'busy':
       return `${name} was asked too often and wants a break`

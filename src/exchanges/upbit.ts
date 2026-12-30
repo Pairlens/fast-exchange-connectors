@@ -22,7 +22,14 @@
 import { upbitAccount } from './upbit-account'
 import { upbitHost } from './upbit-hosts'
 import { coinOf, idOf, momentOf, refusal } from './upbit-shared'
-import type { Ask, BookNews, ExchangeFile, News, Stream } from '../format'
+import type {
+  ApiKey,
+  Ask,
+  BookNews,
+  ExchangeFile,
+  News,
+  Stream,
+} from '../format'
 import type {
   Candle,
   Level,
@@ -157,7 +164,7 @@ const ticker = (raw: UpbitTicker): Partial<Ticker> => ({
   // In percent, without the dust that this leaves behind.
   change24h: Number((raw.signed_change_rate * 100).toPrecision(12)),
   volume24h: raw.acc_trade_volume_24h,
-  worth24h: raw.acc_trade_price_24h,
+  quoteVolume24h: raw.acc_trade_price_24h,
   ts: raw.timestamp,
 })
 
@@ -279,7 +286,7 @@ const askTrades = (id: string): Ask<Array<Trade>> =>
 const EVERYTHING = '/market/all'
 type Listed = { market: string }
 
-export const upbit: ExchangeFile = {
+export const upbit: ExchangeFile<ApiKey, never> = {
   id: 'upbit',
   name: 'Upbit',
   kinds: ['spot'],

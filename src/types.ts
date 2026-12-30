@@ -36,6 +36,11 @@ export type PriceRule = {
 export type SizeRule = {
   /** The size is a multiple of this, as a decimal text: '0.001'. */
   step: string
+  /**
+   * The smallest and the largest order it says it takes, for a form to show. An
+   * order beyond them leaves all the same, and the exchange answers it: some let
+   * one through that closes what is left of a position.
+   */
   min?: string
   max?: string
   /** The order has to be worth at least this much of the quote currency. */
@@ -87,12 +92,13 @@ export type Candle = {
 }
 
 /** A price and how much waits there. */
-export type Level = [price: number, size: number]
+export type Level = readonly [price: number, size: number]
 
+/** Everybody who watches a book gets the same lists, so nobody may change them. */
 export type Book = {
   /** Best first: the highest bid, the lowest ask. */
-  bids: Array<Level>
-  asks: Array<Level>
+  readonly bids: ReadonlyArray<Level>
+  readonly asks: ReadonlyArray<Level>
   ts: number
 }
 
@@ -113,8 +119,8 @@ export type Ticker = {
   low24h: number | null
   /** In the asset itself. */
   volume24h: number | null
-  /** In the quote currency. */
-  worth24h: number | null
+  /** The same in the quote currency. */
+  quoteVolume24h: number | null
   /** In percent. */
   change24h: number | null
   mark: number | null
@@ -126,7 +132,8 @@ export type Ticker = {
   ts: number
 }
 
-export type Funding = {
+/** What a perpetual pays next. */
+export type FundingRate = {
   /** The exchange's own name for the market. */
   id: string
   /** As a fraction of the position, for one period: 0.0001 is 0.01%. */
@@ -141,7 +148,7 @@ export type Funding = {
 }
 
 /** A payment that has happened. */
-export type PastFunding = { rate: number; ts: number }
+export type PastFundingRate = { rate: number; ts: number }
 
 /** How much of a contract was held at a moment, in the asset itself. */
 export type PastOpenInterest = { openInterest: number; ts: number }
@@ -168,7 +175,7 @@ export type CandleNews = { whole: boolean; candles: Array<Candle> }
 
 // Questions people bet on
 
-/** An outcome as a list shows it. `outcome` of an exchange says the rest. */
+/** An outcome as a list shows it. Its `market` says the rest. */
 export type PredictionPrice = {
   /** The exchange's own name for it, as in `Market`. */
   id: string
@@ -209,9 +216,9 @@ export type PredictionMarket = {
   measuresFrom: number | null
   /** Contracts traded so far, and what they came to, whichever it says. */
   volume: number | null
-  worth: number | null
+  quoteVolume: number | null
   volume24h: number | null
-  worth24h: number | null
+  quoteVolume24h: number | null
   /** What waits in its books, in the quote currency. */
   liquidity: number | null
   /** In contracts. */
@@ -232,7 +239,7 @@ export type PredictionEvent = {
   oneWinner: boolean
   endsAt: number | null
   volume: number | null
-  worth: number | null
+  quoteVolume: number | null
   liquidity: number | null
 }
 
@@ -248,8 +255,21 @@ export type EventsWanted =
 
 // Accounts and orders
 
-/** What a key consists of, under the names the exchange's file gives them. */
-export type Key = Readonly<Record<string, string>>
+/**
+ * What a key consists of. Which fields it has is up to the exchange, and its
+ * file says it: `createExchange(okx).connect` wants an OKX key.
+ */
+export type Key<TField extends string = string> = Readonly<
+  Record<TField, string>
+>
+
+/**
+ * Whose app an order came through, for the program an exchange has for that.
+ * Nobody's unless you say so. See `ExchangeOptions.broker`.
+ */
+export type Broker<TField extends string = string> = Readonly<
+  Record<TField, string>
+>
 
 /**
  * How much, and of what. One of the three, because the same number means a
@@ -261,19 +281,27 @@ export type OrderSize =
   /** In the quote currency. Only where an exchange takes it that way. */
   | { money: string }
 
-export type TriggerKind = 'stop' | 'target'
-export type Trigger = { price: string; kind: TriggerKind }
-
-/** An order that closes what another one opened, once its price is reached. */
-export type Exits = { stop?: string; target?: string }
+/**
+ * Prices something waits for: a `stop` for when the market goes against you, a
+ * `target` for when it goes your way. With both, whichever is reached first ends
+ * the other.
+ */
+export type StopAndTarget =
+  { stop: string; target?: string } | { stop?: string; target: string }
 
 /**
  * An order. Prices and sizes are text, and what is written is what leaves: one
  * that the exchange does not take as it stands is refused, never rounded.
  */
 export type Order = {
-  /** Yours, and another one for every order. An answer that got lost is found by it. */
-  id: string
+  /**
+   * Yours, and another one for every order. An answer that got lost is found by
+   * it. Any text will do. Where an exchange takes only shorter ones or other
+   * letters it gets up to 32 hexadecimal digits that are made out of yours, and
+   * shows those on its own site: OKX, for one, takes letters and digits only.
+   * Here it is always found by the one you gave it.
+   */
+  clientOrderId: string
   /** Has to be what the account is. */
   mode: 'live' | 'paper'
   market:
@@ -282,15 +310,16 @@ export type Order = {
     | { outcome: string }
   side: Side
   size: OrderSize
-  /** Waits until the market gets there. */
-  trigger?: Trigger
   /**
-   * With a stop as `trigger` this is a target, or the other way round. Both are
-   * for the same size and at market, and one of them ends the other.
+   * Waits until the market gets there. With a stop and a target it is one order
+   * at market that goes at whichever comes first.
    */
-  otherTrigger?: Trigger
-  /** Go along with it, and are placed by the exchange once it has filled. */
-  exits?: Exits
+  trigger?: StopAndTarget
+  /**
+   * Orders that close what this one opens. They go along with it, and the
+   * exchange places them once it has filled.
+   */
+  exits?: StopAndTarget
   /** May only make a position smaller. */
   reduceOnly?: boolean
   /**
@@ -326,16 +355,18 @@ export type OrderState =
 export type AccountOrder = {
   /** The exchange's number for it. */
   id: string
-  /** Yours, the way this exchange writes it. */
-  ownId: string | null
+  /**
+   * Yours. Of an order that was not placed through this account object it is
+   * what the exchange has, which may be another way to write it. Either finds it.
+   */
+  clientOrderId: string | null
   market: Market
   side: Side
   type: 'market' | 'limit'
   /** Null for one that takes any price. */
   price: string | null
-  trigger: Trigger | null
-  /** Of a pair in one order: whichever price comes first, the other is over. */
-  otherTrigger: Trigger | null
+  /** What it waits for, or waited for. */
+  trigger: StopAndTarget | null
   /**
    * One of a pair in two orders: when the other one is over so is this, and
    * cancelling it cancels both.
@@ -377,18 +408,24 @@ export type Balance = {
 export type Position = {
   market: Market
   side: 'long' | 'short'
-  /** In the asset itself, always above zero. */
-  size: number
+  /** In the asset itself, always above zero, and exact: `{ coins: size }`. */
+  size: string
+  /** What it was opened at, on average. */
   entry: number | null
+  /** The price the exchange goes by. */
   mark: number | null
+  /** Where the exchange closes it. */
   liquidation: number | null
   leverage: number | null
   /** Has money of its own set aside, instead of all that the account has. */
   isolated: boolean
   /** Not cashed in yet, in the currency it is settled in. */
   profit: number | null
+  /** All of it at the price of now, in that currency too. */
   worth: number | null
+  /** What is set aside for it. */
   margin: number | null
+  /** The least that has to be, or it is closed. */
   maintenance: number | null
 }
 
