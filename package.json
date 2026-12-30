@@ -1,6 +1,6 @@
 {
   "name": "@pairlens/fast-exchange-connectors",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "One way to talk to 17 exchanges: live prices, order books, candles, accounts and orders, in the browser, on a server and in a desktop app. Nothing is added to your orders.",
   "license": "MIT",
   "repository": {

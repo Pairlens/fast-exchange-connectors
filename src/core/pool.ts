@@ -433,8 +433,9 @@ export class TopicPool {
     // Nothing is sent before the connection is ready. Once it is, the session
     // comes by here again for every topic.
     if (!wire.session.isReady) return
-    // Somebody left and came back before we had said so.
-    if (!topic.anew && wire.leave.delete(topic.name)) return
+    // When somebody left a moment ago and that has not been said yet, both are:
+    // the first word of an exchange is often the only one for a long time, and
+    // a book is nothing without it. So whoever comes back hears it again.
     wire.join.set(topic.name, topic)
     this.tellOne(topic.name, { is: 'asked' })
     this.gather(wire)

@@ -605,9 +605,7 @@ export function hearPrices(
         if (state.is === 'waiting') over(() => reject(state.error))
       }
       for (const topic of deps.file.watchTicker?.(market).topics ?? []) {
-        leave.push(
-          deps.pool(topic).listen({ ...topic, anew: true }, { hear, line }),
-        )
+        leave.push(deps.pool(topic).listen(topic, { hear, line }))
       }
     }
     if (markets.length === 0) enough()
