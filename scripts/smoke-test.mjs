@@ -172,12 +172,11 @@ function whole(code) {
     lacks('exchange.', 'const exchange')
       ? `import { createExchange } from '${name}'`
       : '',
-    lacks('hyperliquid', 'import { hyperliquid }') ||
-    lacks('exchange.', 'const exchange')
-      ? `import { hyperliquid } from '${name}/hyperliquid'`
+    lacks('okx', 'import { okx }') || lacks('exchange.', 'const exchange')
+      ? `import { okx } from '${name}/okx'`
       : '',
     lacks('exchange.', 'const exchange')
-      ? 'const exchange = createExchange(hyperliquid)'
+      ? 'const exchange = createExchange(okx)'
       : '',
     code,
     'export {}',

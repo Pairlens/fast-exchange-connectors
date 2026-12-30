@@ -17,7 +17,7 @@ const rows = readme
   .filter((line) => /^\|.*`[a-z]/.test(line))
   .slice(1)
   .map((line) => line.split('|').map((cell) => cell.trim()))
-  .map(([, , imports, markets, page, practice]) => ({
+  .map(([, , , imports, markets, page, practice]) => ({
     imports: [...imports.matchAll(/`([^`]+)`/g)].map(([, path]) => path),
     markets,
     page: page.replace(/ \[\d\]$/, ''),
@@ -31,7 +31,7 @@ const files = async (path: string): Promise<Array<ExchangeFile>> =>
   )
 
 function inPage({ needsApp, account }: ExchangeFile) {
-  if (needsApp) return 'nothing'
+  if (needsApp) return needsApp === true ? 'nothing' : 'live prices'
   return account?.needsApp?.(LIVE) ? 'prices' : 'prices and accounts'
 }
 
