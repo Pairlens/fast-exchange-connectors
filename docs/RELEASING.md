@@ -20,4 +20,4 @@ npm trust github @pairlens/fast-exchange-connectors \
   --repo Pairlens/fast-exchange-connectors --file publish.yml --allow-publish
 ```
 
-`npm publish` builds the package first. While npm does not know the package the workflow publishes nothing.
+`npm publish` builds the package first. npm may keep a new package waiting ("staged") and show an empty `0.0.0-stage` in its place. Then `npm stage list` has its number, and `npm stage approve <number>` lets it out. While npm does not know the package the workflow publishes nothing.
