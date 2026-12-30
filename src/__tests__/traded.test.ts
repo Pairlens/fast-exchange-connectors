@@ -340,7 +340,9 @@ describe('candles made of prices', () => {
     expect(net.sockets).toHaveLength(2)
     expect(heard.length).toBeGreaterThan(2)
     // Whoever comes later is told all of them.
-    expect(watch().heard[0].candles).toEqual([
+    const { heard: later } = watch()
+    await pass(0)
+    expect(later[0].candles).toEqual([
       ours(-3, [9, 10, 9, 10]),
       ours(0, [11, 12, 11, 12]),
       ours(1, [12, 13, 12, 13]),

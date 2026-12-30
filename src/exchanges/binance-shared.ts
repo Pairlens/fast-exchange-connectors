@@ -8,8 +8,11 @@
  */
 
 import { decimal, writeDecimal } from '../core/decimal'
-import { digest, hex, hmacSha256 } from '../core/hmac'
+import { hex, hmacSha256 } from '../core/hmac'
+import { fitId } from '../core/own-id'
 import type {
+  AccountFile,
+  ApiKey,
   Ask,
   BookNews,
   ExchangeFile,
@@ -20,6 +23,7 @@ import type {
   Where,
 } from '../format'
 import type {
+  Broker,
   Candle,
   Key,
   Level,
@@ -132,7 +136,7 @@ export const day = (raw: BinanceDay): Partial<Ticker> => ({
   low24h: above0(raw.lowPrice),
   change24h: Number(raw.priceChangePercent),
   volume24h: Number(raw.volume),
-  worth24h: Number(raw.quoteVolume),
+  quoteVolume24h: Number(raw.quoteVolume),
   ts: raw.closeTime,
 })
 
@@ -144,7 +148,7 @@ const dayNews = (raw: BinanceDayNews): Partial<Ticker> => ({
   low24h: above0(raw.l),
   change24h: Number(raw.P),
   volume24h: Number(raw.v),
-  worth24h: Number(raw.q),
+  quoteVolume24h: Number(raw.q),
   ts: raw.E,
 })
 
@@ -374,5 +378,28 @@ export const priceOrNull = (text: string | undefined): string | null =>
   above0(text) === null ? null : plain(text as string)
 
 /** 36 letters, digits, dashes and lines. A pair puts two more behind it. */
-export const ownId = (id: string): string =>
-  /^[\w-]{1,34}$/.test(id) ? id : hex(digest(id).slice(0, 16))
+const MOST = 34
+const FITS = new RegExp(`^[\\w-]{1,${MOST}}$`)
+
+/** An order that came through a broker begins with its code. */
+const markOf = ({ code }: Broker): string => `x-${code}`
+
+export function ownId(id: string, broker: Broker | null): string {
+  const mark = broker ? markOf(broker) : ''
+  if (id.startsWith(mark) && FITS.test(id)) return id
+  const room = MOST - mark.length
+  const short = new RegExp(`^[\\w-]{1,${room}}$`)
+  return mark + fitId(id, short, Math.min(room, 32))
+}
+
+/**
+ * Coins and futures have programs, and codes, of their own.
+ * https://developers.binance.com/docs/binance_link
+ */
+export const broker: AccountFile<ApiKey, 'code'>['broker'] = {
+  fields: ['code'],
+  trouble: ({ code }) =>
+    /^[\w-]{1,14}$/.test(code) && !code.startsWith('x-')
+      ? null
+      : 'A Binance broker code is up to 14 letters and digits, without the "x-" in front of it',
+}

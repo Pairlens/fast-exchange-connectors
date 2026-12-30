@@ -37,7 +37,15 @@ import {
 } from './bitget-shared'
 import { bitgetUnified, isUnified } from './bitget-unified'
 import type { Arg, BitgetFee, BitgetFrame } from './bitget-shared'
-import type { AccountFile, Ask, Asks, News, OrderNews, Topic } from '../format'
+import type {
+  AccountFile,
+  ApiKey,
+  Ask,
+  Asks,
+  News,
+  OrderNews,
+  Topic,
+} from '../format'
 import type { Balance, OrderState, Side } from '../types'
 
 type BitgetOrder = {
@@ -272,7 +280,7 @@ const which = (by: { id: string } | { ownId: string }) =>
     : ({ clientOid }: Pick<BitgetPlan, 'orderId' | 'clientOid'>) =>
         clientOid === by.ownId
 
-export const bitgetAccount: AccountFile = {
+export const bitgetAccount: AccountFile<ApiKey | 'passphrase', 'code'> = {
   ...common,
   otherKind: { is: isUnified, file: bitgetUnified },
   checkKey: () =>

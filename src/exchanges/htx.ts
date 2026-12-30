@@ -18,7 +18,7 @@
  *   thousand candles, is refused.
  */
 
-import { SPAN_MS } from '../format'
+import { TIMEFRAME_MS } from '../format'
 import { htxAccount, htxAccountNews } from './htx-account'
 import { htxUnifiedNews } from './htx-unified'
 import {
@@ -35,7 +35,7 @@ import {
   refusal,
 } from './htx-shared'
 import type { Arg } from './htx-shared'
-import type { Ask, BookNews, ExchangeFile, Stream } from '../format'
+import type { ApiKey, Ask, BookNews, ExchangeFile, Stream } from '../format'
 import type { Candle, Level, Market, Ticker, Timeframe, Trade } from '../types'
 
 type HtxMarket = {
@@ -162,7 +162,7 @@ const ticker = (raw: HtxTicker): Partial<Ticker> => ({
   low24h: above0(raw.low24h),
   change24h: changeOf(raw.last, raw.open24h),
   volume24h: Number(raw.vol24h),
-  worth24h: Number(raw.volCcy24h),
+  quoteVolume24h: Number(raw.volCcy24h),
   ts: momentOf(raw.ts),
 })
 
@@ -174,7 +174,7 @@ const day = (raw: HtxDay, bid: number, ask: number): Partial<Ticker> => ({
   low24h: above0(raw.low),
   change24h: changeOf(raw.close, raw.open),
   volume24h: raw.amount,
-  worth24h: raw.vol,
+  quoteVolume24h: raw.vol,
 })
 
 const trade = (raw: HtxTrade): Trade => ({
@@ -283,7 +283,7 @@ const hear = (channel: string, of: Market, socket: string): Stream<never> => {
   return { topics: [{ name: nameOf(arg), ask: arg, socket }] }
 }
 
-export const htx: ExchangeFile = {
+export const htx: ExchangeFile<ApiKey, never> = {
   id: 'htx',
   name: 'HTX',
   kinds: ['spot'],
@@ -342,7 +342,7 @@ export const htx: ExchangeFile = {
         },
 
   timeframes: TIMEFRAMES,
-  daysBegin: 16 * SPAN_MS['1h'],
+  daysBegin: 16 * TIMEFRAME_MS['1h'],
   candlesPerAsk: MOST_CANDLES,
   writesQuiet: true,
   candles: ({ id: symbol }, every, { limit, before }) => {
@@ -354,7 +354,7 @@ export const htx: ExchangeFile = {
     // Both of them count, and the last one has to begin before then.
     const to = Math.ceil(before / 1_000) - 1
     if (to <= FIRST) return null
-    const from = Math.max(FIRST, to - (limit * SPAN_MS[every]) / 1_000 + 1)
+    const from = Math.max(FIRST, to - (limit * TIMEFRAME_MS[every]) / 1_000 + 1)
     return get('/market/history/candles', { ...about, from, to }, read)
   },
   watchCandles: (of, every) => hear(`candle${barOf(every)}`, of, 'prices'),

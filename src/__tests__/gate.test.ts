@@ -106,7 +106,7 @@ describe('Gate', () => {
       ask: Number(raw.lowest_ask),
       change24h: Number(raw.change_percentage),
       volume24h: Number(raw.base_volume),
-      worth24h: Number(raw.quote_volume),
+      quoteVolume24h: Number(raw.quote_volume),
     })
     expect((await exchange.tickers()).size).toBe(reads.tickers.length)
     const trades = await exchange.trades(BTC)

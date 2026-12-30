@@ -90,7 +90,7 @@ const taken = (id = 'o-1') => ({
 })
 
 const limit = {
-  id: ID,
+  clientOrderId: ID,
   mode: 'live',
   market: btc,
   side: 'buy',
@@ -99,8 +99,8 @@ const limit = {
   size: { coins: '0.01' },
 } as const
 const { price: _, ...market } = { ...limit, type: 'market' } as const
-const stop = { kind: 'stop', price: '45000' } as const
-const target = { kind: 'target', price: '60000' } as const
+const stop = { stop: '45000' } as const
+const target = { target: '60000' } as const
 
 const cases: Array<[name: string, order: Order, side: string, body: object]> = [
   [
@@ -173,7 +173,7 @@ const cases: Array<[name: string, order: Order, side: string, body: object]> = [
   ],
   [
     'a purchase once the price has risen',
-    { ...limit, price: '60100', trigger: { kind: 'stop', price: '60000' } },
+    { ...limit, price: '60100', trigger: { stop: '60000' } },
     'BUY',
     {
       stop_limit_stop_limit_gtc: {
@@ -186,7 +186,7 @@ const cases: Array<[name: string, order: Order, side: string, body: object]> = [
   ],
   [
     'a stop and a target for the same coins',
-    { ...market, side: 'sell', trigger: stop, otherTrigger: target },
+    { ...market, side: 'sell', trigger: { ...stop, ...target } },
     'SELL',
     {
       trigger_bracket_gtc: {
@@ -198,7 +198,7 @@ const cases: Array<[name: string, order: Order, side: string, body: object]> = [
   ],
   [
     'the same, the other way round',
-    { ...market, side: 'sell', trigger: target, otherTrigger: stop },
+    { ...market, side: 'sell', trigger: { ...target, ...stop } },
     'SELL',
     {
       trigger_bracket_gtc: {
@@ -471,7 +471,7 @@ describe('an account at Coinbase', () => {
     ])
     expect(orders.map(({ id }) => id).sort()).toEqual(['o-1', 'o-2'])
     expect(orders.find(({ id }) => id === 'o-1')).toMatchObject({
-      ownId: ID,
+      clientOrderId: ID,
       market: btc,
       side: 'buy',
       type: 'limit',
@@ -522,18 +522,17 @@ describe('an account at Coinbase', () => {
     )
     const orders = await account.openOrders()
     const found = Object.fromEntries(
-      orders.map(({ id, type, price, trigger, otherTrigger }) => [
+      orders.map(({ id, type, price, trigger }) => [
         id,
-        [type, price, trigger, otherTrigger],
+        [type, price, trigger],
       ]),
     )
-    const at = { price: '45000' }
     expect(found).toEqual({
-      'SELL DOWN': ['limit', '44900', { kind: 'stop', ...at }, null],
-      'SELL UP': ['limit', '44900', { kind: 'target', ...at }, null],
-      'BUY UP': ['limit', '44900', { kind: 'stop', ...at }, null],
-      'BUY DOWN': ['limit', '44900', { kind: 'target', ...at }, null],
-      pair: ['market', null, { kind: 'stop', ...at }, target],
+      'SELL DOWN': ['limit', '44900', { stop: '45000' }],
+      'SELL UP': ['limit', '44900', { target: '45000' }],
+      'BUY UP': ['limit', '44900', { stop: '45000' }],
+      'BUY DOWN': ['limit', '44900', { target: '45000' }],
+      pair: ['market', null, { stop: '45000', ...target }],
     })
   })
 
@@ -616,7 +615,9 @@ describe('an account at Coinbase', () => {
       ...list(raw({ client_order_id: 'x' })),
       proof_token_required: true,
     })
-    await expect(account.order(btc, { ownId: ID })).rejects.toMatchObject({
+    await expect(
+      account.order(btc, { clientOrderId: ID }),
+    ).rejects.toMatchObject({
       kind: 'unreadable',
     })
   })
@@ -650,20 +651,20 @@ describe('an account at Coinbase', () => {
       answer(false, 'UNKNOWN_CANCEL_ORDER'),
       answer(false, 'INVALID_CANCEL_REQUEST'),
     )
-    expect(await account.cancelOrder(btc, 'o-1')).toEqual({
+    expect(await account.cancelOrder(btc, { id: 'o-1' })).toEqual({
       state: 'cancelled',
     })
     expect(requests()).toEqual([
       [`POST ${API}/orders/batch_cancel`, { order_ids: ['o-1'] }],
     ])
-    expect(await account.cancelOrder(btc, 'o-1')).toEqual({
+    expect(await account.cancelOrder(btc, { id: 'o-1' })).toEqual({
       state: 'cancelled',
     })
-    expect(await account.cancelOrder(btc, 'o-1')).toMatchObject({
+    expect(await account.cancelOrder(btc, { id: 'o-1' })).toMatchObject({
       state: 'refused',
       error: { kind: 'gone' },
     })
-    expect(await account.cancelOrder(btc, 'o-1')).toMatchObject({
+    expect(await account.cancelOrder(btc, { id: 'o-1' })).toMatchObject({
       state: 'refused',
       error: { kind: 'refused', said: 'Invalid cancel request' },
     })
@@ -850,7 +851,7 @@ describe('the connection of an account at Coinbase', () => {
     ])
     expect(heard.at(-1)).toMatchObject({
       id: 'o-1',
-      ownId: ID,
+      clientOrderId: ID,
       type: 'limit',
       price: '50000',
       fee: { amount: '2', currency: 'USD' },
@@ -900,16 +901,14 @@ describe('the connection of an account at Coinbase', () => {
     await account.placeOrder({
       ...market,
       side: 'sell',
-      trigger: stop,
-      otherTrigger: target,
+      trigger: { ...stop, ...target },
     })
     update(word({ order_side: 'SELL', order_type: 'Bracket' }))
     expect(heard).toHaveLength(1)
     expect(heard[0]).toMatchObject({
       type: 'market',
       price: null,
-      trigger: stop,
-      otherTrigger: target,
+      trigger: { ...stop, ...target },
       size: '0.01',
       state: 'open',
     })

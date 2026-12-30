@@ -7,10 +7,10 @@
  * its own.
  */
 
-import type { TroubleKind } from '../errors'
+import type { ErrorKind } from '../errors'
 import type { Refusal } from '../format'
 
-const KINDS: Array<[words: RegExp, kind: TroubleKind]> = [
+const KINDS: Array<[words: RegExp, kind: ErrorKind]> = [
   [
     /^EAPI:Invalid|^EGeneral:Permission|^EAuth:Account|^(ESession:)?Invalid session/,
     'key',
@@ -31,7 +31,7 @@ const KINDS: Array<[words: RegExp, kind: TroubleKind]> = [
   ],
 ]
 
-export const troubleWith = (said: string): TroubleKind =>
+export const troubleWith = (said: string): ErrorKind =>
   KINDS.find(([words]) => words.test(said))?.[1] ?? 'refused'
 
 /** The kind of trouble is for us, the words after it are for people. */

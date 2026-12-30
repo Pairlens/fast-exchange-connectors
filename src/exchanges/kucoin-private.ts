@@ -15,6 +15,7 @@
 import { decimal, divide, writeDecimal } from '../core/decimal'
 import { isEuropean } from '../core/europe'
 import { base64, hmacSha256 } from '../core/hmac'
+import { fitId } from '../core/own-id'
 import { kindOf } from '../core/trigger'
 import {
   HOST,
@@ -27,13 +28,15 @@ import {
 } from './kucoin-shared'
 import type {
   AccountFile,
+  ApiKey,
   Ask,
   News,
   SocketRule,
   Topic,
+  Trigger,
   Where,
 } from '../format'
-import type { Key, OrderState, Trigger } from '../types'
+import type { Broker, Key, OrderState } from '../types'
 import type { Fields, OlderFrame } from './kucoin-shared'
 
 const HOST_EUROPE = 'https://api.kucoin.eu'
@@ -49,10 +52,30 @@ const badge = (key: Key, at: number, words: string) => ({
   passphrase: seal(key, key.passphrase),
 })
 
+/**
+ * The tag it gave somebody, the name that goes with it, and the key that proves
+ * whose tag it is. Coins and futures have a set each.
+ */
+export type KucoinBroker = 'partner' | 'name' | 'key'
+
+const markedBy = (broker: Broker, key: Key, at: number) => ({
+  'KC-API-PARTNER': broker.partner,
+  'KC-API-PARTNER-SIGN': seal(
+    { secret: broker.key },
+    `${at}${broker.partner}${key.apiKey}`,
+  ),
+  'KC-API-PARTNER-VERIFY': 'true',
+  'KC-BROKER-NAME': broker.name,
+})
+
 /** What a key is and how it signs, whichever kind of account it opens. */
-export const common: Pick<AccountFile, 'keyFields' | 'sign' | 'ownId'> = {
+export const common: Pick<
+  AccountFile<ApiKey | 'passphrase', KucoinBroker>,
+  'keyFields' | 'broker' | 'sign' | 'ownId'
+> = {
   keyFields: ['apiKey', 'secret', 'passphrase'],
-  sign: ({ to, method = 'GET', body }, key, at, { region }) => {
+  broker: { fields: ['partner', 'name', 'key'] },
+  sign: ({ to, method = 'GET', body }, key, at, { region, broker }) => {
     const path = to.replace(/^https:\/\/[^/]+/, '')
     const who = badge(key, at, `${method}${path}${body ?? ''}`)
     return {
@@ -67,12 +90,13 @@ export const common: Pick<AccountFile, 'keyFields' | 'sign' | 'ownId'> = {
         'KC-API-TIMESTAMP': who.timestamp,
         'KC-API-PASSPHRASE': who.passphrase,
         'KC-API-KEY-VERSION': '3',
+        ...(broker ? markedBy(broker, key, at) : {}),
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
     }
   },
   // 40 letters, digits, dashes and underscores.
-  ownId: (id) => id.replace(/[^\w-]/g, '').slice(0, 40),
+  ownId: (id) => fitId(id, /^[\w-]{1,40}$/),
 }
 
 /** Reads something of the account. */

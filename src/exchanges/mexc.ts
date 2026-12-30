@@ -23,7 +23,7 @@
  * - A book by request ends after so many levels, and its stream does not.
  */
 
-import { SPAN_MS } from '../format'
+import { TIMEFRAME_MS } from '../format'
 import { mexcAccount, mexcAccountSocket } from './mexc-account'
 import {
   ENVELOPE,
@@ -37,7 +37,14 @@ import {
   socket,
 } from './mexc-shared'
 import type { Packed } from '../core/protobuf'
-import type { Ask, BookNews, ExchangeFile, News, Topic } from '../format'
+import type {
+  ApiKey,
+  Ask,
+  BookNews,
+  ExchangeFile,
+  News,
+  Topic,
+} from '../format'
 import type { Candle, Level, Market, Ticker, Timeframe } from '../types'
 
 type MexcMarket = {
@@ -138,7 +145,7 @@ const day = (raw: MexcDay): Partial<Ticker> => ({
   low24h: above0(raw.lowPrice),
   change24h: inPercent(raw.priceChangePercent),
   volume24h: Number(raw.volume),
-  worth24h: raw.quoteVolume === null ? null : Number(raw.quoteVolume),
+  quoteVolume24h: raw.quoteVolume === null ? null : Number(raw.quoteVolume),
   ts: raw.closeTime,
 })
 
@@ -191,7 +198,7 @@ const dayNews = (raw: Packed, ts: number): Partial<Ticker> => ({
   high24h: above0(raw.text(5)),
   low24h: above0(raw.text(6)),
   // The other way round than one would think.
-  worth24h: Number(raw.text(7)),
+  quoteVolume24h: Number(raw.text(7)),
   volume24h: Number(raw.text(8)),
   ts,
 })
@@ -230,15 +237,16 @@ const ON_SOCKET: Partial<Record<Timeframe, string>> = {
 
 const PER_ASK = 500
 /** The longest month. One of 30 days would leave some of them out. */
-const MONTH_MS = 31 * SPAN_MS['1d']
+const MONTH_MS = 31 * TIMEFRAME_MS['1d']
 
-export const mexc: ExchangeFile = {
+export const mexc: ExchangeFile<ApiKey, 'code'> = {
   id: 'mexc',
   name: 'MEXC',
   kinds: ['spot'],
   // It has nowhere to practise. A paper order is looked over by the real one.
   rest: () => HOST,
-  needsApp: true,
+  // A book begins with an answer of the API there.
+  needsApp: { hears: ['watchTicker'] },
   budget: { weight: 300, perMs: 10_000 },
   sockets: {
     prices: socket(() => 'wss://wbs-api.mexc.com/ws', news),
@@ -284,7 +292,8 @@ export const mexc: ExchangeFile = {
     const about = `/klines?${named(id)}&interval=${mexc.timeframes[every]}`
     const read = (all: Array<MexcCandle>) => all.map(candle)
     if (before === null) return get(`${about}&limit=${limit}`, 1, read)
-    const from = before - limit * (every === '1M' ? MONTH_MS : SPAN_MS[every])
+    const from =
+      before - limit * (every === '1M' ? MONTH_MS : TIMEFRAME_MS[every])
     return get(
       `${about}&startTime=${from}&endTime=${before}&limit=${PER_ASK}`,
       1,

@@ -25,7 +25,7 @@ import type {
   SocketRule,
   Topic,
 } from '../format'
-import type { TroubleKind } from '../errors'
+import type { ErrorKind } from '../errors'
 import type { Candle, Level, Side, Ticker, Timeframe, Trade } from '../types'
 
 export type TradeType = 'SPOT' | 'FUTURES'
@@ -124,7 +124,7 @@ export const price = (raw: KucoinPrice, ts?: number): Partial<Ticker> => ({
   low24h: above0(raw.low),
   change24h: changeOf(raw.lastPrice, raw.open),
   volume24h: Number(raw.baseVolume),
-  worth24h: Number(raw.quoteVolume),
+  quoteVolume24h: Number(raw.quoteVolume),
   ...(raw.markPrice ? { mark: above0(raw.markPrice) } : {}),
   ...(raw.indexPrice ? { index: above0(raw.indexPrice) } : {}),
   ...(ts === undefined ? {} : { ts }),
@@ -434,7 +434,7 @@ export const olderCandle = (raw: OlderCandle): Candle => ({
 
 // No
 
-const KINDS: Array<[kind: TroubleKind, codes: Array<number>]> = [
+const KINDS: Array<[kind: ErrorKind, codes: Array<number>]> = [
   ['key', [400001, 400002, 400003, 400004, 400005, 400006, 400007, 400008]],
   [
     'region',
@@ -455,7 +455,7 @@ const KINDS: Array<[kind: TroubleKind, codes: Array<number>]> = [
     [109990, 111201, 111202, 116204, 230005, 408000, 500000, 503000, 504000],
   ],
 ]
-const KIND_OF = new Map<string, TroubleKind>(
+const KIND_OF = new Map<string, ErrorKind>(
   KINDS.flatMap(([kind, codes]) =>
     codes.map((code) => [String(code), kind] as const),
   ),
@@ -477,7 +477,7 @@ export const HEDGE_MODE =
 
 /** `more` is what its codes mean in one of the two only. */
 export const refusal =
-  (more: Partial<Record<string, TroubleKind>> = {}) =>
+  (more: Partial<Record<string, ErrorKind>> = {}) =>
   (status: number, answer: any): Refusal | null => {
     // Of several things it can do at once it says how each went, and we only
     // ever ask for one.

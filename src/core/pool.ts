@@ -11,7 +11,12 @@
  * dozens of frames hangs up.
  */
 
-import { ExchangeError, isExchangeError, mayPass } from '../errors'
+import {
+  asExchangeError,
+  ExchangeError,
+  isExchangeError,
+  isTemporary,
+} from '../errors'
 import { gunzip, isGzip } from './inflate'
 import { readJson } from './json'
 import { createRequestLimiter } from './limiter'
@@ -24,7 +29,7 @@ import type {
   SocketRule,
   Topic,
 } from '../format'
-import type { TroubleKind } from '../errors'
+import type { ErrorKind } from '../errors'
 import type { Network, SocketMessage } from '../network'
 import type { RequestLimiter } from './limiter'
 
@@ -44,7 +49,7 @@ export type LineState =
    * No connection. The next try is after this long, and `since` is when the
    * last word came in on the old one. 0 when there never was one.
    */
-  | { is: 'waiting'; retryInMs: number; error: unknown; since: number }
+  | { is: 'waiting'; retryInMs: number; error: ExchangeError; since: number }
 
 /** News about a topic. */
 export type Heard = Extract<News, { on: string }>
@@ -67,7 +72,7 @@ export type PoolOptions = {
   /** The time between a ping and its answer. */
   onLatency?: (ms: number) => void
   /** Something that nobody waits for went wrong: a frame nobody could read. */
-  onTrouble?: (error: ExchangeError) => void
+  onError?: (error: ExchangeError) => void
 }
 
 /** One connection and what is asked of it. */
@@ -327,11 +332,18 @@ export class TopicPool {
         onReconnectScheduled: (retryInMs) => {
           // The reason is only known a moment later when a connect failed.
           queueMicrotask(() => {
-            this.failAll(wire.lastError)
+            const error = asExchangeError(
+              wire.lastError,
+              this.opts.exchange,
+              wire.lastError
+                ? 'The exchange could not be reached'
+                : 'The connection to the exchange broke',
+            )
+            this.failAll(error)
             this.tell(wire, {
               is: 'waiting',
               retryInMs,
-              error: wire.lastError,
+              error,
               since: wire.session.heardAt,
             })
           })
@@ -354,7 +366,7 @@ export class TopicPool {
         wire.kept = null
         return kept
       } catch (error) {
-        if (mayPass(error)) throw error
+        if (isTemporary(error)) throw error
         wire.kept = null
       }
     }
@@ -389,7 +401,7 @@ export class TopicPool {
         },
         (error: unknown) => {
           // It is over, and the way back asks for a new one.
-          if (same && !mayPass(error)) another()
+          if (same && !isTemporary(error)) another()
           else this.keepAddress(wire, address, ADDRESS_RETRY_MS)
         },
       )
@@ -513,7 +525,7 @@ export class TopicPool {
     try {
       news = this.opts.rule.read(parse(data), wire.line)
     } catch (cause) {
-      this.opts.onTrouble?.(
+      this.opts.onError?.(
         new ExchangeError(
           'unreadable',
           this.opts.exchange,
@@ -553,22 +565,14 @@ export class TopicPool {
   }
 
   /** Nobody gets in here with this key. */
-  private refuse(wire: Wire, said: string, kind: TroubleKind): void {
+  private refuse(wire: Wire, said: string, kind: ErrorKind): void {
     for (const on of [...wire.topics.keys()]) {
       wire.session.emit(on, { on, refused: said, kind })
     }
   }
 
-  private failAll(error: unknown): void {
-    const why = isExchangeError(error)
-      ? error
-      : new ExchangeError(
-          'network',
-          this.opts.exchange,
-          'The connection to the exchange broke',
-          { cause: error },
-        )
-    for (const said of [...this.said.values()]) said.fail(why)
+  private failAll(error: ExchangeError): void {
+    for (const said of [...this.said.values()]) said.fail(error)
   }
 
   private isClosed(): ExchangeError {

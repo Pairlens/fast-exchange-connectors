@@ -9,7 +9,7 @@ import type { ExchangeFile } from '../format'
 const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
 const KINDS = { spot: 'coins', perp: 'perpetuals', outcome: 'questions' }
 
-const LIVE = { region: null, paper: false }
+const LIVE = { region: null, paper: false, broker: null }
 
 const rows = readme
   .slice(readme.indexOf('## Exchanges'), readme.indexOf('## Everything'))
@@ -30,15 +30,8 @@ const files = async (path: string): Promise<Array<ExchangeFile>> =>
       typeof value === 'object' && value !== null && 'rest' in value,
   )
 
-/**
- * They let a page read no answer, and still stream to it: a browser asks nobody
- * whether it may listen to a socket. Tried in Chromium on 30 December 2026.
- */
-const STREAMS_TO_PAGES = ['bitfinex', 'kraken-futures', 'kucoin', 'mexc']
-
-function inPage({ needsApp, account }: ExchangeFile, path: string) {
-  if (needsApp)
-    return STREAMS_TO_PAGES.includes(path) ? 'live prices' : 'nothing'
+function inPage({ needsApp, account }: ExchangeFile) {
+  if (needsApp) return needsApp === true ? 'nothing' : 'live prices'
   return account?.needsApp?.(LIVE) ? 'prices' : 'prices and accounts'
 }
 
@@ -63,8 +56,8 @@ describe('The table of exchanges', () => {
         .map((kind) => KINDS[kind])
         .join(', '),
     ).toBe(row.markets)
-    for (const [at, file] of all.entries()) {
-      expect(inPage(file, row.imports[at])).toBe(row.page)
+    for (const file of all) {
+      expect(inPage(file)).toBe(row.page)
       expect(row.practice).toMatch(onPaper(file))
     }
   })

@@ -40,6 +40,7 @@ import { HOST, above0, momentOf, plain, sideOf } from './kucoin-shared'
 import { kucoinUnifiedSpot } from './kucoin-unified'
 import type {
   AccountFile,
+  ApiKey,
   Ask,
   Fill,
   News,
@@ -48,6 +49,7 @@ import type {
 } from '../format'
 import type { Balance } from '../types'
 import type { Fields, OlderFrame } from './kucoin-shared'
+import type { KucoinBroker } from './kucoin-private'
 
 type KucoinOrder = {
   id: string
@@ -288,7 +290,7 @@ function balances(rows: Array<any>): Array<Balance> {
   return [...found.values()]
 }
 
-export const kucoinAccount: AccountFile = {
+export const kucoinAccount: AccountFile<ApiKey | 'passphrase', KucoinBroker> = {
   ...common,
   otherKind: {
     is: isUnified,

@@ -36,7 +36,15 @@ import {
   sideOf,
   troubleWith,
 } from './bitfinex-shared'
-import type { Ask, BookNews, ExchangeFile, Line, News, Stream } from '../format'
+import type {
+  ApiKey,
+  Ask,
+  BookNews,
+  ExchangeFile,
+  Line,
+  News,
+  Stream,
+} from '../format'
 import type {
   Book,
   Candle,
@@ -107,7 +115,7 @@ const ticker = (raw: RawTicker, ts?: number): Partial<Ticker> => {
     low24h: above0(low),
     change24h: changeBy * 100,
     volume24h: volume,
-    worth24h: volume * last,
+    quoteVolume24h: volume * last,
     ...(ts === undefined ? {} : { ts }),
   }
 }
@@ -322,12 +330,12 @@ const pairs = (isPaper: boolean): Array<Ask<Array<Market>>> => [
   ),
 ]
 
-export const bitfinex: ExchangeFile = {
+export const bitfinex: ExchangeFile<ApiKey, 'code'> = {
   id: 'bitfinex',
   name: 'Bitfinex',
   kinds: ['spot'],
   rest: () => PRICES,
-  needsApp: true,
+  needsApp: { hears: ['watchTicker', 'watchTrades', 'watchBook'] },
   budget: { weight: 90, perMs: 60_000 },
   refusal,
   sockets: {

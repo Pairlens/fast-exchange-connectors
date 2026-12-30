@@ -19,7 +19,7 @@
  * - A web page may read all of this, and nothing that needs a key.
  */
 
-import { SPAN_MS } from '../format'
+import { TIMEFRAME_MS } from '../format'
 import { gateAccount, gateAccountNews } from './gate-account'
 import {
   above0,
@@ -35,7 +35,7 @@ import {
   theirNameOf,
 } from './gate-shared'
 import type { GateFrame } from './gate-shared'
-import type { ExchangeFile, News, Stream } from '../format'
+import type { ApiKey, ExchangeFile, News, Stream } from '../format'
 import type { Candle, Level, Market, Ticker, Timeframe, Trade } from '../types'
 
 type GatePair = {
@@ -130,7 +130,7 @@ const ticker = (raw: GateTicker): Partial<Ticker> => ({
   low24h: above0(raw.low_24h),
   change24h: Number(raw.change_percentage),
   volume24h: Number(raw.base_volume),
-  worth24h: Number(raw.quote_volume),
+  quoteVolume24h: Number(raw.quote_volume),
 })
 
 const trade = (raw: GateTrade): Trade => ({
@@ -248,7 +248,7 @@ const askTrades = (id: string) =>
     all.map(trade),
   )
 
-export const gate: ExchangeFile = {
+export const gate: ExchangeFile<ApiKey, 'code'> = {
   id: 'gate',
   name: 'Gate',
   kinds: ['spot'],
@@ -303,9 +303,9 @@ export const gate: ExchangeFile = {
   candlesPerAsk: 1_000,
   writesQuiet: true,
   candles: ({ id }, every, { limit, before }) => {
-    const end = before ?? Date.now() + SPAN_MS[every]
-    const first = Date.now() - REACH * SPAN_MS[every]
-    const there = Math.floor((end - first) / SPAN_MS[every])
+    const end = before ?? Date.now() + TIMEFRAME_MS[every]
+    const first = Date.now() - REACH * TIMEFRAME_MS[every]
+    const there = Math.floor((end - first) / TIMEFRAME_MS[every])
     if (there <= 0) return null
     const params = [
       named(id),

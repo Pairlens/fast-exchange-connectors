@@ -20,7 +20,7 @@ You will like it if:
 - **You want to learn one thing, not seventeen.** A book, a candle, an order and an error look the same at Kraken as they do at Hyperliquid. Change the exchange and keep your code.
 - **You are tired of looking after connections.** A lost update, a dead line, a laptop that slept: the library notices, repairs the book, fetches the missing candles and carries on.
 - **You want to know what leaves.** Your order goes from your program straight to the exchange, the way you wrote it. No server of ours, no broker code, no fee.
-- **You count kilobytes.** You load the exchanges you import and no others: about 45 KB for one, about 115 KB for all of them (brotli).
+- **You count kilobytes.** You load the exchanges you import and no others: about 46 KB for one, about 118 KB for all of them (brotli).
 - **You read what you run.** An exchange is one file for its prices and one for its accounts. Neither opens a connection, starts a timer or remembers anything.
 
 ## Installation
@@ -81,7 +81,7 @@ const account = practice.connect({
 })
 
 const answer = await account.placeOrder({
-  id: 'order1',
+  clientOrderId: 'order1',
   mode: 'paper',
   market: { base: 'BTC', quote: 'USDT' },
   side: 'buy',
@@ -143,8 +143,7 @@ Fifteen exchanges and two prediction markets. Each has an address of its own to 
 |   <img src="docs/assets/logos/kalshi.webp" alt="" width="20" align="center" />    | Kalshi      | `kalshi`                     | questions         | nothing                 | its demo site                              |
 |   <img src="docs/assets/logos/kraken.webp" alt="" width="20" align="center" />    | Kraken      | `kraken`                     | coins             | prices                  | looks an order over                        |
 |                                                                                   |             | `kraken-futures`             | perpetuals        | live prices [1]         | looks an order over                        |
-|   <img src="docs/assets/logos/kucoin.webp" alt="" width="20" align="center" />    | KuCoin      | `kucoin`                     | coins             | live prices [1]         | looks an order over, classic accounts only |
-|                                                                                   |             | `kucoin-futures`             | perpetuals        | nothing                 | looks an order over, classic accounts only |
+|   <img src="docs/assets/logos/kucoin.webp" alt="" width="20" align="center" />    | KuCoin      | `kucoin`, `kucoin-futures`   | coins, perpetuals | live prices [1]         | looks an order over, classic accounts only |
 |    <img src="docs/assets/logos/mexc.webp" alt="" width="20" align="center" />     | MEXC        | `mexc`                       | coins             | live prices [1]         | looks an order over                        |
 |     <img src="docs/assets/logos/okx.webp" alt="" width="20" align="center" />     | OKX         | `okx`                        | coins, perpetuals | prices and accounts [3] | its demo account                           |
 | <img src="docs/assets/logos/polymarket.webp" alt="" width="20" align="center" />  | Polymarket  | `polymarket`                 | questions         | prices and accounts     | not possible                               |
@@ -158,29 +157,30 @@ Fifteen exchanges and two prediction markets. Each has an address of its own to 
 
 ## Everything it does
 
-| Of an exchange                                                 |                                                   |
-| -------------------------------------------------------------- | ------------------------------------------------- |
-| `markets`, `market`, `events`                                  | what it lists, with the steps of prices and sizes |
-| `candles`, `ticker`, `tickers`, `book`, `trades`               | asked once                                        |
-| `fundings`, `pastFundings`, `openInterest`, `pastOpenInterest` | of perpetuals                                     |
-| `watchCandles`, `watchTicker`, `watchTrades`, `watchBook`      | live, until you call what they return             |
-| `connect`                                                      | gives you somebody's account                      |
+| Of an exchange                                                         |                                                   |
+| ---------------------------------------------------------------------- | ------------------------------------------------- |
+| `markets`, `market`, `events`                                          | what it lists, with the steps of prices and sizes |
+| `candles`, `ticker`, `tickers`, `book`, `trades`                       | asked once                                        |
+| `fundingRates`, `pastFundingRates`, `openInterest`, `pastOpenInterest` | of perpetuals                                     |
+| `watchCandles`, `watchTicker`, `watchTrades`, `watchBook`              | live, until you call what they return             |
+| `connect`                                                              | gives you somebody's account                      |
 
 | Of an account                                      |                                                                            |
 | -------------------------------------------------- | -------------------------------------------------------------------------- |
 | `check`                                            | a sentence when this key cannot trade                                      |
+| `checkOrder`                                       | a sentence when this order could not leave                                 |
 | `placeOrder`, `cancelOrder`                        | market and limit orders, stops, targets, exits that go along with an order |
 | `order`, `openOrders`, `pastOrders`                | what became of them                                                        |
 | `balances`, `positions`, `leverage`, `setLeverage` | what is in it                                                              |
 | `watchOrders`, `watchBalances`                     | live                                                                       |
 
-What an exchange does not have is an error too, and it says what is missing. Nothing is made up instead. The types carry the rest of the documentation: rest on a name in your editor.
+What an exchange does not have is an error too, and it says what is missing. Nothing is made up instead. `exchange.has` says it beforehand, also what a web page gets: `if (exchange.has.fundingRates) …`. The types carry the rest of the documentation: rest on a name in your editor.
 
 ## What it promises
 
 <a href="https://pairlens.finance/connectors"><img src="docs/assets/nothing-added.svg" alt="What do you add to my orders? We add nothing to your orders. On the left an order as you write it, on the right the message OKX gets: market, mode, side, size, type, your id and price, and nothing else" width="100%" /></a>
 
-- **Nothing is added to your orders.** No broker code, no referral and no fee of ours. Tests read what leaves.
+- **Nothing is added to your orders.** No broker code, no referral and no fee of ours. Tests read what leaves. Only you can add something, [a code of your own](#a-broker-code-of-your-own).
 - **An order says everything, or it does not leave.** Paper or live, coins or contracts or money, market or limit. Nothing is guessed and nothing is rounded. `fitPrice` and `fitSize` round for you when you ask them to, before the order.
 - **Prices and sizes are text.** A computer's 0.1 + 0.2 has no place in an order.
 - **Your key stays with you.** It signs, and it is in no message, no error and no address.
@@ -189,9 +189,19 @@ What an exchange does not have is an error too, and it says what is missing. Not
 - **Sizes are in coins**, also where an exchange counts in contracts.
 - **You own the network.** Hand in your own `fetch` and sockets, for a proxy, a recording or a desktop app.
 
+### A broker code of your own
+
+If you have a deal with an exchange, your orders can say that they come from you. This is off until you set it, and there is no code of ours in here.
+
+```ts
+const exchange = createExchange(okx, { broker: { code: 'YOURCODE' } })
+```
+
+Eleven exchanges have a way to mark an order. [Marking orders as yours](docs/brokers.md) says what each of them takes, and what it means for the people who trade.
+
 ## Yours is missing?
 
-An exchange is one file for its prices and one for its accounts, and both only say how its messages are spelled. Hyperliquid's are about 330 and 480 lines, OKX's 480 and 620. Connections, books, candles and what happens after a cut are written once, in the core, so a fix there is a fix for all of them. Most of the work of adding one is reading its documentation, and [Adding an exchange](docs/adding-an-exchange.md) takes you through the rest.
+An exchange is one file for its prices and one for its accounts, and both only say how its messages are spelled. Most are a few hundred lines long. Connections, books, candles and what happens after a cut are written once, in the core, so a fix there is a fix for all of them. Most of the work of adding one is reading its documentation, and [Adding an exchange](docs/adding-an-exchange.md) takes you through the rest.
 
 ## Working on it
 

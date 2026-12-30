@@ -153,11 +153,11 @@ describe('an order of ours', () => {
     expect(heard).toHaveLength(1)
     expect(heard[0]).toMatchObject({
       id: '1',
-      ownId: 'own-1',
+      clientOrderId: 'own-1',
       type: 'market',
       // The worst price somebody would take is not what it was placed at.
       price: null,
-      trigger: { kind: 'stop', price: '9' },
+      trigger: { stop: '9' },
       reduceOnly: true,
       state: 'filled',
     })
@@ -169,7 +169,7 @@ describe('an order of ours', () => {
     at.takeOrders([news({ trigger: null, createdAt: 300, updatedAt: 300 })])
     at.takeOrders([news({ trigger: null, state: 'cancelled' })])
     expect(heard.at(-1)).toMatchObject({
-      trigger: { kind: 'target', price: '12' },
+      trigger: { target: '12' },
       createdAt: 100,
       updatedAt: 300,
     })
@@ -205,8 +205,8 @@ describe('an order that goes on under another number', () => {
     expect(states()).toEqual(['open 0', 'filled 2'])
     expect(heard[1]).toMatchObject({
       id: '1',
-      ownId: 'own-1',
-      trigger: stop,
+      clientOrderId: 'own-1',
+      trigger: { stop: '9' },
       averagePrice: '8.9',
       fee: { amount: '0.01', currency: 'USD' },
     })
@@ -237,7 +237,11 @@ describe('an order that goes on under another number', () => {
     at.takeOrders([became()])
     expect(heard).toHaveLength(1)
     await until(() => heard.length > 1)
-    expect(heard[1]).toMatchObject({ id: '9', ownId: 'theirs', state: 'open' })
+    expect(heard[1]).toMatchObject({
+      id: '9',
+      clientOrderId: 'theirs',
+      state: 'open',
+    })
     // And joins the other one when that comes after all.
     at.takeOrders([linked, became({ state: 'filled', filled: '2' })])
     expect(heard.at(-1)).toMatchObject({ id: '1', state: 'filled' })
@@ -364,7 +368,11 @@ describe('an order that comes back under the same id of ours', () => {
       news({ id: '9', ownId: 'own-1', state: 'filled', filled: '2' }),
     ])
     expect(heard).toHaveLength(2)
-    expect(heard[1]).toMatchObject({ id: '1', trigger: stop, state: 'filled' })
+    expect(heard[1]).toMatchObject({
+      id: '1',
+      trigger: { stop: '9' },
+      state: 'filled',
+    })
   })
 
   it('is another one when the first is over', () => {
@@ -390,7 +398,7 @@ describe('an order placed somewhere else', () => {
     expect(heard).toEqual([])
     await until(() => heard.length > 0)
     expect(lookedUp).toEqual(['1'])
-    expect(heard[0].trigger).toEqual({ kind: 'stop', price: '9' })
+    expect(heard[0].trigger).toEqual({ stop: '9' })
   })
 
   it('is told all the same when the exchange does not know it', async () => {

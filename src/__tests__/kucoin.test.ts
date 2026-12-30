@@ -133,7 +133,7 @@ describe('KuCoin', () => {
       bid: Number(raw.bestBidPrice),
       ask: Number(raw.bestAskPrice),
       volume24h: Number(raw.baseVolume),
-      worth24h: Number(raw.quoteVolume),
+      quoteVolume24h: Number(raw.quoteVolume),
       // Its own number is a part of one, and other exchanges say a percentage.
       change24h: expect.closeTo(Number(raw.priceChangePercent) * 100, 1),
     })
@@ -198,7 +198,7 @@ describe('KuCoin', () => {
       high24h: 49295,
       low24h: 47717.6,
       volume24h: day.vol,
-      worth24h: day.volValue,
+      quoteVolume24h: day.volValue,
       change24h: expect.closeTo((48065.9 / 48951.6 - 1) * 100, 3),
     })
     expect(trades.at(-1)).toEqual({
@@ -312,13 +312,13 @@ describe('KuCoin Futures', () => {
       volume24h: state.volumeOf24h,
       openInterest: expect.closeTo(Number(state.openInterest) / 1_000, 6),
     })
-    const fundings = await exchange.fundings()
-    expect(fundings.find(({ id }) => id === 'XBTUSDTM')).toMatchObject({
+    const fundingRates = await exchange.fundingRates()
+    expect(fundingRates.find(({ id }) => id === 'XBTUSDTM')).toMatchObject({
       rate: state.fundingFeeRate,
       everyHours: 8,
       nextAt: state.nextFundingRateDateTime,
     })
-    expect(await exchange.pastFundings(BTC_PERP, 2)).toEqual(
+    expect(await exchange.pastFundingRates(BTC_PERP, 2)).toEqual(
       futures.rates.data
         .map(({ fundingRate: rate, timepoint: ts }) => ({ rate, ts }))
         .sort((a, b) => a.ts - b.ts),
@@ -351,7 +351,7 @@ describe('KuCoin Futures', () => {
       openInterest: expect.closeTo(11_742.327, 6),
       // Its socket counts each trade once, and all the rest of it twice.
       volume24h: volume * 2,
-      worth24h: turnover * 2,
+      quoteVolume24h: turnover * 2,
     })
   })
 

@@ -21,11 +21,13 @@ import {
   writeDecimal,
 } from './decimal'
 import type { Fill, OrderNews, OrderOut } from '../format'
-import type { AccountOrder, Market } from '../types'
+import type { AccountOrder, Market, StopAndTarget } from '../types'
 import type { Decimal } from './decimal'
 
 export type OrderKeeperOptions = {
   market: (id: string) => Market | null
+  /** What somebody called it. What the exchange has when left out. */
+  nameOf?: (order: Pick<OrderNews, 'id' | 'ownId'>) => string | null
   order: (market: Market, id: string) => Promise<OrderNews | null>
   /** Our last trades. Left out when an order says itself what it filled at. */
   fills?: () => Promise<Array<Fill>>
@@ -109,11 +111,26 @@ export function sumOf(fills: Iterable<Fill>): Sum | null {
   }
 }
 
+/** A stop and a target, the way somebody gave them. */
+function pricesOf({
+  trigger,
+  otherTrigger,
+}: Pick<OrderNews, 'trigger' | 'otherTrigger'>): StopAndTarget | null {
+  if (!trigger) return null
+  const { kind, price } = trigger
+  const other = otherTrigger?.price
+  if (kind === 'stop') {
+    return other ? { stop: price, target: other } : { stop: price }
+  }
+  return other ? { stop: other, target: price } : { target: price }
+}
+
 /** One order out of everything that is known about it. */
 export function wholeOrder(
   news: OrderNews,
   market: Market,
   sum: Sum | null,
+  clientOrderId: string | null = news.ownId ?? null,
 ): AccountOrder {
   const size = coins(news.size ?? '0', market)
   const said = decimal(coins(news.filled ?? '0', market))
@@ -129,13 +146,12 @@ export function wholeOrder(
   const { state = 'open', type = 'limit' } = news
   return {
     id: news.id,
-    ownId: news.ownId ?? null,
+    clientOrderId,
     market,
     side: news.side,
     type,
     price: type === 'limit' ? (news.price ?? null) : null,
-    trigger: news.trigger ?? null,
-    otherTrigger: news.otherTrigger ?? null,
+    trigger: pricesOf(news),
     paired: news.paired ?? false,
     reduceOnly: news.reduceOnly ?? false,
     wholePosition: news.wholePosition ?? false,
@@ -481,7 +497,9 @@ export class OrderKeeper {
 
   private orderOf(kept: Kept): AccountOrder | null {
     const market = this.opts.market(kept.news.marketId)
-    return market && wholeOrder(kept.news, market, sumOf(kept.fills.values()))
+    const sum = sumOf(kept.fills.values())
+    const name = this.opts.nameOf?.(kept.news)
+    return market && wholeOrder(kept.news, market, sum, name)
   }
 
   private review(place: string): void {
@@ -641,7 +659,7 @@ function addFill(kept: Kept, fill: Fill): boolean {
   return true
 }
 
-function forgetFirst(all: Map<string, unknown> | Set<string>): void {
+export function forgetFirst(all: Map<string, unknown> | Set<string>): void {
   all.delete(all.keys().next().value as string)
 }
 

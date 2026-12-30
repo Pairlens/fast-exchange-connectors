@@ -111,7 +111,7 @@ describe('Binance', () => {
       high24h: 49299.99,
       low24h: 47735.6,
       volume24h: 19610.77596,
-      worth24h: 952842884.9370306,
+      quoteVolume24h: 952842884.9370306,
       change24h: -1.5,
       mark: null,
       index: null,
@@ -307,7 +307,7 @@ describe('Binance Futures', () => {
 
   it('has what is paid next, and what was', async () => {
     const { exchange } = perps()
-    const all = await exchange.fundings()
+    const all = await exchange.fundingRates()
     const pepe = futures.marks.find(({ symbol }) => symbol === '1000PEPEUSDT')!
     expect(all.find(({ id }) => id === '1000PEPEUSDT')).toEqual({
       id: '1000PEPEUSDT',
@@ -320,7 +320,7 @@ describe('Binance Futures', () => {
     })
     // One that has an end pays nothing.
     expect(all.find(({ id }) => id.includes('_'))).toBeUndefined()
-    const past = await exchange.pastFundings(BTC_PERP, 3)
+    const past = await exchange.pastFundingRates(BTC_PERP, 3)
     expect(past).toEqual([
       { ts: 1_798_502_400_000, rate: 0.00006914 },
       { ts: 1_798_531_200_000, rate: 0.0001 },

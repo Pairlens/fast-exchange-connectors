@@ -35,7 +35,7 @@ import {
   wholeBook,
 } from './binance-shared'
 import type { BinanceDay } from './binance-shared'
-import type { ExchangeFile, Where } from '../format'
+import type { ApiKey, ExchangeFile, Where } from '../format'
 import type { Market } from '../types'
 
 type BinanceMarket = {
@@ -92,7 +92,7 @@ const lastTrades = (symbol: string) =>
     all.map(trade),
   )
 
-export const binance: ExchangeFile = {
+export const binance: ExchangeFile<ApiKey, 'code'> = {
   id: 'binance',
   name: 'Binance',
   kinds: ['spot'],

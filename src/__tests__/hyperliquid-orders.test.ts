@@ -57,13 +57,13 @@ const said = (...statuses: Array<unknown>) => ({
 })
 
 const base = {
-  id: '0123456789abcdef0123456789abcdef',
+  clientOrderId: '0123456789abcdef0123456789abcdef',
   market: btc,
   side: 'buy',
   size: { coins: '0.0123' },
 }
 const sell = { ...base, side: 'sell', reduceOnly: true }
-const stop = { kind: 'stop', price: '45000' }
+const stop = { stop: '45000' }
 const orders: Record<keyof typeof answers.orders, object> = {
   limit: { ...base, type: 'limit', price: '48000' },
   'limit sell, reduce only': { ...sell, type: 'limit', price: '48000' },
@@ -73,7 +73,7 @@ const orders: Record<keyof typeof answers.orders, object> = {
   target: {
     ...sell,
     type: 'market',
-    trigger: { kind: 'target', price: '52000' },
+    trigger: { target: '52000' },
   },
   'stop limit': { ...sell, type: 'limit', price: '44900', trigger: stop },
   'with exits': {
@@ -121,7 +121,7 @@ describe('a signed request', () => {
       setSystemTime(new Date(answers.at))
       const { cancel, leverage } = answers.actions
       const [{ o }] = cancel.action.cancels
-      expect(await account.cancelOrder(btc, String(o))).toEqual({
+      expect(await account.cancelOrder(btc, { id: String(o) })).toEqual({
         state: 'cancelled',
       })
       sameAs(net.sent.at(-1)!.body, cancel)
@@ -185,7 +185,7 @@ describe('its answer to an order', () => {
     })
     expect(await place(answer)).toMatchObject({
       state: 'accepted',
-      butNot: 'Invalid TP/SL price.',
+      exitsRefused: 'Invalid TP/SL price.',
     })
   })
 })
@@ -274,7 +274,7 @@ describe('an account', () => {
       {
         market: btc,
         side: 'short',
-        size: 0.5,
+        size: '0.5',
         entry: 47930,
         mark: 48000,
         liquidation: 50100.5,
@@ -416,7 +416,7 @@ describe('its messages', () => {
   it('name an order it does not have', async () => {
     const { net, account } = start()
     net.answer('orderStatus', { status: 'unknownOid' })
-    expect(await account.order(btc, { ownId: 'mine' })).toBeNull()
+    expect(await account.order(btc, { clientOrderId: 'mine' })).toBeNull()
     expect(net.sent.at(-1)?.body).toMatch(/"oid":"0x[0-9a-f]{32}"/)
   })
 
@@ -453,13 +453,12 @@ describe('its messages', () => {
     expect(await account.pastOrders()).toEqual([
       {
         id: '7',
-        ownId: null,
+        clientOrderId: null,
         market: btc,
         side: 'sell',
         type: 'market',
         price: null,
-        trigger: { kind: 'stop', price: '45000' },
-        otherTrigger: null,
+        trigger: { stop: '45000' },
         paired: false,
         reduceOnly: true,
         wholePosition: true,

@@ -21,7 +21,14 @@
 
 import { cryptocomAccount, cryptocomAccountSocket } from './cryptocom-account'
 import { above0, homeOf, refusal, socket } from './cryptocom-shared'
-import type { Ask, BookNews, ExchangeFile, News, Stream } from '../format'
+import type {
+  ApiKey,
+  Ask,
+  BookNews,
+  ExchangeFile,
+  News,
+  Stream,
+} from '../format'
 import type { Candle, Level, Market, Ticker, Timeframe, Trade } from '../types'
 
 type Instrument = {
@@ -92,7 +99,7 @@ const ticker = (raw: RawTicker): Partial<Ticker> => ({
   low24h: above0(raw.l),
   change24h: raw.c === null ? null : Number(raw.c) * 100,
   volume24h: Number(raw.v),
-  worth24h: raw.i.endsWith('_USD')
+  quoteVolume24h: raw.i.endsWith('_USD')
     ? Number(raw.vv)
     : Number(raw.v) * Number(raw.a),
   ts: raw.t,
@@ -193,7 +200,7 @@ const prices = socket('market', ({ subscription, channel, data }) =>
   read(subscription, channel, data),
 )
 
-export const cryptocom: ExchangeFile = {
+export const cryptocom: ExchangeFile<ApiKey, 'code'> = {
   id: 'cryptocom',
   name: 'Crypto.com',
   kinds: ['spot'],

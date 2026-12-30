@@ -19,8 +19,8 @@
 import { accountSocket, bybitAccount } from './bybit-account'
 import { get, pages, plain, priceSocket, reads } from './bybit-shared'
 import type { BybitTicker, Fields } from './bybit-shared'
-import type { ExchangeFile } from '../format'
-import type { Funding, Market } from '../types'
+import type { ApiKey, ExchangeFile } from '../format'
+import type { FundingRate, Market } from '../types'
 
 type BybitContract = {
   symbol: string
@@ -80,7 +80,7 @@ const list = (about: Fields) =>
 /** Where nothing else is said. */
 const USUAL_HOURS = 8
 
-function funding(raw: BybitTicker, ts: number): Array<Funding> {
+function funding(raw: BybitTicker, ts: number): Array<FundingRate> {
   // One that ends pays nothing.
   if (!raw.fundingRate) return []
   return [
@@ -96,7 +96,7 @@ function funding(raw: BybitTicker, ts: number): Array<Funding> {
   ]
 }
 
-export const bybitFutures: ExchangeFile = {
+export const bybitFutures: ExchangeFile<ApiKey, 'code'> = {
   ...reads('linear'),
   id: 'bybit-futures',
   name: 'ByBit Futures',
@@ -107,7 +107,7 @@ export const bybitFutures: ExchangeFile = {
   },
   markets: () => [list({}), list({ status: 'PreLaunch' })],
 
-  fundings: () => ({
+  fundingRates: () => ({
     asks: [
       get('/market/tickers', { category: 'linear' }, ({ list: all }, at) =>
         all.flatMap((raw: BybitTicker) => funding(raw, at)),
@@ -115,8 +115,8 @@ export const bybitFutures: ExchangeFile = {
     ],
     read: ([all]) => all,
   }),
-  pastFundingsPerAsk: 200,
-  pastFundings: ({ id }, { limit, before }) =>
+  pastFundingRatesPerAsk: 200,
+  pastFundingRates: ({ id }, { limit, before }) =>
     get(
       '/market/funding/history',
       {

@@ -66,7 +66,7 @@ function start({ wallet = NEWEST.address, privateKey = PRIVATE } = {}) {
 
 const ID = '6d1b345e-2821-40e2-ad83-4ecb18a06876'
 const limit = {
-  id: ID,
+  clientOrderId: ID,
   mode: 'live',
   market: UP,
   side: 'buy',
@@ -204,6 +204,7 @@ describe('an order', () => {
     side: left.order.side.toLowerCase(),
     kind: left.order.signatureType,
     at: Number(left.order.timestamp),
+    builder: left.order.builder,
   })
 
   it('says all there is to say, and signs that', async () => {
@@ -284,7 +285,7 @@ describe('an order', () => {
 
   it('takes no trigger', async () => {
     const { account } = start()
-    const trigger = { price: '0.5', kind: 'stop' }
+    const trigger = { stop: '0.5' }
     expect(
       await account.placeOrder(atMarket({ side: 'sell', trigger })),
     ).toMatchObject({ state: 'refused' })
@@ -419,6 +420,7 @@ describe('what became of an order', () => {
         side: 'buy',
         kind: left.order.signatureType,
         at: Number(left.order.timestamp),
+        builder: left.order.builder,
       },
       domainOf({ own: { isNewer: true } }),
     )
@@ -461,7 +463,7 @@ describe('what became of an order', () => {
   it('can be taken back', async () => {
     const { net, account, sent } = start()
     net.answer('/order', { canceled: ['0xa'], not_canceled: {} })
-    expect(await account.cancelOrder(UP, '0xa')).toMatchObject({
+    expect(await account.cancelOrder(UP, { id: '0xa' })).toMatchObject({
       state: 'cancelled',
     })
     const [{ method, body }] = sent('/order')
@@ -594,7 +596,7 @@ describe('what an account has', () => {
     const { net, account } = start()
     const row = {
       token_id: UP_ID,
-      current_size: 395.65,
+      current_size: '395.65',
       avg_price: 0.82,
       entry_cost_usdc: 324.443,
       current_price: 0.825,
@@ -614,7 +616,7 @@ describe('what an account has', () => {
     expect(all.map(({ market }) => market.id)).toEqual([UP_ID, YES_ID])
     expect(all[0]).toMatchObject({
       side: 'long',
-      size: 395.65,
+      size: '395.65',
       entry: 0.82,
       mark: 0.825,
       worth: 326.4112,

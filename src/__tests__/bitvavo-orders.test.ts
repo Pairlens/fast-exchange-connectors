@@ -99,7 +99,7 @@ function about(said: Said) {
 }
 
 const limit = {
-  id: ID,
+  clientOrderId: ID,
   mode: 'live',
   market: btc,
   side: 'buy',
@@ -108,8 +108,8 @@ const limit = {
   size: { coins: '0.01' },
 } as const
 const { price: _, ...market } = { ...limit, type: 'market' } as const
-const stop = { kind: 'stop', price: '38000' } as const
-const target = { kind: 'target', price: '50000' } as const
+const stop = { stop: '38000' } as const
+const target = { target: '50000' } as const
 
 /** An order as its manual shows one. */
 const row = (more: object = {}) => ({
@@ -308,7 +308,7 @@ describe('an order at Bitvavo', () => {
     const said = bitvavoAccountSocket.signIn?.(
       { apiKey: 'bitvavo', secret: 'bitvavo' },
       1548175200641,
-      { region: null, paper: false },
+      { region: null, paper: false, broker: null },
     )
     expect(JSON.parse(said as string)).toEqual({
       action: 'authenticate',
@@ -320,7 +320,7 @@ describe('an order at Bitvavo', () => {
   })
 
   it('has an id of the form it wants, always the same for the same', () => {
-    const { ownId } = bitvavoAccount
+    const ownId = (id: string) => bitvavoAccount.ownId(id, null)
     expect(ownId(ID)).toBe(ID)
     expect(ownId(ID.replaceAll('-', '').toUpperCase())).toBe(ID)
     const made = ownId('my-order')
@@ -408,7 +408,7 @@ describe('an account at Bitvavo', () => {
       filled,
       {
         id: ORDER,
-        ownId: ID,
+        clientOrderId: ID,
         state: 'filled',
         type: 'limit',
         side: 'buy',
@@ -479,7 +479,7 @@ describe('an account at Bitvavo', () => {
 
   it('has no order that it does not know', async () => {
     const { account } = start()
-    expect(await account.order(btc, { ownId: ID })).toBeNull()
+    expect(await account.order(btc, { clientOrderId: ID })).toBeNull()
   })
 
   it('lists what is open, and tells a stop from a target', async () => {
@@ -507,11 +507,11 @@ describe('an account at Bitvavo', () => {
     expect(by.get('stop')).toMatchObject({ trigger: stop, state: 'open' })
     expect(by.get('target')).toMatchObject({ trigger: target })
     expect(by.get('buys')).toMatchObject({
-      trigger: { kind: 'stop', price: '50000' },
+      trigger: { stop: '50000' },
     })
     expect(by.get('named')).toMatchObject({
       market: { id: 'ETH-EUR' },
-      trigger: { kind: 'target' },
+      trigger: { target: '38000' },
     })
     // Once for each pair, and not where the name says it.
     expect(of('getTickerPrice')).toEqual([{ market: 'BTC-EUR' }])
@@ -537,7 +537,7 @@ describe('an account at Bitvavo', () => {
     const { account, of, given } = start({
       privateCancelOrder: { orderId: ORDER, clientOrderId: ID, operatorId: 1 },
     })
-    expect(await account.cancelOrder(btc, ORDER)).toMatchObject({
+    expect(await account.cancelOrder(btc, { id: ORDER })).toMatchObject({
       state: 'cancelled',
     })
     expect(of('privateCancelOrder')).toEqual([
@@ -545,7 +545,7 @@ describe('an account at Bitvavo', () => {
     ])
     // One that it does not know any more is over.
     given.privateCancelOrder = unknown
-    expect(await account.cancelOrder(btc, '77')).toMatchObject({
+    expect(await account.cancelOrder(btc, { id: '77' })).toMatchObject({
       state: 'refused',
       error: { message: 'Bitvavo has no such open order' },
     })
@@ -638,7 +638,7 @@ describe('what an account at Bitvavo hears', () => {
     ])
     expect(orders.at(-1)).toMatchObject({
       id: ORDER,
-      ownId: ID,
+      clientOrderId: ID,
       state: 'filled',
       filled: '0.01',
       averagePrice: '39999',

@@ -40,6 +40,23 @@ export type Network = {
 
 const OPEN_TIMEOUT_MS = 10_000
 
+/**
+ * A page, or a worker of one: what may be read is the same in both. A server
+ * that has workers too, such as Deno, has no address of its own in them.
+ */
+function inBrowser(): boolean {
+  if (typeof document !== 'undefined') return true
+  const { WorkerGlobalScope: Scope, location } = globalThis as {
+    WorkerGlobalScope?: new () => object
+    location?: { origin?: string }
+  }
+  return (
+    typeof Scope === 'function' &&
+    globalThis instanceof Scope &&
+    !!location?.origin?.startsWith('http')
+  )
+}
+
 /** What a browser, Bun, Deno or Node 22 and later have built in. */
 export const webNetwork: Network = {
   fetch: (url, init) => globalThis.fetch(url, init),
@@ -79,5 +96,5 @@ export const webNetwork: Network = {
       socket.onerror = (event) => events.onError?.(event)
     }),
   wake: wakeMonitor,
-  isWebPage: typeof document !== 'undefined',
+  isWebPage: inBrowser(),
 }

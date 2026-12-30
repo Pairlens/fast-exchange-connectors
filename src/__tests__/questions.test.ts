@@ -372,7 +372,7 @@ describe('several questions at once', () => {
 
 describe('an order for an outcome', () => {
   const order = {
-    id: '1',
+    clientOrderId: '1',
     mode: 'live',
     market: { outcome: 'rain' },
     side: 'buy',

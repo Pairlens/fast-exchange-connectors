@@ -18,12 +18,12 @@
  * - Bitget EU is an exchange of its own, with other keys.
  */
 
-import { SPAN_MS } from '../format'
+import { TIMEFRAME_MS } from '../format'
 import { bitgetAccount, bitgetAccountNews } from './bitget-account'
 import { bitgetUnifiedNews } from './bitget-unified'
 import { above0, get, nameOf, ownOf, refusal, socket } from './bitget-shared'
 import type { Arg, Own } from './bitget-shared'
-import type { BookNews, ExchangeFile, Folds, Stream } from '../format'
+import type { ApiKey, BookNews, ExchangeFile, Folds, Stream } from '../format'
 import type { Candle, Level, Market, Ticker, Timeframe, Trade } from '../types'
 
 type BitgetMarket = {
@@ -119,7 +119,7 @@ const ticker = (raw: BitgetTicker): Partial<Ticker> => ({
   low24h: above0(raw.lowPrice24h),
   change24h: Number(raw.price24hPcnt) * 100,
   volume24h: Number(raw.volume24h),
-  worth24h: Number(raw.turnover24h),
+  quoteVolume24h: Number(raw.turnover24h),
   ...(raw.ts ? { ts: Number(raw.ts) } : {}),
 })
 
@@ -228,7 +228,7 @@ const askTrades = (id: string) =>
     (all: Array<BitgetTrade>) => all.map(trade),
   )
 
-export const bitget: ExchangeFile = {
+export const bitget: ExchangeFile<ApiKey | 'passphrase', 'code'> = {
   id: 'bitget',
   name: 'Bitget',
   kinds: ['spot'],
@@ -292,7 +292,7 @@ export const bitget: ExchangeFile = {
   timeframes: TIMEFRAMES,
   folds: { '3m': '1m', '2h': '1h', '8h': '4h' },
   foldsOf: (of) => (isShare(of) ? OF_A_SHARE : undefined),
-  daysBegin: 16 * SPAN_MS['1h'],
+  daysBegin: 16 * TIMEFRAME_MS['1h'],
   candlesPerAsk: (every, before) =>
     before === null ? (NEWEST[every] ?? 1_000) : 200,
   writesQuiet: (of) => !isShare(of),
@@ -301,7 +301,7 @@ export const bitget: ExchangeFile = {
     const read = (all: Array<BitgetRow>) => all.map(row)
     if (before === null) return get(`${CANDLES}/candles`, about, read)
     // The last one that began before then ends less than a candle after it.
-    const endTime = before + SPAN_MS[every] - 1
+    const endTime = before + TIMEFRAME_MS[every] - 1
     return get(`${CANDLES}/history-candles`, { ...about, endTime }, read)
   },
   watchCandles: ({ id }, every) => {

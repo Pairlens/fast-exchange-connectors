@@ -5,7 +5,7 @@ import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'bun:test'
 import { createExchange } from '../core/exchange'
 import { htx } from '../exchanges/htx'
-import { SPAN_MS } from '../format'
+import { TIMEFRAME_MS } from '../format'
 import books from './frames/htx-book.json'
 import practice from './frames/htx-practice.json'
 import reads from './frames/htx-reads.json'
@@ -20,7 +20,7 @@ afterEach(() => open?.close())
 
 const API = 'https://api.htx.com'
 const BTC = { base: 'BTC', quote: 'USDT' }
-const HOUR = SPAN_MS['1h']
+const HOUR = TIMEFRAME_MS['1h']
 
 function start({ paper = false, isWebPage = false } = {}) {
   const net = new FakeNet()
@@ -119,7 +119,7 @@ describe('HTX', () => {
       high24h: tick.high,
       low24h: tick.low,
       volume24h: tick.amount,
-      worth24h: tick.vol,
+      quoteVolume24h: tick.vol,
       ts,
     })
     expect(ticker.change24h).toBeCloseTo((tick.close / tick.open - 1) * 100)
@@ -224,7 +224,7 @@ describe('HTX', () => {
       bid: Number(raw.bidPx),
       ask: Number(raw.askPx),
       volume24h: Number(raw.vol24h),
-      worth24h: Number(raw.volCcy24h),
+      quoteVolume24h: Number(raw.volCcy24h),
       ts: Math.floor(Number(raw.ts) / 1_000),
     })
     net.socket.says(

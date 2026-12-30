@@ -19,20 +19,14 @@
  *   history for two days.
  */
 
+import { fitId } from '../core/own-id'
 import { decimal, divide, plus, writeDecimal } from '../core/decimal'
 import { kindOf } from '../core/trigger'
-import {
-  above0,
-  act,
-  common,
-  get,
-  lettersOf,
-  plain,
-  signed,
-} from './htx-shared'
+import { above0, act, common, get, plain, signed } from './htx-shared'
 import { htxUnified } from './htx-unified'
 import type {
   AccountFile,
+  ApiKey,
   Ask,
   Asks,
   Fill,
@@ -425,7 +419,7 @@ const FAR = 0.05
 
 const MOST = 500
 
-export const htxAccount: AccountFile = {
+export const htxAccount: AccountFile<ApiKey, never> = {
   ...common,
   otherKind: { is: ({ paper }) => paper, file: htxUnified },
   about: [
@@ -459,7 +453,7 @@ export const htxAccount: AccountFile = {
         : 'This key may only look. Trading needs the permission "Trade"',
   }),
 
-  ownId: (id) => lettersOf(id, /^[\w-]+$/, 64),
+  ownId: (id) => fitId(id, /^[\w-]{1,64}$/),
   worstPrice: { market: FAR, trigger: FAR, for: isMadeUp },
   takesMoney: ({ type, side }) => type === 'market' && side === 'buy',
   triggersByPrice: true,

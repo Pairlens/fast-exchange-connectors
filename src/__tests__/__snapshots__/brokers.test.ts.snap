@@ -1,0 +1,1093 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`an order of nobody says to Binance what it is, and nothing of who sent it 1`] = `
+{
+  "limit": [
+    "header.X-MBX-APIKEY",
+    "query.newClientOrderId",
+    "query.newOrderRespType",
+    "query.price",
+    "query.quantity",
+    "query.recvWindow",
+    "query.side",
+    "query.signature",
+    "query.symbol",
+    "query.timeInForce",
+    "query.timestamp",
+    "query.type",
+  ],
+  "market": [
+    "header.X-MBX-APIKEY",
+    "query.newClientOrderId",
+    "query.newOrderRespType",
+    "query.quantity",
+    "query.recvWindow",
+    "query.side",
+    "query.signature",
+    "query.symbol",
+    "query.timestamp",
+    "query.type",
+  ],
+  "stop": [
+    "header.X-MBX-APIKEY",
+    "query.newClientOrderId",
+    "query.newOrderRespType",
+    "query.price",
+    "query.quantity",
+    "query.recvWindow",
+    "query.side",
+    "query.signature",
+    "query.stopPrice",
+    "query.symbol",
+    "query.timeInForce",
+    "query.timestamp",
+    "query.type",
+  ],
+}
+`;
+
+exports[`an order of nobody says to Binance Futures what it is, and nothing of who sent it 1`] = `
+{
+  "limit": [
+    "header.X-MBX-APIKEY",
+    "query.newClientOrderId",
+    "query.newOrderRespType",
+    "query.price",
+    "query.quantity",
+    "query.recvWindow",
+    "query.side",
+    "query.signature",
+    "query.symbol",
+    "query.timeInForce",
+    "query.timestamp",
+    "query.type",
+  ],
+  "market": [
+    "header.X-MBX-APIKEY",
+    "query.newClientOrderId",
+    "query.newOrderRespType",
+    "query.quantity",
+    "query.recvWindow",
+    "query.side",
+    "query.signature",
+    "query.symbol",
+    "query.timestamp",
+    "query.type",
+  ],
+  "stop": [
+    "header.X-MBX-APIKEY",
+    "query.algoType",
+    "query.clientAlgoId",
+    "query.price",
+    "query.quantity",
+    "query.recvWindow",
+    "query.side",
+    "query.signature",
+    "query.symbol",
+    "query.timeInForce",
+    "query.timestamp",
+    "query.triggerPrice",
+    "query.type",
+  ],
+}
+`;
+
+exports[`an order of nobody says to Bitfinex what it is, and nothing of who sent it 1`] = `
+{
+  "limit": [
+    "body.amount",
+    "body.cid",
+    "body.price",
+    "body.symbol",
+    "body.type",
+    "header.Content-Type",
+    "header.bfx-apikey",
+    "header.bfx-nonce",
+    "header.bfx-signature",
+  ],
+  "market": [
+    "body.amount",
+    "body.cid",
+    "body.symbol",
+    "body.type",
+    "header.Content-Type",
+    "header.bfx-apikey",
+    "header.bfx-nonce",
+    "header.bfx-signature",
+  ],
+  "stop": [
+    "body.amount",
+    "body.cid",
+    "body.price",
+    "body.price_aux_limit",
+    "body.symbol",
+    "body.type",
+    "header.Content-Type",
+    "header.bfx-apikey",
+    "header.bfx-nonce",
+    "header.bfx-signature",
+  ],
+}
+`;
+
+exports[`an order of nobody says to Bitget what it is, and nothing of who sent it 1`] = `
+{
+  "limit": [
+    "body.clientOid",
+    "body.force",
+    "body.orderType",
+    "body.price",
+    "body.side",
+    "body.size",
+    "body.symbol",
+    "header.ACCESS-KEY",
+    "header.ACCESS-PASSPHRASE",
+    "header.ACCESS-SIGN",
+    "header.ACCESS-TIMESTAMP",
+    "header.Content-Type",
+    "header.locale",
+  ],
+  "market": [
+    "body.clientOid",
+    "body.force",
+    "body.orderType",
+    "body.price",
+    "body.side",
+    "body.size",
+    "body.symbol",
+    "header.ACCESS-KEY",
+    "header.ACCESS-PASSPHRASE",
+    "header.ACCESS-SIGN",
+    "header.ACCESS-TIMESTAMP",
+    "header.Content-Type",
+    "header.locale",
+  ],
+  "stop": [
+    "body.clientOid",
+    "body.executePrice",
+    "body.orderType",
+    "body.planType",
+    "body.side",
+    "body.size",
+    "body.symbol",
+    "body.triggerPrice",
+    "body.triggerType",
+    "header.ACCESS-KEY",
+    "header.ACCESS-PASSPHRASE",
+    "header.ACCESS-SIGN",
+    "header.ACCESS-TIMESTAMP",
+    "header.Content-Type",
+    "header.locale",
+  ],
+}
+`;
+
+exports[`an order of nobody says to Bitvavo what it is, and nothing of who sent it 1`] = `
+{
+  "limit": [
+    "frame.action",
+    "frame.amount",
+    "frame.clientOrderId",
+    "frame.market",
+    "frame.operatorId",
+    "frame.orderType",
+    "frame.price",
+    "frame.requestId",
+    "frame.side",
+    "frame.timeInForce",
+  ],
+  "market": [
+    "frame.action",
+    "frame.amount",
+    "frame.clientOrderId",
+    "frame.market",
+    "frame.operatorId",
+    "frame.orderType",
+    "frame.requestId",
+    "frame.side",
+  ],
+  "stop": [
+    "frame.action",
+    "frame.amount",
+    "frame.clientOrderId",
+    "frame.market",
+    "frame.operatorId",
+    "frame.orderType",
+    "frame.price",
+    "frame.requestId",
+    "frame.side",
+    "frame.timeInForce",
+    "frame.triggerAmount",
+    "frame.triggerReference",
+    "frame.triggerType",
+  ],
+}
+`;
+
+exports[`an order of nobody says to ByBit what it is, and nothing of who sent it 1`] = `
+{
+  "limit": [
+    "body.category",
+    "body.orderLinkId",
+    "body.orderType",
+    "body.price",
+    "body.qty",
+    "body.side",
+    "body.symbol",
+    "body.timeInForce",
+    "header.Content-Type",
+    "header.X-BAPI-API-KEY",
+    "header.X-BAPI-RECV-WINDOW",
+    "header.X-BAPI-SIGN",
+    "header.X-BAPI-TIMESTAMP",
+  ],
+  "market": [
+    "body.category",
+    "body.marketUnit",
+    "body.orderLinkId",
+    "body.orderType",
+    "body.qty",
+    "body.side",
+    "body.symbol",
+    "header.Content-Type",
+    "header.X-BAPI-API-KEY",
+    "header.X-BAPI-RECV-WINDOW",
+    "header.X-BAPI-SIGN",
+    "header.X-BAPI-TIMESTAMP",
+  ],
+  "stop": [
+    "body.category",
+    "body.orderFilter",
+    "body.orderLinkId",
+    "body.orderType",
+    "body.price",
+    "body.qty",
+    "body.side",
+    "body.symbol",
+    "body.timeInForce",
+    "body.triggerDirection",
+    "body.triggerPrice",
+    "header.Content-Type",
+    "header.X-BAPI-API-KEY",
+    "header.X-BAPI-RECV-WINDOW",
+    "header.X-BAPI-SIGN",
+    "header.X-BAPI-TIMESTAMP",
+  ],
+}
+`;
+
+exports[`an order of nobody says to ByBit Futures what it is, and nothing of who sent it 1`] = `
+{
+  "limit": [
+    "body.category",
+    "body.orderLinkId",
+    "body.orderType",
+    "body.price",
+    "body.qty",
+    "body.side",
+    "body.symbol",
+    "body.timeInForce",
+    "header.Content-Type",
+    "header.X-BAPI-API-KEY",
+    "header.X-BAPI-RECV-WINDOW",
+    "header.X-BAPI-SIGN",
+    "header.X-BAPI-TIMESTAMP",
+  ],
+  "market": [
+    "body.category",
+    "body.orderLinkId",
+    "body.orderType",
+    "body.qty",
+    "body.side",
+    "body.symbol",
+    "header.Content-Type",
+    "header.X-BAPI-API-KEY",
+    "header.X-BAPI-RECV-WINDOW",
+    "header.X-BAPI-SIGN",
+    "header.X-BAPI-TIMESTAMP",
+  ],
+  "stop": [
+    "body.category",
+    "body.orderLinkId",
+    "body.orderType",
+    "body.price",
+    "body.qty",
+    "body.side",
+    "body.symbol",
+    "body.timeInForce",
+    "body.triggerDirection",
+    "body.triggerPrice",
+    "header.Content-Type",
+    "header.X-BAPI-API-KEY",
+    "header.X-BAPI-RECV-WINDOW",
+    "header.X-BAPI-SIGN",
+    "header.X-BAPI-TIMESTAMP",
+  ],
+}
+`;
+
+exports[`an order of nobody says to Coinbase what it is, and nothing of who sent it 1`] = `
+{
+  "limit": [
+    "body.client_order_id",
+    "body.order_configuration.limit_limit_gtc.base_size",
+    "body.order_configuration.limit_limit_gtc.limit_price",
+    "body.order_configuration.limit_limit_gtc.post_only",
+    "body.product_id",
+    "body.side",
+    "header.Authorization",
+    "header.Content-Type",
+  ],
+  "market": [
+    "body.client_order_id",
+    "body.order_configuration.market_market_ioc.base_size",
+    "body.product_id",
+    "body.side",
+    "header.Authorization",
+    "header.Content-Type",
+  ],
+  "stop": [
+    "body.client_order_id",
+    "body.order_configuration.stop_limit_stop_limit_gtc.base_size",
+    "body.order_configuration.stop_limit_stop_limit_gtc.limit_price",
+    "body.order_configuration.stop_limit_stop_limit_gtc.stop_direction",
+    "body.order_configuration.stop_limit_stop_limit_gtc.stop_price",
+    "body.product_id",
+    "body.side",
+    "header.Authorization",
+    "header.Content-Type",
+  ],
+}
+`;
+
+exports[`an order of nobody says to Crypto.com what it is, and nothing of who sent it 1`] = `
+{
+  "limit": [
+    "frame.id",
+    "frame.method",
+    "frame.nonce",
+    "frame.params.client_oid",
+    "frame.params.instrument_name",
+    "frame.params.price",
+    "frame.params.quantity",
+    "frame.params.side",
+    "frame.params.spot_margin",
+    "frame.params.time_in_force",
+    "frame.params.type",
+  ],
+  "market": [
+    "frame.id",
+    "frame.method",
+    "frame.nonce",
+    "frame.params.client_oid",
+    "frame.params.instrument_name",
+    "frame.params.quantity",
+    "frame.params.side",
+    "frame.params.spot_margin",
+    "frame.params.type",
+  ],
+  "stop": [
+    "frame.id",
+    "frame.method",
+    "frame.nonce",
+    "frame.params.client_oid",
+    "frame.params.instrument_name",
+    "frame.params.price",
+    "frame.params.quantity",
+    "frame.params.ref_price",
+    "frame.params.ref_price_type",
+    "frame.params.side",
+    "frame.params.time_in_force",
+    "frame.params.type",
+  ],
+}
+`;
+
+exports[`an order of nobody says to Gate what it is, and nothing of who sent it 1`] = `
+{
+  "limit": [
+    "body.amount",
+    "body.currency_pair",
+    "body.price",
+    "body.side",
+    "body.text",
+    "body.time_in_force",
+    "body.type",
+    "header.Content-Type",
+    "header.KEY",
+    "header.SIGN",
+    "header.Timestamp",
+  ],
+  "market": [
+    "body.amount",
+    "body.currency_pair",
+    "body.price",
+    "body.side",
+    "body.text",
+    "body.time_in_force",
+    "body.type",
+    "header.Content-Type",
+    "header.KEY",
+    "header.SIGN",
+    "header.Timestamp",
+  ],
+  "stop": [
+    "body.market",
+    "body.put.account",
+    "body.put.amount",
+    "body.put.price",
+    "body.put.side",
+    "body.put.time_in_force",
+    "body.put.type",
+    "body.trigger.expiration",
+    "body.trigger.price",
+    "body.trigger.rule",
+    "header.Content-Type",
+    "header.KEY",
+    "header.SIGN",
+    "header.Timestamp",
+  ],
+}
+`;
+
+exports[`an order of nobody says to HTX what it is, and nothing of who sent it 1`] = `
+{
+  "limit": [
+    "body.account-id",
+    "body.amount",
+    "body.client-order-id",
+    "body.price",
+    "body.source",
+    "body.symbol",
+    "body.type",
+    "header.Content-Type",
+    "query.AccessKeyId",
+    "query.Signature",
+    "query.SignatureMethod",
+    "query.SignatureVersion",
+    "query.Timestamp",
+  ],
+  "market": [
+    "body.account-id",
+    "body.amount",
+    "body.client-order-id",
+    "body.price",
+    "body.source",
+    "body.symbol",
+    "body.type",
+    "header.Content-Type",
+    "query.AccessKeyId",
+    "query.Signature",
+    "query.SignatureMethod",
+    "query.SignatureVersion",
+    "query.Timestamp",
+  ],
+  "stop": [
+    "body.accountId",
+    "body.clientOrderId",
+    "body.orderPrice",
+    "body.orderSide",
+    "body.orderSize",
+    "body.orderType",
+    "body.stopPrice",
+    "body.symbol",
+    "body.timeInForce",
+    "header.Content-Type",
+    "query.AccessKeyId",
+    "query.Signature",
+    "query.SignatureMethod",
+    "query.SignatureVersion",
+    "query.Timestamp",
+  ],
+}
+`;
+
+exports[`an order of nobody says to Hyperliquid what it is, and nothing of who sent it 1`] = `
+{
+  "limit": [
+    "body.action.grouping",
+    "body.action.orders.0.a",
+    "body.action.orders.0.b",
+    "body.action.orders.0.c",
+    "body.action.orders.0.p",
+    "body.action.orders.0.r",
+    "body.action.orders.0.s",
+    "body.action.orders.0.t.limit.tif",
+    "body.action.type",
+    "body.nonce",
+    "body.signature.r",
+    "body.signature.s",
+    "body.signature.v",
+    "header.Content-Type",
+  ],
+  "market": [
+    "body.action.grouping",
+    "body.action.orders.0.a",
+    "body.action.orders.0.b",
+    "body.action.orders.0.c",
+    "body.action.orders.0.p",
+    "body.action.orders.0.r",
+    "body.action.orders.0.s",
+    "body.action.orders.0.t.limit.tif",
+    "body.action.type",
+    "body.nonce",
+    "body.signature.r",
+    "body.signature.s",
+    "body.signature.v",
+    "header.Content-Type",
+  ],
+  "stop": [
+    "body.action.grouping",
+    "body.action.orders.0.a",
+    "body.action.orders.0.b",
+    "body.action.orders.0.c",
+    "body.action.orders.0.p",
+    "body.action.orders.0.r",
+    "body.action.orders.0.s",
+    "body.action.orders.0.t.trigger.isMarket",
+    "body.action.orders.0.t.trigger.tpsl",
+    "body.action.orders.0.t.trigger.triggerPx",
+    "body.action.type",
+    "body.nonce",
+    "body.signature.r",
+    "body.signature.s",
+    "body.signature.v",
+    "header.Content-Type",
+  ],
+}
+`;
+
+exports[`an order of nobody says to Kalshi what it is, and nothing of who sent it 1`] = `
+{
+  "limit": [
+    "body.client_order_id",
+    "body.count",
+    "body.price",
+    "body.self_trade_prevention_type",
+    "body.side",
+    "body.ticker",
+    "body.time_in_force",
+    "header.Content-Type",
+    "header.KALSHI-ACCESS-KEY",
+    "header.KALSHI-ACCESS-SIGNATURE",
+    "header.KALSHI-ACCESS-TIMESTAMP",
+  ],
+  "market": null,
+  "stop": null,
+}
+`;
+
+exports[`an order of nobody says to Kraken what it is, and nothing of who sent it 1`] = `
+{
+  "limit": [
+    "body.cl_ord_id",
+    "body.nonce",
+    "body.ordertype",
+    "body.pair",
+    "body.price",
+    "body.type",
+    "body.volume",
+    "header.API-Key",
+    "header.API-Sign",
+    "header.Content-Type",
+  ],
+  "market": [
+    "body.cl_ord_id",
+    "body.nonce",
+    "body.ordertype",
+    "body.pair",
+    "body.type",
+    "body.volume",
+    "header.API-Key",
+    "header.API-Sign",
+    "header.Content-Type",
+  ],
+  "stop": [
+    "body.cl_ord_id",
+    "body.nonce",
+    "body.ordertype",
+    "body.pair",
+    "body.price",
+    "body.price2",
+    "body.trigger",
+    "body.type",
+    "body.volume",
+    "header.API-Key",
+    "header.API-Sign",
+    "header.Content-Type",
+  ],
+}
+`;
+
+exports[`an order of nobody says to Kraken Futures what it is, and nothing of who sent it 1`] = `
+{
+  "limit": [
+    "frame.method",
+    "frame.params.asset_class",
+    "frame.params.cl_ord_id",
+    "frame.params.limit_price",
+    "frame.params.order_qty",
+    "frame.params.order_type",
+    "frame.params.reduce_only",
+    "frame.params.side",
+    "frame.params.symbol",
+    "frame.params.time_in_force",
+    "frame.params.token",
+    "frame.req_id",
+  ],
+  "market": [
+    "frame.method",
+    "frame.params.asset_class",
+    "frame.params.cl_ord_id",
+    "frame.params.order_qty",
+    "frame.params.order_type",
+    "frame.params.reduce_only",
+    "frame.params.side",
+    "frame.params.symbol",
+    "frame.params.token",
+    "frame.req_id",
+  ],
+  "stop": [
+    "frame.method",
+    "frame.params.asset_class",
+    "frame.params.cl_ord_id",
+    "frame.params.limit_price",
+    "frame.params.order_qty",
+    "frame.params.order_type",
+    "frame.params.reduce_only",
+    "frame.params.side",
+    "frame.params.symbol",
+    "frame.params.time_in_force",
+    "frame.params.token",
+    "frame.params.triggers.price",
+    "frame.params.triggers.price_type",
+    "frame.params.triggers.reference",
+    "frame.req_id",
+  ],
+}
+`;
+
+exports[`an order of nobody says to KuCoin what it is, and nothing of who sent it 1`] = `
+{
+  "limit": [
+    "body.clientOid",
+    "body.price",
+    "body.side",
+    "body.size",
+    "body.symbol",
+    "body.type",
+    "header.Content-Type",
+    "header.KC-API-KEY",
+    "header.KC-API-KEY-VERSION",
+    "header.KC-API-PASSPHRASE",
+    "header.KC-API-SIGN",
+    "header.KC-API-TIMESTAMP",
+  ],
+  "market": [
+    "body.clientOid",
+    "body.price",
+    "body.side",
+    "body.size",
+    "body.symbol",
+    "body.type",
+    "header.Content-Type",
+    "header.KC-API-KEY",
+    "header.KC-API-KEY-VERSION",
+    "header.KC-API-PASSPHRASE",
+    "header.KC-API-SIGN",
+    "header.KC-API-TIMESTAMP",
+  ],
+  "stop": [
+    "body.clientOid",
+    "body.price",
+    "body.side",
+    "body.size",
+    "body.stop",
+    "body.stopPrice",
+    "body.symbol",
+    "body.type",
+    "header.Content-Type",
+    "header.KC-API-KEY",
+    "header.KC-API-KEY-VERSION",
+    "header.KC-API-PASSPHRASE",
+    "header.KC-API-SIGN",
+    "header.KC-API-TIMESTAMP",
+  ],
+}
+`;
+
+exports[`an order of nobody says to KuCoin Futures what it is, and nothing of who sent it 1`] = `
+{
+  "limit": [
+    "body.clientOid",
+    "body.marginMode",
+    "body.price",
+    "body.side",
+    "body.size",
+    "body.symbol",
+    "body.type",
+    "header.Content-Type",
+    "header.KC-API-KEY",
+    "header.KC-API-KEY-VERSION",
+    "header.KC-API-PASSPHRASE",
+    "header.KC-API-SIGN",
+    "header.KC-API-TIMESTAMP",
+  ],
+  "market": [
+    "body.clientOid",
+    "body.marginMode",
+    "body.price",
+    "body.side",
+    "body.size",
+    "body.symbol",
+    "body.type",
+    "header.Content-Type",
+    "header.KC-API-KEY",
+    "header.KC-API-KEY-VERSION",
+    "header.KC-API-PASSPHRASE",
+    "header.KC-API-SIGN",
+    "header.KC-API-TIMESTAMP",
+  ],
+  "stop": [
+    "body.clientOid",
+    "body.marginMode",
+    "body.price",
+    "body.side",
+    "body.size",
+    "body.stop",
+    "body.stopPrice",
+    "body.stopPriceType",
+    "body.symbol",
+    "body.type",
+    "header.Content-Type",
+    "header.KC-API-KEY",
+    "header.KC-API-KEY-VERSION",
+    "header.KC-API-PASSPHRASE",
+    "header.KC-API-SIGN",
+    "header.KC-API-TIMESTAMP",
+  ],
+}
+`;
+
+exports[`an order of nobody says to MEXC what it is, and nothing of who sent it 1`] = `
+{
+  "limit": [
+    "header.Content-Type",
+    "header.X-MEXC-APIKEY",
+    "query.newClientOrderId",
+    "query.price",
+    "query.quantity",
+    "query.recvWindow",
+    "query.side",
+    "query.signature",
+    "query.symbol",
+    "query.timestamp",
+    "query.type",
+  ],
+  "market": [
+    "header.Content-Type",
+    "header.X-MEXC-APIKEY",
+    "query.newClientOrderId",
+    "query.price",
+    "query.quantity",
+    "query.recvWindow",
+    "query.side",
+    "query.signature",
+    "query.symbol",
+    "query.timestamp",
+    "query.type",
+  ],
+  "stop": null,
+}
+`;
+
+exports[`an order of nobody says to OKX what it is, and nothing of who sent it 1`] = `
+{
+  "limit": [
+    "body.clOrdId",
+    "body.instId",
+    "body.ordType",
+    "body.px",
+    "body.side",
+    "body.sz",
+    "body.tdMode",
+    "header.Content-Type",
+    "header.OK-ACCESS-KEY",
+    "header.OK-ACCESS-PASSPHRASE",
+    "header.OK-ACCESS-SIGN",
+    "header.OK-ACCESS-TIMESTAMP",
+  ],
+  "market": [
+    "body.clOrdId",
+    "body.instId",
+    "body.ordType",
+    "body.side",
+    "body.sz",
+    "body.tdMode",
+    "body.tgtCcy",
+    "header.Content-Type",
+    "header.OK-ACCESS-KEY",
+    "header.OK-ACCESS-PASSPHRASE",
+    "header.OK-ACCESS-SIGN",
+    "header.OK-ACCESS-TIMESTAMP",
+  ],
+  "stop": [
+    "body.algoClOrdId",
+    "body.instId",
+    "body.ordType",
+    "body.side",
+    "body.slOrdPx",
+    "body.slTriggerPx",
+    "body.sz",
+    "body.tdMode",
+    "header.Content-Type",
+    "header.OK-ACCESS-KEY",
+    "header.OK-ACCESS-PASSPHRASE",
+    "header.OK-ACCESS-SIGN",
+    "header.OK-ACCESS-TIMESTAMP",
+  ],
+}
+`;
+
+exports[`an order of nobody says to Polymarket what it is, and nothing of who sent it 1`] = `
+{
+  "limit": [
+    "body.deferExec",
+    "body.order.builder",
+    "body.order.expiration",
+    "body.order.maker",
+    "body.order.makerAmount",
+    "body.order.metadata",
+    "body.order.salt",
+    "body.order.side",
+    "body.order.signature",
+    "body.order.signatureType",
+    "body.order.signer",
+    "body.order.takerAmount",
+    "body.order.timestamp",
+    "body.order.tokenId",
+    "body.orderType",
+    "body.owner",
+    "header.Content-Type",
+    "header.POLY_ADDRESS",
+    "header.POLY_API_KEY",
+    "header.POLY_PASSPHRASE",
+    "header.POLY_SIGNATURE",
+    "header.POLY_TIMESTAMP",
+  ],
+  "market": [
+    "body.deferExec",
+    "body.order.builder",
+    "body.order.expiration",
+    "body.order.maker",
+    "body.order.makerAmount",
+    "body.order.metadata",
+    "body.order.salt",
+    "body.order.side",
+    "body.order.signature",
+    "body.order.signatureType",
+    "body.order.signer",
+    "body.order.takerAmount",
+    "body.order.timestamp",
+    "body.order.tokenId",
+    "body.orderType",
+    "body.owner",
+    "header.Content-Type",
+    "header.POLY_ADDRESS",
+    "header.POLY_API_KEY",
+    "header.POLY_PASSPHRASE",
+    "header.POLY_SIGNATURE",
+    "header.POLY_TIMESTAMP",
+  ],
+  "stop": null,
+}
+`;
+
+exports[`an order of nobody says to Upbit what it is, and nothing of who sent it 1`] = `
+{
+  "limit": [
+    "body.identifier",
+    "body.market",
+    "body.ord_type",
+    "body.price",
+    "body.side",
+    "body.volume",
+    "header.Authorization",
+    "header.Content-Type",
+  ],
+  "market": [
+    "body.identifier",
+    "body.market",
+    "body.ord_type",
+    "body.price",
+    "body.side",
+    "body.time_in_force",
+    "body.volume",
+    "header.Authorization",
+    "header.Content-Type",
+  ],
+  "stop": null,
+}
+`;
+
+exports[`an order with a mark is written down as it leaves for Binance 1`] = `
+{
+  "limit": {
+    "query.newClientOrderId": "x-CODE120c36552e99ca6dc25ef50593de",
+  },
+  "stop": {
+    "query.newClientOrderId": "x-CODE120c36552e99ca6dc25ef50593de",
+  },
+}
+`;
+
+exports[`an order with a mark is written down as it leaves for Binance Futures 1`] = `
+{
+  "limit": {
+    "query.newClientOrderId": "x-CODE120c36552e99ca6dc25ef50593de",
+  },
+  "stop": {
+    "query.clientAlgoId": "x-CODE120c36552e99ca6dc25ef50593de",
+  },
+}
+`;
+
+exports[`an order with a mark is written down as it leaves for Bitfinex 1`] = `
+{
+  "limit": {
+    "body.meta.aff_code": "CODE12",
+  },
+  "stop": {
+    "body.meta.aff_code": "CODE12",
+  },
+}
+`;
+
+exports[`an order with a mark is written down as it leaves for Bitget 1`] = `
+{
+  "limit": {
+    "header.X-CHANNEL-API-CODE": "CODE12",
+  },
+  "stop": {
+    "header.X-CHANNEL-API-CODE": "CODE12",
+  },
+}
+`;
+
+exports[`an order with a mark is written down as it leaves for ByBit 1`] = `
+{
+  "limit": {
+    "header.X-Referer": "CODE12",
+  },
+  "stop": {
+    "header.X-Referer": "CODE12",
+  },
+}
+`;
+
+exports[`an order with a mark is written down as it leaves for ByBit Futures 1`] = `
+{
+  "limit": {
+    "header.X-Referer": "CODE12",
+  },
+  "stop": {
+    "header.X-Referer": "CODE12",
+  },
+}
+`;
+
+exports[`an order with a mark is written down as it leaves for Crypto.com 1`] = `
+{
+  "limit": {
+    "frame.params.broker_id": "CODE12",
+  },
+  "stop": {},
+}
+`;
+
+exports[`an order with a mark is written down as it leaves for Gate 1`] = `
+{
+  "limit": {
+    "header.X-Gate-Channel-Id": "CODE12",
+  },
+  "stop": {
+    "header.X-Gate-Channel-Id": "CODE12",
+  },
+}
+`;
+
+exports[`an order with a mark is written down as it leaves for Hyperliquid 1`] = `
+{
+  "limit": {
+    "body.action.builder.b": "0xabababababababababababababababababababab",
+    "body.action.builder.f": 25,
+  },
+  "stop": {
+    "body.action.builder.b": "0xabababababababababababababababababababab",
+    "body.action.builder.f": 25,
+  },
+}
+`;
+
+exports[`an order with a mark is written down as it leaves for KuCoin 1`] = `
+{
+  "limit": {
+    "header.KC-API-PARTNER": "PARTNER",
+    "header.KC-API-PARTNER-SIGN": "rOZhjkRkfQAQu1eYfT/fluyLlWhdHxiE0/OUnnPKOow=",
+    "header.KC-API-PARTNER-VERIFY": "true",
+    "header.KC-BROKER-NAME": "NAME",
+  },
+  "stop": {
+    "header.KC-API-PARTNER": "PARTNER",
+    "header.KC-API-PARTNER-SIGN": "rOZhjkRkfQAQu1eYfT/fluyLlWhdHxiE0/OUnnPKOow=",
+    "header.KC-API-PARTNER-VERIFY": "true",
+    "header.KC-BROKER-NAME": "NAME",
+  },
+}
+`;
+
+exports[`an order with a mark is written down as it leaves for KuCoin Futures 1`] = `
+{
+  "limit": {
+    "header.KC-API-PARTNER": "PARTNER",
+    "header.KC-API-PARTNER-SIGN": "rOZhjkRkfQAQu1eYfT/fluyLlWhdHxiE0/OUnnPKOow=",
+    "header.KC-API-PARTNER-VERIFY": "true",
+    "header.KC-BROKER-NAME": "NAME",
+  },
+  "stop": {
+    "header.KC-API-PARTNER": "PARTNER",
+    "header.KC-API-PARTNER-SIGN": "rOZhjkRkfQAQu1eYfT/fluyLlWhdHxiE0/OUnnPKOow=",
+    "header.KC-API-PARTNER-VERIFY": "true",
+    "header.KC-BROKER-NAME": "NAME",
+  },
+}
+`;
+
+exports[`an order with a mark is written down as it leaves for MEXC 1`] = `
+{
+  "limit": {
+    "header.source": "CODE12",
+  },
+  "stop": null,
+}
+`;
+
+exports[`an order with a mark is written down as it leaves for OKX 1`] = `
+{
+  "limit": {
+    "body.tag": "CODE12",
+  },
+  "stop": {
+    "body.tag": "CODE12",
+  },
+}
+`;
+
+exports[`an order with a mark is written down as it leaves for Polymarket 1`] = `
+{
+  "limit": {
+    "body.order.builder": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+  },
+  "stop": null,
+}
+`;

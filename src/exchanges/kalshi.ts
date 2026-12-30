@@ -24,7 +24,7 @@
  */
 
 import { compare, decimal } from '../core/decimal'
-import { SPAN_MS } from '../format'
+import { TIMEFRAME_MS } from '../format'
 import { kalshiAccount } from './kalshi-account'
 import {
   above0,
@@ -36,7 +36,7 @@ import {
   refusal,
   withoutNo,
 } from './kalshi-shared'
-import type { Ask, Asks, ExchangeFile, Page } from '../format'
+import type { ApiKey, Ask, Asks, ExchangeFile, Page } from '../format'
 import type {
   Candle,
   EventsWanted,
@@ -355,9 +355,9 @@ function told(
     startsAt: null,
     measuresFrom: null,
     volume: number(market.volume),
-    worth: null,
+    quoteVolume: null,
     volume24h: null,
-    worth24h: null,
+    quoteVolume24h: null,
     liquidity: null,
     openInterest: null,
   }
@@ -404,7 +404,7 @@ function event(raw: RawEvent): PredictionEvent {
     markets,
     oneWinner: raw.mutually_exclusive,
     ...sums(markets),
-    worth: null,
+    quoteVolume: null,
     liquidity: null,
   }
 }
@@ -439,7 +439,7 @@ function found(raw: Found): PredictionEvent {
     oneWinner: false,
     ...sums(markets),
     volume: raw.total_volume,
-    worth: null,
+    quoteVolume: null,
     liquidity: null,
   }
 }
@@ -604,7 +604,7 @@ function candles(
   timeframe: Timeframe,
   { limit, before }: Page,
 ): Ask<Array<Candle>> | null {
-  const span = SPAN_MS[timeframe]
+  const span = TIMEFRAME_MS[timeframe]
   const opensAt = Number(which.own?.opensAt ?? 0)
   if (before !== null && before <= opensAt) return null
   const { endsAt = null } = which.outcome ?? {}
@@ -663,7 +663,7 @@ const asks = (levels: RawBook['orderbook_fp']['yes_dollars']): Array<Level> =>
     Number(size),
   ])
 
-export const kalshi: ExchangeFile = {
+export const kalshi: ExchangeFile<ApiKey, never> = {
   id: 'kalshi',
   name: 'Kalshi',
   kinds: ['outcome'],

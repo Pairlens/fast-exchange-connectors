@@ -35,9 +35,10 @@ import { p256 } from '@noble/curves/nist.js'
 import { base64, bytesOf, hex } from '../core/hmac'
 import { decimal, plus, writeDecimal } from '../core/decimal'
 import { BEFORE_ED25519, bytesAfter, readPem } from '../core/pem'
-import type { TroubleKind } from '../errors'
+import type { ErrorKind } from '../errors'
 import type {
   AccountFile,
+  ApiKey,
   Ask,
   Line,
   News,
@@ -46,8 +47,9 @@ import type {
   Refusal,
   Signature,
   SocketRule,
+  TriggerKind,
 } from '../format'
-import type { Balance, Key, OrderState, Side, TriggerKind } from '../types'
+import type { Balance, Key, OrderState, Side } from '../types'
 
 export const BROKERAGE = 'https://api.coinbase.com/api/v3/brokerage'
 
@@ -139,7 +141,7 @@ const isNoReason = (code: string | undefined): boolean =>
   !code || code.startsWith('UNKNOWN') || code.endsWith('UNSPECIFIED')
 
 /** The ones that are not simply a no. */
-const KINDS: Record<string, TroubleKind> = {
+const KINDS: Record<string, ErrorKind> = {
   NOT_FOUND: 'gone',
   UNKNOWN_CANCEL_ORDER: 'gone',
   ORDER_IS_FULLY_FILLED: 'gone',
@@ -543,7 +545,7 @@ function balances(answers: Array<{ accounts: Array<RawAccount> }>) {
 
 const DAY_MS = 86_400_000
 
-export const coinbaseAccount: AccountFile = {
+export const coinbaseAccount: AccountFile<ApiKey, never> = {
   keyFields: ['apiKey', 'secret'],
   keyTrouble,
   checkKey: () =>

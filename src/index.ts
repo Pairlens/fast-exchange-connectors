@@ -3,9 +3,10 @@
 export { createExchange } from './core/exchange'
 export { webNetwork } from './network'
 export { contractsInCoins, fitPrice, fitSize } from './fit'
-export { ExchangeError, isExchangeError, mayPass } from './errors'
-export { SPAN_MS } from './format'
+export { ExchangeError, isExchangeError, isTemporary } from './errors'
+export { TIMEFRAME_MS } from './format'
 export type {
+  Abilities,
   Exchange,
   ExchangeOptions,
   KeptMarkets,
@@ -14,10 +15,15 @@ export type {
   OutcomeName,
   Stop,
 } from './core/exchange'
-export type { Account, CancelAnswer, OrderAnswer } from './core/account'
+export type {
+  Account,
+  CancelAnswer,
+  OrderAnswer,
+  OrderName,
+} from './core/account'
 export type { Rounding } from './fit'
 export type { StreamState } from './core/watch'
-export type { TroubleKind } from './errors'
+export type { ErrorKind } from './errors'
 export type { ExchangeFile } from './format'
 export type {
   Network,

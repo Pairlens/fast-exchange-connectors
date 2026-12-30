@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 /** What can go wrong, by what the caller can do about it. */
 
-export type TroubleKind =
+export type ErrorKind =
   /** The exchange turns this country away. Asking again does not help. */
   | 'region'
   /** Asked too often. `retryAfterMs` says when to come back. */
@@ -36,7 +36,7 @@ export type Trouble = {
 }
 
 export class ExchangeError extends Error {
-  readonly kind: TroubleKind
+  readonly kind: ErrorKind
   /** The id of the exchange. */
   readonly exchange: string
   readonly said: string | null
@@ -46,7 +46,7 @@ export class ExchangeError extends Error {
   readonly unsent: boolean
 
   constructor(
-    kind: TroubleKind,
+    kind: ErrorKind,
     exchange: string,
     message: string,
     trouble: Trouble = {},
@@ -70,8 +70,20 @@ export function isExchangeError(error: unknown): error is ExchangeError {
   return error instanceof Error && error.name === 'ExchangeError'
 }
 
+/** Anything that was thrown, as one of ours. What it was is its `cause`. */
+export const asExchangeError = (
+  error: unknown,
+  exchange: string,
+  message: string,
+): ExchangeError =>
+  isExchangeError(error)
+    ? error
+    : new ExchangeError('network', exchange, message, {
+        cause: error ?? undefined,
+      })
+
 /** Whether the same question may get an answer later. */
-export function mayPass(error: unknown): boolean {
+export function isTemporary(error: unknown): boolean {
   if (!isExchangeError(error)) return true
   return (
     error.kind === 'busy' ||

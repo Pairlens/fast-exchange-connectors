@@ -99,7 +99,7 @@ function start({ paper = false, isWebPage = false } = {}) {
 }
 
 const limit = {
-  id: ID,
+  clientOrderId: ID,
   mode: 'live',
   market: btc,
   side: 'buy',
@@ -108,8 +108,8 @@ const limit = {
   size: { coins: '0.01' },
 } as const
 const { price: _, ...market } = { ...limit, type: 'market' } as const
-const stop = { kind: 'stop', price: '45000' } as const
-const target = { kind: 'target', price: '60000' } as const
+const stop = { stop: '45000' } as const
+const target = { target: '60000' } as const
 const placed = { code: 0, result: { client_oid: ID, order_id: '5755600460' } }
 
 const hmac = (said: string) =>
@@ -437,7 +437,7 @@ describe('an account at Crypto.com', () => {
       const found = await account.order(btc, { id: '5755600460' })
       expect(found).toMatchObject({
         id: '5755600460',
-        ownId: ID,
+        clientOrderId: ID,
         market: btc,
         trigger: null,
         ...expected,
@@ -556,7 +556,7 @@ describe('an account at Crypto.com', () => {
     const id = 'advanced-6530219605991'
     expect(await account.order(btc, { id })).toMatchObject({
       id,
-      ownId: ID,
+      clientOrderId: ID,
       side: 'sell',
       state: 'filled',
       filled: '0.01',
@@ -582,12 +582,12 @@ describe('an account at Crypto.com', () => {
   it('cancels an order where it is', async () => {
     const { account, reply } = start()
     const cancel = async (id: string, method: string, answer: object) => {
-      const result = account.cancelOrder(btc, id)
+      const result = account.cancelOrder(btc, { id: id })
       const { frame } = await reply(method, answer)
       expect(frame.params).toEqual({ order_id: id.replace('advanced-', '') })
       return result
     }
-    const first = account.cancelOrder(btc, '5755600460')
+    const first = account.cancelOrder(btc, { id: '5755600460' })
     await reply('public/auth')
     await reply('private/cancel-order')
     expect(await first).toMatchObject({ state: 'cancelled' })
@@ -735,7 +735,7 @@ describe('what an account at Crypto.com hears', () => {
       ['open', '0.004'],
       ['filled', '0.01'],
     ])
-    expect(orders.at(-1)).toMatchObject({ id: '5755600460', ownId: ID })
+    expect(orders.at(-1)).toMatchObject({ id: '5755600460', clientOrderId: ID })
   })
 
   for (const knows of ['user.advance.order', 'user.advanced.order']) {
@@ -755,7 +755,7 @@ describe('what an account at Crypto.com hears', () => {
         new Set(['advanced-6530219605991']),
       )
       expect(orders.at(-1)).toMatchObject({
-        ownId: ID,
+        clientOrderId: ID,
         state: 'filled',
         filled: '0.01',
         averagePrice: '48999.5',

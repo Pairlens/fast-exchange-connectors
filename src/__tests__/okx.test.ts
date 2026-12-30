@@ -122,21 +122,21 @@ describe('OKX', () => {
     const spot = all.get('BTC-USDT')!
     expect(spot.last).toBe(47801.7)
     expect(spot.change24h).toBeCloseTo((47801.7 / 48531.6 - 1) * 100, 6)
-    expect(spot.worth24h).toBeCloseTo(256863547.8, 0)
+    expect(spot.quoteVolume24h).toBeCloseTo(256863547.8, 0)
 
     const perp = all.get('BTC-USDT-SWAP')!
     const [raw] = reads.swapTickers.data.filter(
       ({ instId }) => instId === 'BTC-USDT-SWAP',
     )
     expect(perp.volume24h).toBeCloseTo(Number(raw.volCcy24h), 1)
-    expect(perp.worth24h! / perp.volume24h!).toBeCloseTo(perp.last, 1)
+    expect(perp.quoteVolume24h! / perp.volume24h!).toBeCloseTo(perp.last, 1)
     expect(perp.mark).toBe(47778.6)
     expect(perp.openInterest).toBeCloseTo(34111.28, 1)
 
     const inDollars = all.get('BTC-USD_UM_XPERP-310404')!
     expect(inDollars.last).toBe(47965.3)
     expect(inDollars.volume24h! * inDollars.last).toBeCloseTo(
-      inDollars.worth24h!,
+      inDollars.quoteVolume24h!,
       0,
     )
     expect(inDollars.mark).toBe(47965)
@@ -145,7 +145,7 @@ describe('OKX', () => {
 
   it('has what is paid next, and what was', async () => {
     const { exchange } = start()
-    const all = await exchange.fundings()
+    const all = await exchange.fundingRates()
     const btc = all.find(({ id }) => id === 'BTC-USDT-SWAP')!
     const raw = reads.rates.data.find(
       ({ instId }) => instId === 'BTC-USDT-SWAP',
@@ -167,7 +167,7 @@ describe('OKX', () => {
       mark: 47965,
       index: 47990.4,
     })
-    const past = await exchange.pastFundings(BTC_PERP, 3)
+    const past = await exchange.pastFundingRates(BTC_PERP, 3)
     expect(past.map(({ ts }) => ts)).toEqual([
       1_798_502_400_000, 1_798_531_200_000, 1_798_560_000_000,
     ])
@@ -263,8 +263,8 @@ describe('OKX', () => {
       compared++
       const five = (side: Array<Array<string>>) =>
         side.map(([price, size]) => [Number(price), Number(size)])
-      expect(ours.bids.slice(0, 5)).toEqual(five(data[0].bids) as Book['bids'])
-      expect(ours.asks.slice(0, 5)).toEqual(five(data[0].asks) as Book['asks'])
+      expect(ours.bids.slice(0, 5)).toEqual(five(data[0].bids) as never)
+      expect(ours.asks.slice(0, 5)).toEqual(five(data[0].asks) as never)
     }
     expect(compared).toBe(19)
   })

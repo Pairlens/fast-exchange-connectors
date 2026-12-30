@@ -6,9 +6,17 @@
  */
 
 import { decimal, writeDecimal } from '../core/decimal'
-import { digest, hex, hmacSha256 } from '../core/hmac'
+import { hex, hmacSha256 } from '../core/hmac'
+import { fitId } from '../core/own-id'
 import { Packed } from '../core/protobuf'
-import type { Ask, News, Refusal, Signature, SocketRule } from '../format'
+import type {
+  Ask,
+  News,
+  Refusal,
+  Signature,
+  SocketRule,
+  Where,
+} from '../format'
 import type { Key, Market } from '../types'
 
 export const HOST = 'https://api.mexc.com'
@@ -74,6 +82,7 @@ export function signed(
   { to, headers }: Pick<Ask<unknown>, 'to' | 'headers'>,
   key: Key,
   at: number,
+  { broker }: Pick<Where, 'broker'>,
 ): Signature {
   const [path, said = ''] = to.split('?')
   const all = `${said}${said && '&'}recvWindow=${LATE_MS}&timestamp=${at}`
@@ -84,6 +93,7 @@ export function signed(
       'X-MEXC-APIKEY': key.apiKey,
       // What a form would send is refused, body or not.
       'Content-Type': 'application/json',
+      ...(broker ? { source: broker.code } : {}),
     },
   }
 }
@@ -115,8 +125,7 @@ export const act = <T>(
 ): Ask<T> => ({ ...own(path, about, 1, read), method, urgent: true })
 
 /** Nobody says how long it may be. 32 letters and digits is what its own have. */
-export const ownId = (id: string): string =>
-  /^[\w-]{1,32}$/.test(id) ? id : hex(digest(id).slice(0, 16))
+export const ownId = (id: string): string => fitId(id, /^[\w-]{1,32}$/)
 
 /** What only MEXC's markets have to say. See `market` in `mexc.ts`. */
 export type Own = {

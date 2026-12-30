@@ -148,7 +148,7 @@ const ticker = (raw: KrakenTicker): Partial<Ticker> => ({
   low24h: above0(raw.low),
   volume24h: raw.volume,
   // Of coins it says the average price instead.
-  worth24h: raw.volume_quote ?? raw.volume * raw.vwap,
+  quoteVolume24h: raw.volume_quote ?? raw.volume * raw.vwap,
   change24h: raw.change_pct,
   mark: above0(raw.mark),
   funding: raw.relative_funding_rate ?? null,

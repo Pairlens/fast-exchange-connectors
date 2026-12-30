@@ -11,7 +11,7 @@
  */
 
 import { decimal, writeDecimal } from '../core/decimal'
-import { base64, digest, hex, hmacSha256 } from '../core/hmac'
+import { base64, hmacSha256 } from '../core/hmac'
 import type {
   AccountFile,
   Ask,
@@ -39,10 +39,6 @@ export const momentOf = (micros: string): number =>
 export const newName = ({ own }: Market): string => String(own?.name)
 export const idOf = (name: string): string =>
   name.replace('-', '').toLowerCase()
-
-/** Our id for an order, out of the letters this generation takes. */
-export const lettersOf = (id: string, letters: RegExp, most: number): string =>
-  letters.test(id) && id.length <= most ? id : hex(digest(id).slice(0, 16))
 
 // Requests
 
@@ -150,7 +146,7 @@ export function sign(
 
 /** What both kinds of account have in common. */
 export const common = {
-  keyFields: ['apiKey', 'secret'],
+  keyFields: ['apiKey', 'secret'] as const,
   sign,
   // Its practice accounts are at an address that no web page may read.
   needsApp: ({ paper }) => (paper ? 'its practice accounts' : null),
