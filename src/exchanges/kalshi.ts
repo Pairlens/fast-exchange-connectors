@@ -148,6 +148,8 @@ type RawCandle = { end_period_ts: number } & (
   | { price: Prices<''>; volume: string }
 )
 
+type RawCandles = { market_ticker: string; candlesticks: Array<RawCandle> }
+
 type RawBook = {
   orderbook_fp: Record<
     'yes_dollars' | 'no_dollars',
@@ -502,7 +504,7 @@ function mixed(pages: Array<Array<Found> | null>): Array<Found> {
 function events(
   wanted: EventsWanted,
   limit: number,
-): Asks<Array<PredictionEvent>> {
+): ReturnType<NonNullable<PriceFile['outcomes']>['events']> {
   if ('id' in wanted) {
     const id = encodeURIComponent(wanted.id)
     return {
@@ -517,6 +519,10 @@ function events(
       // One that is over keeps its name here and its markets in the archive.
       more: ([there]: [RawEvent | null]) =>
         there && !there.markets?.length ? [archived(`event_ticker=${id}`)] : [],
+      markets: ([there, old]: [RawEvent | null, Array<RawMarket>?]) => [
+        ...pairs(there?.markets ?? []),
+        ...pairs(old ?? [], true),
+      ],
       read: ([there, old]: [RawEvent | null, Array<RawMarket>?]) =>
         there ? [event(old ? { ...there, markets: old } : there)] : [],
     }
@@ -536,6 +542,8 @@ function events(
           read: (answer: { events: Array<RawEvent> }) => answer.events,
         },
       ],
+      markets: ([all]: [Array<RawEvent>]) =>
+        pairs(all.flatMap(({ markets }) => markets ?? [])),
       read: ([all]: [Array<RawEvent>]) =>
         all.filter(({ markets }) => markets?.length).map(event),
     }
@@ -601,6 +609,9 @@ function candle(
   }
 }
 
+/** In one answer, for all the markets in it. */
+const MOST_CANDLES = 10_000
+
 const MINUTES: Partial<Record<Timeframe, string>> = {
   '1m': '1',
   '1h': '60',
@@ -627,7 +638,7 @@ function candles(
     end_ts: String(Math.floor(end / 1_000)),
     period_interval: MINUTES[timeframe] ?? '',
   })
-  const ticker = encodeURIComponent(tickerOf(which))
+  const ticker = tickerOf(which)
   const read = (all: Array<RawCandle>): Array<Candle> => {
     const bars = all.flatMap((raw) => candle(raw, span, isYes(which)) ?? [])
     // What it puts in front to begin with may be of a candle that is there.
@@ -637,7 +648,7 @@ function candles(
   }
   if (isOld(which)) {
     return {
-      to: `/historical/markets/${ticker}/candlesticks?${query}`,
+      to: `/historical/markets/${encodeURIComponent(ticker)}/candlesticks?${query}`,
       weight: 50,
       orElse: orElse([]),
       read: ({ candlesticks }) => read(candlesticks),
@@ -645,10 +656,23 @@ function candles(
   }
   // Without it nobody knows what a question costs that nobody traded today.
   if (before === null) query.set('include_latest_before_start', 'true')
+  const of = (tickers: Array<string>) =>
+    `/markets/candlesticks?market_tickers=${tickers.map(encodeURIComponent).join()}&${query}`
   return {
-    to: `/markets/candlesticks?market_tickers=${ticker}&${query}`,
+    to: of([ticker]),
+    // It costs the same for one as for a hundred, up to this many candles.
     weight: 50,
-    read: ({ markets: [one] }) => read(one?.candlesticks ?? []),
+    together: {
+      name: ticker,
+      most: Math.min(NAMES, Math.floor(MOST_CANDLES / (limit + 1))),
+      to: of,
+    },
+    read: ({ markets }: { markets: Array<RawCandles> }) =>
+      // They come in an order of their own.
+      read(
+        markets.find(({ market_ticker: name }) => name === ticker)
+          ?.candlesticks ?? [],
+      ),
   }
 }
 

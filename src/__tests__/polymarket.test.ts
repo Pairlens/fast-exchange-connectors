@@ -7,7 +7,7 @@ import { candlesOf, polymarket } from '../exchanges/polymarket'
 import { refusal } from '../exchanges/polymarket-shared'
 import book from './frames/polymarket-book.json'
 import reads from './frames/polymarket-reads.json'
-import { FakeNet, until } from './pretend'
+import { FakeNet, until, wait } from './pretend'
 import type { Exchange } from '../core/exchange'
 import type { Book, Ticker, Trade } from '../types'
 import type { FakeSocket } from './pretend'
@@ -198,6 +198,29 @@ describe('what there is at Polymarket', () => {
   })
 })
 
+describe('an event at Polymarket', () => {
+  it('has said everything about its answers', async () => {
+    const { net, exchange } = start()
+    const [event] = await exchange.events({ id: reads.event.id })
+    const ids = event.markets.flatMap(({ outcomes }) =>
+      outcomes.map(({ id }) => id),
+    )
+    const all = await Promise.all(
+      ids.map((outcome) => exchange.market({ outcome })),
+    )
+    expect(all.map(({ id }) => id)).toEqual(ids)
+    expect(all[0].outcome?.event).toBe(reads.event.id)
+    expect(net.asked).toHaveLength(1)
+  })
+
+  it('on a list has not, as that may be some minutes old', async () => {
+    const { net, exchange } = start()
+    await exchange.events({ series: 'btc-up-or-down-hourly' }, 2)
+    await exchange.market(UP)
+    expect(net.asked).toHaveLength(2)
+  })
+})
+
 describe('prices at Polymarket', () => {
   it('has the best prices of both answers', async () => {
     const { exchange } = start()
@@ -300,6 +323,30 @@ describe('candles at Polymarket', () => {
       if (i > 0) expect(bar.open).toBe(known[i - 1].close)
     }
     expect(known.at(-1)?.ts).toBeLessThan(1_798_627_260_000)
+  })
+
+  it('asks for all parts of a history at the same time', async () => {
+    const { net, exchange } = start()
+    const [window, before] = reads.candles1m
+    await exchange.market(YES)
+    let open: () => void = () => {}
+    const gate = new Promise<void>((go) => (open = go))
+    const later = (answer: unknown) => async () => {
+      await gate
+      return answer
+    }
+    net
+      .answer('as_of=', later(before.answer))
+      .answer('/prices-history?', later(window.answer))
+    const bars = exchange.candles(YES, '1h', {
+      after: RECORDED - 24 * 3_600_000,
+    })
+    await wait(5)
+    // The window, what it cost before that, and the last two hours.
+    expect(net.asked).toHaveLength(1 + 3)
+    open()
+    expect(await bars).not.toBeEmpty()
+    expect(net.asked).toHaveLength(1 + 3)
   })
 
   it('makes longer ones out of short ones', async () => {

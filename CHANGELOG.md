@@ -4,6 +4,25 @@ All notable changes to `@pairlens/fast-exchange-connectors` are documented here.
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Until 1.0
 a new minor version may change how something is called.
 
+## 0.2.3
+
+The outcomes of an event at Polymarket and Kalshi came one after the other. Eight of them over a
+week took 1 to 2 seconds at Polymarket and around 6 at Kalshi. Now Polymarket takes about 0.6, and
+Kalshi is asked once for all eight, which is over in the time of that one request.
+
+- **`candles` takes `after`**, a moment: you get the candles since then and no older ones, the
+  first being the one of that moment. Without a `limit` you get all of them. Where little
+  happens, `limit` alone makes the library look further and further back until it has as many,
+  and a chart of one week does not need that.
+- **What `events` says about one event is remembered.** Its outcomes are not looked up one by one
+  any more before their first candle, price or book.
+- **Polymarket's history** comes in up to three parts, which are asked for at the same time.
+- **Kalshi's candles** of several outcomes leave as one request when you want them in the same
+  moment. It costs as much as one of them did.
+
+For whoever writes a file for an exchange: `candles` may return several requests, and a request
+may have a `together`.
+
 ## 0.2.2
 
 Only words. The code is the one of 0.2.1.

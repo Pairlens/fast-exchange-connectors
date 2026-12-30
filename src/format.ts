@@ -75,6 +75,17 @@ export type Ask<T> = {
    */
   next?: (answer: any, to: string) => string | null
   /**
+   * For an exchange that answers for many markets at the price of one. What is
+   * wanted in the same moment and differs in nothing but its `name` leaves as
+   * one request, `to` for all those names and `most` at once. `read` gets the
+   * whole answer then, and looks for its own in it. Never for what is signed.
+   */
+  together?: {
+    name: string
+    most: number
+    to: (names: Array<string>) => string
+  }
+  /**
    * What to ask in its place when the exchange said no to it, in these words, or
    * what to take for the answer. Null when that no is the answer. For a rule
    * nobody can look up, such as how long a stop may wait: what was refused
@@ -763,11 +774,18 @@ export type ExchangeFile<
      * have others in it, which are kept for later.
      */
     named: Array<(ids: Array<string>) => Asks<Array<Market>>>
-    /** The best ones first. */
+    /**
+     * The best ones first. Whoever opens an event wants its outcomes next, so
+     * `markets` is for those that the same answers tell, as `named` would. They
+     * are not looked up again. Leave it out for a long list, where nobody will
+     * look at most of them.
+     */
     events: (
       wanted: EventsWanted,
       limit: number,
-    ) => Asks<Array<PredictionEvent>>
+    ) => Asks<Array<PredictionEvent>> & {
+      markets?: (answers: any) => Array<Market>
+    }
   }
   /**
    * The market somebody means before the list is here, for a faster first look.
@@ -812,7 +830,7 @@ export type ExchangeFile<
     market: Market,
     timeframe: Timeframe,
     page: Page,
-  ) => Ask<Array<Candle>> | null
+  ) => Ask<Array<Candle>> | Asks<Array<Candle>> | null
   /**
    * Left out where no stream has candles of every length. The core makes them
    * out of the trades then, on top of what `candles` says.

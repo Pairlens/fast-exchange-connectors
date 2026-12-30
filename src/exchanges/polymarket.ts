@@ -487,8 +487,15 @@ function asked(wanted: EventsWanted, limit: number): Ask<Array<RawEvent>> {
 const events = (
   wanted: EventsWanted,
   limit: number,
-): Asks<Array<PredictionEvent>> => ({
+): ReturnType<NonNullable<PriceFile['outcomes']>['events']> => ({
   asks: [asked(wanted, limit)],
+  // A list has thousands of them, and may be some minutes old.
+  ...('id' in wanted && {
+    markets: ([all]: [Array<RawEvent>]) =>
+      all.flatMap((each) =>
+        (each.markets ?? []).flatMap((raw) => answers(raw, each)),
+      ),
+  }),
   read: ([all]: [Array<RawEvent>]) => all.slice(0, limit).map(event),
 })
 
@@ -574,7 +581,7 @@ function candles(
   which: Market,
   timeframe: Timeframe,
   { limit, before }: Page,
-): Ask<Array<Candle>> | null {
+): Asks<Array<Candle>> | null {
   const span = TIMEFRAME_MS[timeframe]
   const now = Date.now()
   const { closedAt, beganAt = 0 } = which.own ?? {}
@@ -593,6 +600,11 @@ function candles(
   }
   if (from >= to) return null
 
+  const part = (to: string): Ask<RawPoints> => ({
+    to,
+    weight: 5,
+    read: (points: RawPoints) => points,
+  })
   const window = tier
     ? history(which.id, {
         start: from / SECOND_MS,
@@ -600,7 +612,11 @@ function candles(
         bucket_seconds: tier.every,
       })
     : history(which.id, { interval: 'max', bucket_seconds: FOREVER })
-  const start = history(which.id, { as_of: from / SECOND_MS })
+  // It tells only when a price changes, so this is what it was to begin with.
+  const start =
+    from > Number(beganAt)
+      ? history(which.id, { as_of: from / SECOND_MS })
+      : null
   const { [timeframe]: end } = ENDS_WITH
   const tailAt = now - (end?.for ?? 0)
   const tail =
@@ -613,15 +629,7 @@ function candles(
   const finest = (tail ? end?.every : tier?.every) ?? FOREVER
 
   return {
-    to: window,
-    weight: 5,
-    next: ({ data }: RawPoints, asked) => {
-      const begins = (data.at(0)?.timestamp ?? Infinity) * SECOND_MS
-      if (asked === window && begins > from && from > Number(beganAt)) {
-        return start
-      }
-      return tail && asked !== tail ? tail : null
-    },
+    asks: [window, start, tail].flatMap((to) => (to ? part(to) : [])),
     read: (pages: Array<RawPoints>) => {
       const told = pages.flatMap(({ data }) => data)
       const points = told
