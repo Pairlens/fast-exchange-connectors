@@ -105,7 +105,7 @@ What comes back has a `state`:
 
 > **Practise first.** This is a young library. OKX's demo account has taken every kind of order from it, for coins. The orders of the other exchanges are held against their documentation, and the signatures against the exchange's own code where there is some, but we have not sent a real one to them ourselves yet. Start with `paper: true`, then with an amount you can lose, and [tell us](https://github.com/Pairlens/fast-exchange-connectors/issues) what you find.
 
-## What will happen next
+## A prediction market
 
 A prediction market has more questions than anybody would load, so you search for them. Each answer to a question is a market of its own, with a name you can keep.
 
