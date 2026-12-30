@@ -106,7 +106,9 @@ What comes back has a `state`:
 
 `watchOrders` tells you what happens to it from then on.
 
-> **Practise first.** This is a young library. OKX's demo account has taken every kind of order from it, for coins. The orders of the other exchanges are held against their documentation, and the signatures against the exchange's own code where there is some, but we have not sent a real one to them ourselves yet. Start with `paper: true`, then with an amount you can lose, and [tell us](https://github.com/Pairlens/fast-exchange-connectors/issues) what you find.
+> **Start with `paper: true`, then with very small amounts.** We run this library in production in [Pairlens](https://pairlens.finance), with thousands of automated tests and a nightly check that reads prices from real exchanges. Like any other software, it can still have bugs. Never ship a tool or a product built on it, for yourself or for others, before it has passed a full acceptance test of all your requirements.
+>
+> You use the library at your own risk. It is offered as is, without warranties of any kind, and to the fullest extent the law permits its authors and contributors accept no liability for any loss or damage.
 
 ## A prediction market
 
@@ -191,7 +193,7 @@ What an exchange does not have is an error too, and it says what is missing. Not
 - **A read that failed throws.** An empty list means that there is nothing, not that nobody answered. Every error has a `kind` you can act on: `busy`, `region`, `unlisted`, `network` and a few more.
 - **Sizes are in coins**, also where an exchange counts in contracts.
 - **You own the network.** Hand in your own `fetch` and sockets, for a proxy, a recording or a desktop app.
-- **The real exchanges are looked at every night.** [A program](scripts/nightly/look.ts) asks each of them everything it can without a key, watches a market there, leaves it and comes back. [Every night's report](https://github.com/Pairlens/fast-exchange-connectors/actions/workflows/nightly.yml) is public. ByBit is not in it, because it turns away the American machines this runs on. No order is sent.
+- **The real exchanges are looked at every night.** [A program](scripts/nightly/look.ts) asks them everything it can without a key, watches a market, leaves it and comes back. [Every night's report](https://github.com/Pairlens/fast-exchange-connectors/actions/workflows/nightly.yml) is public. No order is sent.
 
 ### A broker code of your own
 
