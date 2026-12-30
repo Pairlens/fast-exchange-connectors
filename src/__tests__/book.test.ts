@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'bun:test'
 import { BookKeeper } from '../core/book'
 import type { BookNews } from '../format'
-import type { Book } from '../types'
+import type { Book, Level } from '../types'
 
 const whole = (seq?: number): BookNews => ({
   whole: true,
@@ -52,6 +52,43 @@ describe('a book', () => {
       [99.5, 7],
       [99, 1],
     ])
+  })
+
+  it('keeps a very long one right, whatever part of it changes', () => {
+    const keeper = new BookKeeper()
+    const bids = new Map<number, number>()
+    const asks = new Map<number, number>()
+    for (let i = 0; i < 5_000; i++) {
+      bids.set(10_000 - i, 1 + (i % 7))
+      asks.set(10_001 + i, 1 + (i % 5))
+    }
+    keeper.take({ whole: true, bids: [...bids], asks: [...asks] })
+    // Always the same numbers, so that a failure is the same one again.
+    let seed = 7
+    const next = (below: number) => {
+      seed = (seed * 48_271) % 2_147_483_647
+      return seed % below
+    }
+    const some = (side: Map<number, number>, from: number, way: 1 | -1) =>
+      Array.from({ length: 1 + next(40) }, (): Level => {
+        // Most of it near the best price, some of it far behind, and some twice.
+        const far = next(5) === 0 ? 6_000 : 700
+        const price = from + (way * next(far * 2)) / 2
+        const size = next(3) === 0 ? 0 : 1 + next(9)
+        if (size === 0) side.delete(price)
+        else side.set(price, size)
+        return [price, size]
+      })
+    for (let round = 0; round < 200; round++) {
+      keeper.take({
+        whole: false,
+        bids: some(bids, 10_000, -1),
+        asks: some(asks, 10_001, 1),
+      })
+    }
+    const book = keeper.top(Infinity)
+    expect(book.bids).toEqual([...bids].sort(([a], [b]) => b - a))
+    expect(book.asks).toEqual([...asks].sort(([a], [b]) => a - b))
   })
 
   it('hands out the same list again for a side nothing happened on', () => {
