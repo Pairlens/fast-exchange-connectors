@@ -90,6 +90,7 @@ export const openAccount: OpenAccount = (
 
   /** Its own country does not move when somebody goes on a trip. */
   const home: Where = region === undefined ? where : { ...where, region }
+  let closed = false
   let lastMoment = 0
   const moment = () => (lastMoment = Math.max(Date.now(), lastMoment + 1))
   // Without the reason, which could have the key in it.
@@ -104,6 +105,9 @@ export const openAccount: OpenAccount = (
       return await rules.sign(question, key, moment(), home)
     } catch {
       throw cannotSign()
+    } finally {
+      // An earlier request can still be waiting for its budget at close.
+      if (closed) forgetKey(key)
     }
   }
   const signIn = (rule: SocketRule): string => {
@@ -133,6 +137,7 @@ export const openAccount: OpenAccount = (
   const asks = rules.inTurn ? inTurn(askWithKey) : askWithKey
   const mode = where.paper ? 'paper' : 'live'
   const end = (): void => {
+    closed = true
     forgetKey(key)
     onClose()
     for (const each of own.values()) {
@@ -172,50 +177,47 @@ export const openAccount: OpenAccount = (
   const isOther = otherKind?.is(home) ?? false
   const ofKind = (other: boolean) =>
     other && otherKind ? otherKind.file : rules
-  const askFor = async (): Promise<Key> => {
-    if (typeof given !== 'function') return key
-    try {
-      return checked(await given())
-    } catch (error) {
-      if (isExchangeError(error)) throw error
-      throw trouble(
-        'key',
-        error instanceof Error ? error.message : String(error),
-        { cause: error },
-      )
-    }
-  }
-  /** Asks what its requests have to repeat, each with what was said before. */
-  const learn = async (of: AccountFile): Promise<void> => {
-    for (const about of of.about ?? []) {
-      const question = about(key)
-      if (!question) continue
-      const one = <T>(each: Ask<T>) => asks(each, each.signed && sign)
-      const said = await ('asks' in question
-        ? askAll(one, question, unreadable)
-        : one(question))
-      if (typeof said === 'string') throw trouble('no-account', said)
-      forgetKey(key)
-      key = { ...key, ...said }
-    }
-  }
   const isClear = typeof isOther === 'boolean'
-  return isLater || !isClear || ofKind(isOther).about
-    ? createLater({
-        mode,
-        open: async () => {
-          key = await askFor()
-          const of = ofKind(isClear ? isOther : await asks(isOther, sign))
-          await learn(of)
-          return open(of)
-        },
-        closed: () => trouble('closed', 'This account was closed'),
-        onError,
-        odd: (cause) =>
-          trouble('refused', `${file.name} was not asked`, { cause }),
-        onClose: end,
-      })
-    : open(ofKind(isOther))
+  if (!isLater && isClear && !ofKind(isOther).about)
+    return open(ofKind(isOther))
+
+  return createLater({
+    mode,
+    open: async () => {
+      if (isLater) {
+        // A previous attempt can have signed a request before it failed.
+        forgetKey(key)
+        try {
+          key = checked(await given())
+        } catch (error) {
+          if (isExchangeError(error)) throw error
+          throw trouble(
+            'key',
+            error instanceof Error ? error.message : String(error),
+            { cause: error },
+          )
+        }
+      }
+      const of = ofKind(isClear ? isOther : await asks(isOther, sign))
+      // Each request may need what the previous one found out.
+      for (const about of of.about ?? []) {
+        const question = about(key)
+        if (!question) continue
+        const one = <T>(each: Ask<T>) => asks(each, each.signed && sign)
+        const said = await ('asks' in question
+          ? askAll(one, question, unreadable)
+          : one(question))
+        if (typeof said === 'string') throw trouble('no-account', said)
+        forgetKey(key)
+        key = { ...key, ...said }
+      }
+      return open(of)
+    },
+    closed: () => trouble('closed', 'This account was closed'),
+    onError,
+    odd: (cause) => trouble('refused', `${file.name} was not asked`, { cause }),
+    onClose: end,
+  })
 }
 
 type WithAccount<KeyField extends string, BrokerField extends string> = {

@@ -1,8 +1,12 @@
 // Copyright (c) 2026 Juan Ignacio Molina Estrada
 // SPDX-License-Identifier: MIT
 
-import { expect, it } from 'bun:test'
-import { forgetKey, hmacSha256, signSha256 } from '../core/hmac'
+import { expect, it, spyOn } from 'bun:test'
+import { hmac } from '@noble/hashes/hmac.js'
+import { createExchange } from '../core/exchange'
+import { forgetKey, hex, hmacSha256, signSha256 } from '../core/hmac'
+import { FakeNet, pretend, pretendAccount } from './pretend'
+import type { Balance } from '../types'
 
 it('signs each message exactly as a fresh key would, including after a change of key', () => {
   const first = { secret: 'example' }
@@ -22,4 +26,39 @@ it('signs each message exactly as a fresh key would, including after a change of
   expect(signSha256(second, message)).toEqual(
     hmacSha256(second.secret, message),
   )
+})
+
+it('retires a key even if a pending request signs after the account closes', async () => {
+  const key = { secret: 'example' }
+  const net = new FakeNet().answer('/money', [])
+  const account = pretendAccount({
+    keyFields: ['secret'],
+    balances: () => ({
+      asks: [{ to: '/money', signed: true, read: (answer) => answer }],
+      read: ([answer]: [Array<Balance>]) => answer,
+    }),
+    sign: ({ to }, key) => ({
+      to,
+      headers: { Signed: hex(signSha256(key, to)) },
+    }),
+  })
+  const exchange = createExchange(pretend({ account }), {
+    network: net.network,
+  })
+  const prepare = spyOn(hmac, 'create')
+  try {
+    const mine = exchange.connect({ key })
+    const pending = mine.balances()
+    // The request is still waiting for its turn in the budget.
+    expect(prepare).not.toHaveBeenCalled()
+    mine.close()
+    expect(await pending).toEqual([])
+    expect(prepare).toHaveBeenCalledTimes(1)
+    signSha256(key, 'another account')
+    expect(prepare).toHaveBeenCalledTimes(2)
+  } finally {
+    prepare.mockRestore()
+    exchange.close()
+    forgetKey(key)
+  }
 })
