@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Juan Ignacio Molina Estrada
 // SPDX-License-Identifier: MIT
-export { createExchange } from './core/exchange'
+export { createExchange, createMarketReader } from './core/exchange'
 export { withAccount } from './core/connect'
 export { webNetwork } from './network'
 export { contractsInCoins, fitPrice, fitSize } from './fit'
@@ -13,6 +13,8 @@ export type {
   KeptMarkets,
   MarketLike,
   MarketName,
+  MarketReader,
+  ReaderOptions,
   OutcomeName,
   Stop,
 } from './core/exchange'

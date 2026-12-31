@@ -443,6 +443,101 @@ describe('what it lists', () => {
     expect(net.asked).toHaveLength(1)
   })
 
+  it('prefers exact names and keeps list order for ties, including perpetuals', async () => {
+    const perp = market('AA', { kind: 'perp', settle: 'USD', id: 'perp' })
+    const mixed = market('aA', { id: 'mixed' })
+    const exact = market('AA', { id: 'exact' })
+    const list = [perp, mixed, exact, market('AA', { id: 'last' })]
+    const { exchange } = start({}, { markets: keptList(pretend(), list) })
+    const asked = { base: 'AA', quote: 'USD' }
+    expect(await exchange.market(asked)).toBe(exact)
+    expect(await exchange.market({ ...asked, base: 'aa' })).toBe(mixed)
+    expect(await exchange.market({ ...asked, settle: 'usd' })).toBe(perp)
+    // Neither the saved list nor an array handed out for display owns the index.
+    list.length = 0
+    const displayed = await exchange.markets()
+    displayed.reverse()
+    displayed.pop()
+    expect(await exchange.market(asked)).toBe(exact)
+    expect(await exchange.markets()).toHaveLength(4)
+    exchange.close()
+  })
+
+  it('keeps spot and settlement distinct before and after indexing a long list', async () => {
+    const perp = market('AA', { kind: 'perp', settle: 'USD', id: 'perp' })
+    const spot = market('AA')
+    const many = Array.from({ length: 50 }, (_, i) => market('A' + i))
+    const { exchange } = start(
+      {},
+      { markets: keptList(pretend(), [perp, spot, ...many]) },
+    )
+    const name = { base: 'AA', quote: 'USD' }
+    for (let pass = 0; pass < 2; pass++) {
+      expect(await exchange.market({ ...name, settle: 'USD' })).toBe(perp)
+      expect(await exchange.market(name)).toBe(spot)
+      expect(await exchange.market(name)).toBe(spot)
+      for (const item of many)
+        expect(await exchange.market({ base: item.base, quote: 'USD' })).toBe(
+          item,
+        )
+    }
+    exchange.close()
+  })
+
+  it('uses the replacement list for both names and ticker contract sizes', async () => {
+    const price = { id: 'AUSD', ticker: { last: 12, volume24h: 10 } }
+    const { net, exchange } = start(
+      {
+        tickers: () => ({ asks: [], read: () => [price] }),
+      },
+      {
+        markets: keptList(pretend(), [market('A')], {
+          at: Date.now() - 120_000,
+        }),
+        onMarkets: ({ list }) => {
+          list.length = 0
+        },
+      },
+    )
+    expect((await exchange.tickers()).get('AUSD')?.volume24h).toBe(10)
+    expect((await exchange.market(name)).contractSize).toBe(1)
+    net.answer('/markets', [market('A', { contractSize: 0.1 }), market('B')])
+    await exchange.market({ ...name, base: 'B' })
+    expect((await exchange.market(name)).contractSize).toBe(0.1)
+    expect((await exchange.tickers()).get('AUSD')?.volume24h).toBe(1)
+    exchange.close()
+  })
+
+  it('starts no socket if the exchange closed while looking for a market', async () => {
+    const { net, exchange } = start()
+    const { promise, resolve } = Promise.withResolvers<Array<Market>>()
+    net.answer('/markets', () => promise)
+    exchange.watchBook(name, () => {})
+    await until(() => net.asked.length > 0)
+    exchange.close()
+    resolve([market('A')])
+    await wait(10)
+    expect(net.sockets).toHaveLength(0)
+  })
+
+  it('stops a pending watch even when the market lookup fails late', async () => {
+    const { net, exchange } = start()
+    const { promise, reject } = Promise.withResolvers<Array<Market>>()
+    net.answer('/markets', () => promise)
+    const states: Array<string> = []
+    exchange.watchBook(
+      name,
+      () => {},
+      (state) => states.push(state.is),
+    )
+    await until(() => net.asked.length > 0)
+    exchange.close()
+    reject(new Error('offline'))
+    await wait(10)
+    expect(states).toEqual(['starting'])
+    expect(net.sockets).toHaveLength(0)
+  })
+
   it('may still be on its way out of a storage', async () => {
     const kept = keptList(pretend(), [market('OLD')])
     const { net, exchange } = start({}, { markets: wait(5).then(() => kept) })

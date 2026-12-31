@@ -10,7 +10,7 @@ import { readJson } from './json'
 import { createRequestLimiter } from './limiter'
 import type { RequestLimiter } from './limiter'
 import type { Ask, Asks, ExchangeFile, Signature, Where } from '../format'
-import type { Network } from '../network'
+import type { RequestNetwork } from '../network'
 import type { ErrorKind } from '../errors'
 
 const TIMEOUT_MS = 15_000
@@ -71,7 +71,7 @@ const FITS_HEADER = /^[\t\x20-\x7e\x80-\xff]*$/
 
 export type AskerOptions = {
   file: ExchangeFile
-  network: Network
+  network: RequestNetwork
   where: () => Where
   timeoutMs?: number
 }
@@ -121,9 +121,9 @@ export function createAsker(options: AskerOptions): Asker {
     if (ask.urgent) budget.spend(ask.weight)
     else await budget.acquire(ask.weight, ask.canWait)
     // Signed now and not before the wait: a signature has a moment in it.
-    const { to, headers, body } = sign
-      ? { ...ask, ...(await sign(ask)) }
-      : { ...ask, ...(ask.leaves && { to: ask.leaves() }) }
+    const sent = sign ? { ...ask, ...(await sign(ask)) } : ask
+    const { headers, body } = sent
+    const to = !sign && ask.leaves ? ask.leaves() : sent.to
     const url = to.startsWith('/') ? from + to : to
     const all = { ...file.headers?.(where()), ...headers }
     if (sign && !Object.values(all).every((value) => FITS_HEADER.test(value))) {
@@ -274,7 +274,7 @@ export function createAsker(options: AskerOptions): Asker {
   const askOnce = async <T>(ask: Ask<T>, sign?: Signer): Promise<T> => {
     // The answer depends on where somebody is, so a new country asks anew.
     const from = ask.to.startsWith('/') ? home() : ''
-    const key = `${ask.method} ${from}${ask.to} ${ask.body ?? ''}`
+    const key = sign ? '' : `${ask.method} ${from}${ask.to} ${ask.body ?? ''}`
     // What is signed is never shared: two orders alike are two orders.
     let answer = sign ? undefined : underway.get(key)
     if (!answer) {
@@ -283,12 +283,14 @@ export function createAsker(options: AskerOptions): Asker {
         : ask.together && !sign
           ? fetchTogether(ask, ask.together, from)
           : fetchAnswer(ask, from, sign)
-      if (!sign) {
-        answer = answer.finally(() => underway.delete(key))
-        underway.set(key, answer)
-      }
+      if (!sign) underway.set(key, answer)
     }
-    const said = await answer
+    let said
+    try {
+      said = await answer
+    } finally {
+      if (!sign && underway.get(key) === answer) underway.delete(key)
+    }
     try {
       return ask.read(said)
     } catch (cause) {
