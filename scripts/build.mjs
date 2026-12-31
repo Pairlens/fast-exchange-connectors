@@ -25,6 +25,7 @@ function compile() {
   const options = {
     noEmit: 'false',
     declaration: 'true',
+    emitDeclarationOnly: 'true',
     outDir: DIST,
     rootDir: 'src',
   }
@@ -36,6 +37,26 @@ function compile() {
   execFileSync(process.execPath, [TSC, '--project', 'tsconfig.json', ...args], {
     stdio: ['ignore', 2, 2],
   })
+  // Keep the documentation on the declarations. Emit readable JS without a
+  // second copy of those comments. The pure calls let bundlers drop accounts.
+  const sources = fs
+    .readdirSync(DIST, { recursive: true, encoding: 'utf8' })
+    .filter((name) => name.endsWith('.d.ts'))
+    .map((name) => path.join('src', name.replace(/\.d\.ts$/, '.ts')))
+  execFileSync(
+    'bun',
+    [
+      'build',
+      '--no-bundle',
+      '--emit-dce-annotations',
+      '--target=browser',
+      '--root=src',
+      `--outdir=${DIST}`,
+      '--banner=// Copyright (c) 2026 Juan Ignacio Molina Estrada\n// SPDX-License-Identifier: MIT',
+      ...sources,
+    ],
+    { stdio: ['ignore', 'ignore', 2] },
+  )
 }
 
 /** Every import that names a file of ours, in the code and in the types. */

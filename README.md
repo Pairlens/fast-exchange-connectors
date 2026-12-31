@@ -21,7 +21,7 @@ You will like it if:
 - **You want to learn one thing, not seventeen.** A book, a candle, an order and an error look the same at Kraken as they do at Hyperliquid. Change the exchange and keep your code.
 - **You are tired of looking after connections.** A lost update, a dead line, a laptop that slept: the library notices, repairs the book, fetches the missing candles and carries on.
 - **You want to know what leaves.** Your order goes from your program straight to the exchange, the way you wrote it. No server of ours, no broker code, no fee.
-- **You count kilobytes.** Your page carries the exchanges you import and no others. The prices of OKX are 18 KB, and 34 KB with accounts and orders (minified, brotli).
+- **You count kilobytes.** Your page carries the exchanges you import and no others. For OKX, requests alone take about 11 KiB, live prices take 20 KiB and trading takes 35 KiB (minified with Brotli compression).
 - **You read what you run.** An exchange is one file for its prices and one for its accounts. Neither opens a connection, starts a timer or remembers anything.
 
 ## Installation
@@ -57,6 +57,27 @@ exchange.close()
 You get a whole book, sorted, every time it changes. Behind that one call the library finds the market, opens a connection, asks for the book, puts the changes into it and checks that none went missing.
 
 Does your app only show prices? Import `okxPrices` in place of `okx`. The code for accounts and orders stays out of your page then, which is about half of it. Every exchange has one, such as `binancePrices` and `krakenFuturesPrices`.
+
+## Prices without a live connection
+
+For a page that asks for a price, a book or some history, use `createMarketReader` with the prices import. This leaves the code for connections and accounts out of the page.
+
+```ts
+import { createMarketReader } from '@pairlens/fast-exchange-connectors'
+import { okxPrices } from '@pairlens/fast-exchange-connectors/okx'
+
+const reader = createMarketReader(okxPrices)
+try {
+  const book = await reader.book({ base: 'BTC', quote: 'USDT' })
+  console.log(book.bids[0], book.asks[0])
+} finally {
+  reader.close()
+}
+```
+
+The reader has the same public requests as `createExchange`. Check `reader.has` to see which ones the exchange can answer. For subscriptions, accounts or prices that only come over a socket, such as Kraken spot tickers, use `createExchange`.
+
+[See how we measure speed, memory and download sizes.](docs/performance.md)
 
 ## Candles without holes
 

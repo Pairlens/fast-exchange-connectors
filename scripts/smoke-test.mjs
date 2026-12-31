@@ -58,7 +58,9 @@ function install() {
   }
   const extra = files.filter((file) => /^src\/|__tests__/.test(file))
   if (extra.length > 0) throw new Error(`It ships ${extra.join(', ')}`)
-  log(`${files.length} files, ${Math.round(info.size / 1024)} KB packed`)
+  log(
+    `${files.length} files, ${info.size} bytes packed, ${info.unpackedSize} unpacked`,
+  )
 
   fs.writeFileSync(
     inWork('package.json'),
@@ -138,6 +140,15 @@ const stop = exchange.watchBook({ base: 'BTC', quote: 'USDC' }, (heard) => {
 
 function bundle() {
   for (const [file, code] of Object.entries({
+    'okx-reads.js': `import { createMarketReader } from '${name}'
+import { okxPrices } from '${name}/okx'
+console.log(createMarketReader(okxPrices))`,
+    'okx-prices.js': `import { createExchange } from '${name}'
+import { okxPrices } from '${name}/okx'
+console.log(createExchange(okxPrices))`,
+    'okx.js': `import { createExchange } from '${name}'
+import { okx } from '${name}/okx'
+console.log(createExchange(okx))`,
     'one.js': `import { createExchange } from '${name}'
 import { hyperliquid } from '${name}/hyperliquid'
 console.log(createExchange(hyperliquid))`,
@@ -158,9 +169,29 @@ console.log(createExchange(hyperliquid))`,
       '--format=esm',
       '--platform=browser',
       `--outfile=${out}`,
+      '--metafile=meta.json',
     ])
-    const size = brotliCompressSync(fs.readFileSync(out)).length
-    log(`${file}: ${Math.round(size / 1024)} KB for a web page (brotli)`)
+    const bytes = fs.readFileSync(out)
+    log(
+      `${file} has ${bytes.length} bytes minified and ${brotliCompressSync(bytes).length} with Brotli`,
+    )
+    // Check the installed JavaScript as well as the TypeScript in prices-only.test.
+    const { outputs } = JSON.parse(fs.readFileSync(inWork('meta.json'), 'utf8'))
+    const included = Object.entries(Object.values(outputs)[0].inputs)
+      .filter(([, value]) => value.bytesInOutput > 0)
+      .map(([source]) => source)
+    const accounts =
+      /core\/(account|connect|later|order|order-keeper)\.js$|@noble\//
+    const live = /core\/(session|pool|wake|traded|asked)\.js$/
+    if (file === 'okx-reads.js' || file === 'okx-prices.js') {
+      const extra = included.filter(
+        (source) =>
+          accounts.test(source) ||
+          (file === 'okx-reads.js' && live.test(source)),
+      )
+      if (extra.length)
+        throw new Error(`${file} still includes ${extra.join(', ')}`)
+    }
   }
 }
 
