@@ -112,10 +112,12 @@ const TRADE = '/api/v2/spot/trade'
 
 // Reading
 
-type Fees = Record<string, { feeCoinCode: string; totalFee: number } | null> & {
-  /** `d` was paid in BGB, `r` in what the order got. */
-  newFees?: { d: number; r: number }
-}
+/** In the new format, `d` was paid in BGB and `r` in what the order got. */
+type Fees =
+  | { newFees: { d: number; r: number } }
+  | (Record<string, { feeCoinCode: string; totalFee: number } | null> & {
+      newFees?: null
+    })
 
 function feesOf({
   feeDetail,
@@ -124,17 +126,20 @@ function feesOf({
   quoteCoin,
 }: BitgetOrder): Array<BitgetFee> {
   if (!feeDetail) return []
-  const { newFees, ...before } = JSON.parse(feeDetail) as Fees
-  if (!newFees) {
-    return Object.values(before).flatMap((each) =>
-      each ? [{ feeCoin: each.feeCoinCode, fee: String(each.totalFee) }] : [],
-    )
+  const detail = JSON.parse(feeDetail) as Fees
+  const { newFees } = detail
+  const fees: Array<BitgetFee> = []
+  if (newFees) {
+    fees.push({ feeCoin: 'BGB', fee: String(newFees.d) })
+    const got = side === 'buy' ? baseCoin : quoteCoin
+    if (got) fees.push({ feeCoin: got, fee: String(newFees.r) })
+  } else {
+    for (const each of Object.values(detail)) {
+      if (each)
+        fees.push({ feeCoin: each.feeCoinCode, fee: String(each.totalFee) })
+    }
   }
-  const got = side === 'buy' ? baseCoin : quoteCoin
-  return [
-    { feeCoin: 'BGB', fee: String(newFees.d) },
-    ...(got ? [{ feeCoin: got, fee: String(newFees.r) }] : []),
-  ]
+  return fees
 }
 
 const reported = (
