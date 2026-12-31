@@ -140,14 +140,13 @@ const candle = ([ts, open, close, high, low, volume]: RawCandle): Candle => ({
 })
 
 function book(raw: Array<RawLevel>): BookNews {
-  const levels = (sign: 1 | -1): Array<Level> =>
-    raw
-      .filter(([, , amount]) => amount * sign > 0)
-      .map(([price, orders, amount]) => [
-        price,
-        orders === 0 ? 0 : Math.abs(amount),
-      ])
-  return { bids: levels(1), asks: levels(-1) }
+  const bids: Array<Level> = []
+  const asks: Array<Level> = []
+  for (const [price, orders, amount] of raw) {
+    const side = amount > 0 ? bids : amount < 0 ? asks : null
+    side?.push([price, orders === 0 ? 0 : Math.abs(amount)])
+  }
+  return { bids, asks }
 }
 
 /** What it says the best 25 of each side add up to. */
@@ -254,24 +253,25 @@ function hello(said: Hello, { answer, notes }: Line): Array<News> {
 }
 
 /** The time stands at the end, and its number among all frames before it. */
-const timeOf = (rest: Array<unknown>): number => Number(rest.at(-1))
+const timeOf = (frame: Told): number =>
+  frame.length > 2 ? Number(frame[frame.length - 1]) : NaN
 
 function news(frame: Told, { notes }: Line): Array<News> {
-  const [chanId, what, ...rest] = frame
+  const [chanId, what] = frame
   const topic = notes.get(String(chanId)) as Topic | undefined
   if (!topic || what === 'hb') return []
   const { on, channel, isNew } = topic
   if (what === 'cs') {
-    const sum = Number(rest[0]) >>> 0
+    const sum = Number(frame[2]) >>> 0
     return [
-      { on, book: { bids: [], asks: [], checksum: sum, ts: timeOf(rest) } },
+      { on, book: { bids: [], asks: [], checksum: sum, ts: timeOf(frame) } },
     ]
   }
-  if (what === 'te') return [{ on, trades: [trade(rest[0] as RawTrade)] }]
+  if (what === 'te') return [{ on, trades: [trade(frame[2] as RawTrade)] }]
   // It has told that one already.
   if (what === 'tu' || !Array.isArray(what)) return []
   topic.isNew = false
-  const ts = timeOf(rest)
+  const ts = timeOf(frame)
   const isList = what.length === 0 || Array.isArray(what[0])
   switch (channel) {
     case 'ticker':
@@ -283,7 +283,9 @@ function news(frame: Told, { notes }: Line): Array<News> {
       return [{ on, candles: (isList ? what : [what]).map(candle) }]
     case 'book': {
       const levels = book(isList ? what : [what])
-      return [{ on, book: { ...levels, whole: isNew, ts } }]
+      levels.whole = isNew
+      levels.ts = ts
+      return [{ on, book: levels }]
     }
   }
 }

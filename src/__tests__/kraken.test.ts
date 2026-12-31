@@ -155,6 +155,23 @@ describe('Kraken', () => {
     expect(since * 1_000).toBe(before - 3 * 3_600_000)
   })
 
+  it('leaves the cursor and the empty first candle out of a short page', async () => {
+    const [first, second, third] = reads.candles.result['BTC/USD']
+    const net = new FakeNet()
+      .answer('/AssetPairs', reads.markets)
+      .answer('/OHLC', {
+        result: {
+          last: reads.candles.result.last,
+          'BTC/USD': [[0, ...first.slice(1)], first, second, third],
+        },
+      })
+    const { exchange } = start(kraken, net)
+    const page = await exchange.candles(BTC, '1h', { limit: 4 })
+    expect(page.map(({ ts }) => ts)).toEqual([
+      1_798_567_200_000, 1_798_570_800_000, 1_798_574_400_000,
+    ])
+  })
+
   it('makes candles of two hours out of two of one', async () => {
     const { net, exchange } = spot()
     const candles = await exchange.candles(BTC, '2h', { limit: 2 })

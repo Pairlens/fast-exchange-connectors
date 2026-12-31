@@ -24,15 +24,25 @@ export type Taken =
   /** Something is missing, or about to be. The book has to be asked for again. */
   | 'gap'
 
+// Both sides sort from the smallest rank to the largest. Flipping the
+// sign for bids is exact. The prices and amounts themselves are untouched.
+type Direction = -1 | 1
+const BIDS = -1
+const ASKS = 1
+
 /** The place of a price, or where it would go, in levels with the best first. */
-function placeOf(levels: Array<Level>, price: number, falling: boolean) {
-  let low = 0
+function placeOf(levels: Array<Level>, rank: number, direction: Direction) {
+  // The caller handles an empty side. Check the best price before
+  // searching the rest, since an improved quote also goes here.
+  const first = direction * levels[0][0]
+  if (first >= rank) return 0
+  let low = 1
   let high = levels.length
   while (low < high) {
     const middle = (low + high) >> 1
-    const there = levels[middle][0]
-    if (there === price) return middle
-    if (falling ? there > price : there < price) low = middle + 1
+    const there = direction * levels[middle][0]
+    if (there === rank) return middle
+    if (there < rank) low = middle + 1
     else high = middle
   }
   return low
@@ -59,156 +69,153 @@ const FRONT = 512
 
 type BookRule = Pick<BookStream, 'keep' | 'checksum' | 'whole'>
 
-class Side {
-  levels: Array<Level> = []
-  #rest: Array<Level> = []
-  #shown: Array<Level> | null = null
-  #depth = 0
+type Side = {
+  levels: Array<Level>
+  rest: Array<Level>
+  depth: number
+  shown: Array<Level> | null
+  /** Changes beyond a partial snapshot cannot be trusted. */
+  edge: number | null
+}
 
-  /**
-   * The last price of a side somebody told us all of. We cannot use changes
-   * behind it, because we never knew what else was there.
-   */
-  edge: number | null = null
+const count = (book: Side) => book.levels.length + book.rest.length
 
-  readonly #falling: boolean
+function side(
+  order: Direction,
+  changes: Array<Level> = [],
+  units = 1,
+  upTo?: number,
+): Side {
+  const book: Side = {
+    levels: changes,
+    rest: [],
+    depth: 0,
+    shown: null,
+    edge: null,
+  }
+  if (!changes.length) return book
+  // A snapshot usually arrives in order, sometimes worst first. A level
+  // that occurs twice or goes away still has to be read in arrival order.
+  const direction = changes[0][0] > changes[changes.length - 1][0] ? BIDS : ASKS
+  let at = 0
+  if (units === 1) {
+    let last = -Infinity
+    for (; at < changes.length; at++) {
+      const row = changes[at]
+      const current = direction * row[0]
+      if (!(row[1] > 0) || current <= last) break
+      last = current
+    }
+  }
+  if (at !== changes.length || direction !== order) {
+    book.levels = changes.slice(0, at)
+    if (at < changes.length) change(book, changes, units, direction, at)
+    if (direction !== order) book.levels.reverse()
+  }
+  if (upTo !== undefined && book.levels.length >= upTo)
+    book.edge = book.levels[book.levels.length - 1][0]
+  return book
+}
 
-  constructor(
-    falling: boolean,
-    changes?: Array<Level>,
-    units = 1,
-    upTo?: number,
+function change(
+  book: Side,
+  changes: Array<Level>,
+  units: number,
+  direction: Direction,
+  from = 0,
+): void {
+  const { levels, edge, rest } = book
+  // Use one boundary throughout the message, even if its price is removed.
+  const cut = rest[0]?.[0]
+  for (let i = from; i < changes.length; i++) {
+    const row = changes[i]
+    const price = row[0]
+    const rank = direction * price
+    if (edge !== null && rank > direction * edge) continue
+    const side = cut !== undefined && rank >= direction * cut ? rest : levels
+    const last = side[side.length - 1]
+    const at =
+      !last || direction * last[0] < rank
+        ? side.length
+        : placeOf(side, rank, direction)
+    const there = at < side.length && side[at][0] === price
+    const size = units === 1 ? row[1] : times(row[1], units)
+    if (size > 0) {
+      const level: Level = units === 1 ? row : [price, size]
+      if (there) side[at] = level
+      else if (at === side.length) side.push(level)
+      else if (at === 0) side.unshift(level)
+      else side.splice(at, 0, level)
+    } else if (there) {
+      if (at === 0) side.shift()
+      else side.splice(at, 1)
+    } else continue
+    const place = side === levels ? at : levels.length + at
+    if (place < book.depth || book.depth < 0) book.shown = null
+  }
+}
+
+function drop(book: Side, places: Array<number>): void {
+  if (!places.length) return
+  const { levels, rest } = book
+  // From the back, so that the places before it still count.
+  for (const at of [...places].sort((a, b) => b - a)) {
+    if (at < levels.length) levels.splice(at, 1)
+    else rest.splice(at - levels.length, 1)
+  }
+  book.shown = null
+}
+
+function trim(
+  book: Side,
+  { keep, checksum }: BookRule,
+  source: Array<Level>,
+): void {
+  const { levels, rest } = book
+  // A checksum always gets the whole side, best first.
+  if (
+    keep === undefined &&
+    !checksum &&
+    (levels.length > FRONT * 2 || (rest.length && levels.length < FRONT / 2))
   ) {
-    this.#falling = falling
-    if (!changes?.length) return
-    // A snapshot usually arrives in order, sometimes worst first. A level
-    // that occurs twice or goes away still has to be read in arrival order.
-    const descending = changes[0][0] > changes[changes.length - 1][0]
-    let at = 0
-    if (units === 1) {
-      let last = descending ? Infinity : -Infinity
-      for (; at < changes.length; at++) {
-        const row = changes[at]
-        if (!(row[1] > 0) || (descending ? row[0] >= last : row[0] <= last))
-          break
-        last = row[0]
-      }
-    }
-    if (at === changes.length && descending === falling) {
-      // trim will copy the levels we keep, once their number is known.
-      this.levels = changes
-    } else {
-      this.levels = changes.slice(0, at)
-      if (at < changes.length) this.change(changes, units, descending, at)
-      if (descending !== falling) this.levels.reverse()
-    }
-    if (upTo !== undefined && this.levels.length >= upTo)
-      this.edge = this.levels[this.levels.length - 1][0]
-  }
+    const all = rest.length ? levels.concat(rest) : levels
+    book.levels = all.slice(0, FRONT)
+    book.rest = all.slice(FRONT)
+  } else if (levels === source) book.levels = levels.slice(0, keep)
+  else if (keep !== undefined && levels.length > keep) levels.length = keep
+}
 
-  get length(): number {
-    return this.levels.length + this.#rest.length
+function show(book: Side, most: number, units: number): Array<Level> {
+  if (book.shown && book.depth === most) return book.shown
+  book.depth = most
+  const end = most <= -1 ? Math.max(count(book) + Math.trunc(most), 0) : most
+  const { levels, rest } = book
+  const top =
+    rest.length && end > levels.length
+      ? levels.concat(
+          end >= count(book) ? rest : rest.slice(0, end - levels.length),
+        )
+      : levels.slice(0, end)
+  if (units !== 1) {
+    for (let i = 0; i < top.length; i++)
+      top[i] = [top[i][0], times(top[i][1], units)]
   }
-
-  drop(places: Array<number>): void {
-    if (!places.length) return
-    // From the back, so that the places before it still count.
-    for (const at of [...places].sort((a, b) => b - a)) {
-      if (at < this.levels.length) this.levels.splice(at, 1)
-      else this.#rest.splice(at - this.levels.length, 1)
-    }
-    this.#shown = null
-  }
-
-  change(
-    changes: Array<Level>,
-    units: number,
-    falling = this.#falling,
-    from = 0,
-  ): void {
-    const { levels, edge } = this
-    const rest = this.#rest
-    // Use one boundary throughout the message, even if its price is removed.
-    const cut = rest[0]?.[0]
-    for (let i = from; i < changes.length; i++) {
-      const row = changes[i]
-      const price = row[0]
-      if (edge !== null && (falling ? price < edge : price > edge)) continue
-      const side =
-        cut !== undefined && (falling ? price <= cut : price >= cut)
-          ? rest
-          : levels
-      const last = side[side.length - 1]
-      const at =
-        !last || (falling ? last[0] > price : last[0] < price)
-          ? side.length
-          : placeOf(side, price, falling)
-      const there = at < side.length && side[at][0] === price
-      const size = units === 1 ? row[1] : times(row[1], units)
-      if (size > 0) {
-        const level: Level = units === 1 ? row : [price, size]
-        if (there) side[at] = level
-        else if (at === side.length) side.push(level)
-        else if (at === 0) side.unshift(level)
-        else side.splice(at, 0, level)
-      } else if (there) {
-        if (at === 0) side.shift()
-        else side.splice(at, 1)
-      } else continue
-      const place = side === levels ? at : levels.length + at
-      if (place < this.#depth || this.#depth < 0) this.#shown = null
-    }
-  }
-
-  trim({ keep, checksum }: BookRule, source: Array<Level>): void {
-    const levels = this.levels
-    const rest = this.#rest
-    // A checksum always gets the whole side, best first.
-    if (
-      keep === undefined &&
-      !checksum &&
-      (levels.length > FRONT * 2 || (rest.length && levels.length < FRONT / 2))
-    ) {
-      const all = rest.length ? levels.concat(rest) : levels
-      this.levels = all.slice(0, FRONT)
-      this.#rest = all.slice(FRONT)
-    } else if (levels === source) this.levels = levels.slice(0, keep)
-    else if (keep !== undefined && levels.length > keep) levels.length = keep
-  }
-
-  top(most: number, units: number): Array<Level> {
-    if (this.#shown && this.#depth === most) return this.#shown
-    this.#depth = most
-    const end = most <= -1 ? Math.max(this.length + Math.trunc(most), 0) : most
-    const levels = this.levels
-    const rest = this.#rest
-    const top =
-      rest.length && end > levels.length
-        ? levels.concat(
-            end >= this.length ? rest : rest.slice(0, end - levels.length),
-          )
-        : levels.slice(0, end)
-    if (units !== 1) {
-      for (let i = 0; i < top.length; i++)
-        top[i] = [top[i][0], times(top[i][1], units)]
-    }
-    this.#shown = top
-    return top
-  }
+  book.shown = top
+  return top
 }
 
 /** A one-time read needs no sequence tracking or second copy of either side. */
 export function snapshot(news: BookNews, units: number, levels: number): Book {
   return {
-    bids: new Side(true, news.bids, units).levels.slice(0, levels),
-    asks: new Side(false, news.asks, units).levels.slice(0, levels),
+    bids: side(BIDS, news.bids, units).levels.slice(0, levels),
+    asks: side(ASKS, news.asks, units).levels.slice(0, levels),
     ts: news.ts ?? Date.now(),
   }
 }
 
 export class BookKeeper {
-  #bids = new Side(true)
-  #asks = new Side(false)
+  #bids = side(BIDS)
+  #asks = side(ASKS)
   #loaded = false
   #ts = 0
   #seq: number | null = null
@@ -232,16 +239,16 @@ export class BookKeeper {
   }
 
   reset(): void {
-    this.#bids = new Side(true)
-    this.#asks = new Side(false)
+    this.#bids = side(BIDS)
+    this.#asks = side(ASKS)
     this.#loaded = false
   }
 
   take(news: BookNews): Taken {
     const units = this.#rule.checksum ? 1 : this.#units
     if (news.whole) {
-      this.#bids = new Side(true, news.bids, units, news.upTo)
-      this.#asks = new Side(false, news.asks, units, news.upTo)
+      this.#bids = side(BIDS, news.bids, units, news.upTo)
+      this.#asks = side(ASKS, news.asks, units, news.upTo)
       this.#crossed = 0
       this.#loaded = true
       this.#seq = news.seq ?? null
@@ -265,23 +272,25 @@ export class BookKeeper {
       this.#overlaps = false
     }
     if (seq !== undefined) this.#seq = seq
+    const bids = this.#bids
+    const asks = this.#asks
     if (news.gone) {
-      const [bids, asks] = news.gone
+      const [bidPlaces, askPlaces] = news.gone
       if (
-        bids.some((place) => place >= this.#bids.length) ||
-        asks.some((place) => place >= this.#asks.length)
+        bidPlaces.some((place) => place >= count(bids)) ||
+        askPlaces.some((place) => place >= count(asks))
       ) {
         return 'gap'
       }
-      this.#bids.drop(bids)
-      this.#asks.drop(asks)
+      drop(bids, bidPlaces)
+      drop(asks, askPlaces)
     }
-    if (news.bids.length) this.#bids.change(news.bids, units)
-    if (news.asks.length) this.#asks.change(news.asks, units)
+    if (news.bids.length) change(bids, news.bids, units, BIDS)
+    if (news.asks.length) change(asks, news.asks, units, ASKS)
     // The price has walked most of the way to where our knowledge ends.
     const isThin =
-      (this.#bids.edge !== null && this.#bids.length < this.#enough) ||
-      (this.#asks.edge !== null && this.#asks.length < this.#enough)
+      (bids.edge !== null && count(bids) < this.#enough) ||
+      (asks.edge !== null && count(asks) < this.#enough)
     return isThin ? 'gap' : this.#settle(news)
   }
 
@@ -295,22 +304,24 @@ export class BookKeeper {
     // count contracts in coins here instead of once when a level comes in.
     const units = this.#rule.checksum ? this.#units : 1
     return {
-      bids: this.#bids.top(levels, units),
-      asks: this.#asks.top(levels, units),
+      bids: show(this.#bids, levels, units),
+      asks: show(this.#asks, levels, units),
       ts: this.#ts,
     }
   }
 
   #settle(news: BookNews): Taken {
     const { checksum } = this.#rule
-    this.#bids.trim(this.#rule, news.bids)
-    this.#asks.trim(this.#rule, news.asks)
+    const bids = this.#bids
+    const asks = this.#asks
+    trim(bids, this.#rule, news.bids)
+    trim(asks, this.#rule, news.asks)
     this.#ts = news.ts ?? Date.now()
     if (checksum && news.checksum !== undefined) {
-      const sum = checksum({ bids: this.#bids.levels, asks: this.#asks.levels })
+      const sum = checksum({ bids: bids.levels, asks: asks.levels })
       if (sum !== null && sum !== news.checksum) return 'gap'
     }
-    const isCrossed = this.#bids.levels[0]?.[0] >= this.#asks.levels[0]?.[0]
+    const isCrossed = bids.levels[0]?.[0] >= asks.levels[0]?.[0]
     this.#crossed = isCrossed ? this.#crossed + 1 : 0
     return this.#crossed > CROSSED_AT_MOST ? 'gap' : 'in'
   }

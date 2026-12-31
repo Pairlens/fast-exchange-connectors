@@ -81,13 +81,14 @@ const get = <T>(
   path: string,
   about: Record<string, string | number | undefined>,
   read: (result: any) => T,
-): Ask<T> => ({
-  to: `/0/public/${path}?${Object.entries({ ...about, assetVersion: 1 })
-    .filter(([, value]) => value !== undefined)
-    .map(([name, value]) => `${name}=${value}`)
-    .join('&')}`,
-  read: ({ result }) => read(result),
-})
+): Ask<T> => {
+  let to = `/0/public/${path}?`
+  for (const name of Object.keys(about)) {
+    const value = about[name]
+    if (value !== undefined) to += `${name}=${value}&`
+  }
+  return { to: to + 'assetVersion=1', read: ({ result }) => read(result) }
+}
 
 /** A question about one pair has its answer under a name of its own. */
 const ofOne = <T>(result: Record<string, T>): T => {
@@ -192,10 +193,12 @@ export const krakenPrices: PriceFile = {
       (result) =>
         ofOne<Array<KrakenCandle>>(result)
           // One that never traded has a candle at the beginning of time.
-          .filter(([opened]) => opened > 0)
-          .map(candle)
-          .filter(({ ts }) => before === null || ts < before)
-          .slice(-limit),
+          .filter(
+            ([opened]) =>
+              opened > 0 && (before === null || opened * 1_000 < before),
+          )
+          .slice(-limit)
+          .map(candle),
     ),
   watchCandles: watchCandles((minutes) => `candles${minutes}`),
 

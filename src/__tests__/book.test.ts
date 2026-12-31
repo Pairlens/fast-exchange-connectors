@@ -67,6 +67,35 @@ describe('a book', () => {
     ])
   })
 
+  it('keeps neighbouring prices distinct when both best prices change', () => {
+    const keeper = new BookKeeper()
+    const next = 1 + Number.EPSILON
+    const above = next + Number.EPSILON
+    const last = above + Number.EPSILON
+    keeper.take({ whole: true, bids: [[1, 2]], asks: [[last, 3]] })
+    keeper.take({
+      bids: [
+        [next, 4],
+        [next, 5],
+      ],
+      asks: [
+        [above, 6],
+        [above, 7],
+      ],
+    })
+    const before = keeper.top(2)
+    keeper.take({ bids: [[next, 0]], asks: [[above, 0]] })
+    expect(prices(keeper)).toEqual([[1], [last]])
+    expect(before.bids).toEqual([
+      [next, 5],
+      [1, 2],
+    ])
+    expect(before.asks).toEqual([
+      [above, 7],
+      [last, 3],
+    ])
+  })
+
   it('adds, changes and takes away', () => {
     const keeper = new BookKeeper()
     keeper.take(whole())

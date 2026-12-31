@@ -630,7 +630,8 @@ function open(
     sourceOf,
     candlePages,
     cannot,
-    closed: () => closed,
+    closed: () =>
+      closed ? trouble('closed', `${file.name} was closed`) : null,
   })
   const canQuote = !file.hearsTickers || !!streams
 
@@ -797,7 +798,7 @@ type LiveOptions = Omit<Host, 'poolIn' | 'forget' | 'network' | 'onError'> & {
     limit: number,
   ) => Promise<Array<Candle>>
   cannot: (what: string) => ExchangeError
-  closed: () => boolean
+  closed: () => ExchangeError | null
 }
 
 /** Keeping the live methods together lets a bundler leave them all out. */
@@ -881,7 +882,8 @@ function startLive(
   /** One after the other: who is there already does not hear the first word. */
   const hear = (list: Array<Market>): Promise<Map<string, Ticker>> => {
     const mine = heard.then(() => {
-      if (closed()) throw trouble('closed', `${file.name} was closed`)
+      const error = closed()
+      if (error) throw error
       listening ??= { ...deps, pool: poolIn(new Map()) }
       return hearPrices(listening, list)
     })
@@ -915,8 +917,8 @@ function startLive(
       }
       return shared.add(hear, say)
     }
-    if (closed())
-      return refuseWatch(say, trouble('closed', `${file.name} was closed`))
+    const error = closed()
+    if (error) return refuseWatch(say, error)
     if ('id' in which) return start(which)
     const here = known(which) ?? guess(which)
     return here
@@ -935,7 +937,8 @@ function startLive(
   }
 
   const connect: Exchange['connect'] = (asked) => {
-    if (closed()) throw trouble('closed', `${file.name} was closed`)
+    const error = closed()
+    if (error) throw error
     const { account: rules } = file
     if (!rules) {
       throw trouble('refused', `${file.name} takes no orders from here`)

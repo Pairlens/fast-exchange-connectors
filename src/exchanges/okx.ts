@@ -198,7 +198,6 @@ function news({ arg, action, data = [] }: OkxFrame): Array<News> {
   if (!arg) return []
   const { channel, instId } = arg
   const on = `${channel}:${instId}`
-  if (channel.startsWith('candle')) return [{ on, candles: data.map(candle) }]
   switch (channel) {
     case 'tickers':
       return data.map((raw) => ({ on, ticker: ticker(raw) }))
@@ -210,7 +209,9 @@ function news({ arg, action, data = [] }: OkxFrame): Array<News> {
         book: readBook(raw, action === 'snapshot'),
       }))
     default:
-      return []
+      return channel.startsWith('candle')
+        ? [{ on, candles: data.map(candle) }]
+        : []
   }
 }
 
@@ -293,10 +294,10 @@ const topic = (channel: string, instId: string, on = 'public') => ({
   ],
 })
 
-const typesOf = (kinds: Array<string>) => [
-  ...(kinds.includes('spot') ? ['SPOT'] : []),
-  ...(kinds.includes('perp') ? PERPS : []),
-]
+const typesOf = (kinds: Array<string>) => {
+  const others = kinds.includes('perp') ? PERPS : []
+  return kinds.includes('spot') ? ['SPOT', ...others] : others
+}
 
 /** A list that comes in one part for each type. */
 const lists = (path: string, weight: number, types: Array<string>) =>

@@ -126,9 +126,11 @@ const market = (raw: Product): Market => ({
  * too, unless USDC has one of its own for that coin.
  */
 export function marketsInPage(raws: Array<ExchangeProduct>): Array<Market> {
-  const online = raws.filter(({ status }) => status === 'online')
-  const ids = new Set(online.map(({ id }) => id))
-  return online.flatMap((raw) => {
+  const ids = new Set<string>()
+  for (const raw of raws) if (raw.status === 'online') ids.add(raw.id)
+  const all: Array<Market> = []
+  for (const raw of raws) {
+    if (raw.status !== 'online') continue
     const { id, base_currency: base, quote_currency: quote } = raw
     const own: Market = {
       id,
@@ -141,11 +143,13 @@ export function marketsInPage(raws: Array<ExchangeProduct>): Array<Market> {
       contractSize: 1,
       own: { book: id },
     }
-    const twin = `${base}-USDC`
-    return quote === 'USD' && base !== 'USDC' && !ids.has(twin)
-      ? [own, { ...own, id: twin, quote: 'USDC' }]
-      : [own]
-  })
+    all.push(own)
+    if (quote === 'USD' && base !== 'USDC') {
+      const twin = `${base}-USDC`
+      if (!ids.has(twin)) all.push({ ...own, id: twin, quote: 'USDC' })
+    }
+  }
+  return all
 }
 
 const TIMEFRAMES: Partial<Record<Timeframe, string>> = {
@@ -197,11 +201,14 @@ const CHANNELS = {
 type Channel = keyof typeof CHANNELS
 type Wish = { channel: Channel; id: string }
 
-const topic = (channel: Channel, of: Market, socket: string): Topic => ({
-  name: `${channel}:${bookOf(of)}`,
-  ask: { channel, id: bookOf(of) } satisfies Wish,
-  socket,
-})
+const topic = (channel: Channel, of: Market, socket: string): Topic => {
+  const id = bookOf(of)
+  return {
+    name: `${channel}:${id}`,
+    ask: { channel, id } satisfies Wish,
+    socket,
+  }
+}
 
 const frame = (type: 'subscribe' | 'unsubscribe', wishes: Array<Wish>) => {
   const ids = (of: string) =>
@@ -251,21 +258,14 @@ function read(said: any): Array<News> {
         },
       ]
     case 'l2update': {
-      const side = (name: string): Array<Level> =>
-        said.changes
-          .filter(([which]: [string]) => which === name)
-          .map(([, price, size]: [string, string, string]) =>
-            level([price, size]),
-          )
+      const bids: Array<Level> = []
+      const asks: Array<Level> = []
+      for (const [which, price, size] of said.changes) {
+        const side = which === 'buy' ? bids : which === 'sell' ? asks : null
+        side?.push([Number(price), Number(size)])
+      }
       return [
-        {
-          on: `book:${id}`,
-          book: {
-            bids: side('buy'),
-            asks: side('sell'),
-            ts: Date.parse(said.time),
-          },
-        },
+        { on: `book:${id}`, book: { bids, asks, ts: Date.parse(said.time) } },
       ]
     }
     // What it says to every question, ours to keep the connection open too.
