@@ -11,11 +11,13 @@ import { isExchangeError } from '../errors'
 import { EVERY } from './every-exchange'
 import type { ExchangeFile, PriceFile } from '../format'
 
+// The same suite runs on the source and on the JavaScript installed by npm.
 const src = join(import.meta.dir, '..')
+const core = /core\/exchange\.[jt]s$/
 
 /** What an account needs, and nobody else. */
 const FOR_ACCOUNTS =
-  /core\/(account|connect|hmac|later|names|order|order-keeper)\.ts$|@noble\//
+  /core\/(account|connect|hmac|later|names|order|order-keeper)\.[jt]s$|@noble\//
 
 const names = EVERY.map(({ file }) => ({
   id: file.id,
@@ -37,8 +39,8 @@ async function carried(
   const page = join(folder, `${name}.ts`)
   await writeFile(
     page,
-    `import { ${factory} } from ${JSON.stringify(join(src, 'index.ts'))}
-     import { ${name} } from ${JSON.stringify(join(src, 'exchanges', `${id}.ts`))}
+    `import { ${factory} } from ${JSON.stringify(join(src, 'index'))}
+     import { ${name} } from ${JSON.stringify(join(src, 'exchanges', id))}
      globalThis.exchange = ${factory}(${name})`,
   )
   const { metafile } = await Bun.build({
@@ -86,7 +88,7 @@ describe('Prices without orders', () => {
 
   it.each(names)('come without that code at $id', async ({ id, name }) => {
     const files = await carried(id, `${name}Prices`)
-    expect(files.some((path) => path.endsWith('core/exchange.ts'))).toBe(true)
+    expect(files.some((path) => core.test(path))).toBe(true)
     expect(files.filter((path) => FOR_ACCOUNTS.test(path))).toEqual([])
   })
 
@@ -101,12 +103,12 @@ describe('Prices without orders', () => {
 describe('A page that makes requests only', () => {
   it('leaves out subscriptions, sessions and accounts', async () => {
     const files = await carried('okx', 'okxPrices', 'createMarketReader')
-    expect(files.some((path) => path.endsWith('core/exchange.ts'))).toBe(true)
+    expect(files.some((path) => core.test(path))).toBe(true)
     expect(
       files.filter(
         (path) =>
           FOR_ACCOUNTS.test(path) ||
-          /core\/(session|socket|pool|wake|traded|asked)\.ts$/.test(path),
+          /core\/(session|socket|pool|wake|traded|asked)\.[jt]s$/.test(path),
       ),
     ).toEqual([])
   })

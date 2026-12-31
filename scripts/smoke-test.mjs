@@ -10,6 +10,7 @@
 //      much of it a web page has to load.
 //   4. Reads its declarations, and the examples of the README, with each major
 //      version of TypeScript that people still build with.
+//   5. With --test-built, runs the test suite against the installed JavaScript.
 
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -19,6 +20,7 @@ import path from 'node:path'
 import { browserPages, sizesOf } from './browser-pages.mjs'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
+const args = process.argv.slice(2)
 const { name, exports: entries } = JSON.parse(
   fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'),
 )
@@ -172,7 +174,7 @@ function bundle() {
 
   // With a second checkout's dist directory, build the same pages against
   // both releases. A normal smoke run checks the representative imports.
-  const reference = process.argv[2]
+  const reference = args.find((arg) => arg !== '--test-built')
   const aliases =
     reference &&
     Object.fromEntries(
@@ -300,12 +302,33 @@ function readTypes() {
   )
 }
 
+/** Only the tests come from the checkout. Their relative imports must land
+ * on the JavaScript that left the build, including the code inside the core. */
+function testBuilt() {
+  const installed = inWork(path.join('node_modules', name))
+  const cwd = inWork('tests')
+  fs.cpSync(path.join(installed, 'dist'), path.join(cwd, 'src'), {
+    recursive: true,
+    filter: (file) => !file.endsWith('.d.ts'),
+  })
+  for (const file of ['package.json', 'README.md'])
+    fs.copyFileSync(path.join(installed, file), path.join(cwd, file))
+  for (const dir of ['src/__tests__', 'scripts/nightly'])
+    fs.cpSync(path.join(ROOT, dir), path.join(cwd, dir), { recursive: true })
+  log('Testing the installed JavaScript')
+  execFileSync('bun', ['test', '--parallel', '--reporter=dots'], {
+    cwd,
+    stdio: 'inherit',
+  })
+}
+
 try {
   install()
   load()
   stream()
   bundle()
   readTypes()
+  if (args.includes('--test-built')) testBuilt()
   fs.rmSync(work, { recursive: true, force: true })
 } catch (error) {
   console.error(`[smoke] failed in ${work}\n${error.message}`)

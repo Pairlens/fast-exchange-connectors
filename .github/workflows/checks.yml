@@ -26,5 +26,5 @@ jobs:
       - run: bun run build
       - name: Lint published package shape
         run: bun run lint:package
-      - name: Install the packed package somewhere else and use it
-        run: bun run smoke
+      - name: Install the package and test the JavaScript it ships
+        run: bun run smoke --test-built
