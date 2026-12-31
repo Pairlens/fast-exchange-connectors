@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Juan Ignacio Molina Estrada
+// SPDX-License-Identifier: MIT
 // Builds `dist`: JavaScript modules and their declarations, one file for each
 // source file. So a bundler takes the exchanges an app uses and no others, and
 // every one of them shares one copy of the core.
@@ -6,6 +8,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
+import { minify_sync } from 'terser'
 
 const require = createRequire(import.meta.url)
 const DIST = 'dist'
@@ -90,6 +93,31 @@ function completeImports() {
         if (at === undefined) lost.push(`${file} -> ${spec}`)
         return `${keyword}${gap}${quote}${at ?? spec}.js${quote}`
       })
+    }
+    // Fold constants and remove dead branches within each module. Keep
+    // names, separate statements and the hints that let a page drop accounts.
+    if (file.endsWith('.js')) {
+      const result = minify_sync(code, {
+        module: true,
+        ecma: 2022,
+        mangle: false,
+        compress: {
+          passes: 3,
+          inline: false,
+          reduce_funcs: false,
+          pure_getters: false,
+          sequences: false,
+          join_vars: false,
+          conditionals: false,
+        },
+        format: {
+          beautify: true,
+          indent_level: 2,
+          preserve_annotations: true,
+          comments: /Copyright|SPDX-License/,
+        },
+      })
+      code = result.code + '\n'
     }
     fs.writeFileSync(file, code)
   }

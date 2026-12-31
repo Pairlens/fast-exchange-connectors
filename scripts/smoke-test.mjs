@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Juan Ignacio Molina Estrada
+// SPDX-License-Identifier: MIT
 // What somebody gets who installs the package.
 //
 // Packs it exactly as npm would publish it, and in a project of its own:
@@ -11,9 +13,10 @@
 
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
-import { brotliCompressSync } from 'node:zlib'
+import { brotliCompressSync, gzipSync } from 'node:zlib'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
 const { name, exports: entries } = JSON.parse(
@@ -69,7 +72,7 @@ function install() {
       type: 'module',
       dependencies: { [name]: `file:${inWork(info.filename)}` },
       devDependencies: {
-        esbuild: '^0.28.0',
+        esbuild: '0.28.2',
         ...Object.fromEntries(
           Object.entries(TYPESCRIPT).map(([alias, range]) => [
             alias,
@@ -138,61 +141,113 @@ const stop = exchange.watchBook({ base: 'BTC', quote: 'USDC' }, (heard) => {
   log('A book arrives in Node')
 }
 
+// Keep the two full OKX imports below the v0.2.3 release. Pin esbuild in
+// the consumer project so a change of minifier does not move the goalposts.
+const sizesIn023 = {
+  okxPrices: [55132, 21215, 19232],
+  okx: [100385, 38602, 34665],
+}
+
 function bundle() {
-  for (const [file, code] of Object.entries({
-    'okx-reads.js': `import { createMarketReader } from '${name}'
-import { okxPrices } from '${name}/okx'
-console.log(createMarketReader(okxPrices))`,
-    'okx-prices.js': `import { createExchange } from '${name}'
-import { okxPrices } from '${name}/okx'
-console.log(createExchange(okxPrices))`,
-    'okx.js': `import { createExchange } from '${name}'
-import { okx } from '${name}/okx'
-console.log(createExchange(okx))`,
-    'one.js': `import { createExchange } from '${name}'
-import { hyperliquid } from '${name}/hyperliquid'
-console.log(createExchange(hyperliquid))`,
-    'all.js': paths
+  const { buildSync } = createRequire(inWork('package.json'))('esbuild')
+  function measure(contents, alias) {
+    const { outputFiles, metafile } = buildSync({
+      absWorkingDir: work,
+      stdin: { contents, resolveDir: work },
+      platform: 'browser',
+      format: 'esm',
+      bundle: true,
+      minify: true,
+      metafile: true,
+      write: false,
+      alias,
+    })
+    const bytes = outputFiles[0].contents
+    const sizes = [
+      bytes.length,
+      gzipSync(bytes).length,
+      brotliCompressSync(bytes).length,
+    ]
+    const included = Object.entries(Object.values(metafile.outputs)[0].inputs)
+      .filter(([, value]) => value.bytesInOutput > 0)
+      .map(([source]) => source)
+    return { sizes, included }
+  }
+
+  // With a second checkout's dist directory, build the same pages against
+  // both releases. A normal smoke run checks the representative imports.
+  const reference = process.argv[2]
+  const aliases =
+    reference &&
+    Object.fromEntries(
+      Object.entries(entries)
+        .filter(([, entry]) => entry.default)
+        .map(([key, entry]) => [
+          name + key.slice(1),
+          path.resolve(reference, path.relative('./dist', entry.default)),
+        ]),
+    )
+  const failures = []
+  function check(label, code, prices = false, reader = false) {
+    const { sizes, included } = measure(code)
+    const previous = aliases && !reader && measure(code, aliases).sizes
+    const [minified, gzip, brotli] = sizes
+    const change = previous ? ` (previously ${previous.join(', ')})` : ''
+    log(
+      `${label} uses ${minified} bytes minified, ${gzip} with gzip and ${brotli} with Brotli${change}`,
+    )
+
+    for (const limit of [sizesIn023[label], previous]) {
+      if (limit && sizes.some((n, i) => n >= limit[i])) {
+        failures.push(label)
+        break
+      }
+    }
+    // Check the installed JavaScript as well as the TypeScript in prices-only.test.
+    if (prices) {
+      const accounts =
+        /core\/(account|connect|hmac|later|names|order|order-keeper)\.js$|@noble\//
+      const live = /core\/(session|socket|pool|wake|traded|asked)\.js$/
+      const extra = included.filter(
+        (source) => accounts.test(source) || (reader && live.test(source)),
+      )
+      if (extra.length)
+        throw new Error(label + ' still includes ' + extra.join(', '))
+    }
+  }
+  for (const [key, entry] of Object.entries(entries)) {
+    if (
+      !entry.default?.startsWith('./dist/exchanges/') ||
+      key.endsWith('-hosts')
+    )
+      continue
+    const symbol = key
+      .slice(2)
+      .replace(/-(\w)/g, (_, letter) => letter.toUpperCase())
+    const page = (file, factory = 'createExchange') =>
+      `import { ${factory} } from '${name}'
+import { ${file} } from '${name + key.slice(1)}'
+console.log(${factory}(${file}))`
+    if (symbol === 'okx')
+      check('okxReader', page('okxPrices', 'createMarketReader'), true, true)
+    if (reference || symbol === 'okx')
+      check(symbol + 'Prices', page(symbol + 'Prices'), true)
+    if (reference || symbol === 'okx' || symbol === 'hyperliquid')
+      check(symbol, page(symbol))
+  }
+  check(
+    'all',
+    paths
       .map(
         (entry, at) =>
           `import * as e${at} from '${entry}'\nconsole.log(e${at})`,
       )
       .join('\n'),
-  })) {
-    fs.writeFileSync(inWork(file), code)
-    const out = inWork(`bundled-${file}`)
-    run('npx', [
-      'esbuild',
-      file,
-      '--bundle',
-      '--minify',
-      '--format=esm',
-      '--platform=browser',
-      `--outfile=${out}`,
-      '--metafile=meta.json',
-    ])
-    const bytes = fs.readFileSync(out)
-    log(
-      `${file} has ${bytes.length} bytes minified and ${brotliCompressSync(bytes).length} with Brotli`,
+  )
+  if (failures.length)
+    throw new Error(
+      'One or more measurements failed to shrink for ' + failures.join(', '),
     )
-    // Check the installed JavaScript as well as the TypeScript in prices-only.test.
-    const { outputs } = JSON.parse(fs.readFileSync(inWork('meta.json'), 'utf8'))
-    const included = Object.entries(Object.values(outputs)[0].inputs)
-      .filter(([, value]) => value.bytesInOutput > 0)
-      .map(([source]) => source)
-    const accounts =
-      /core\/(account|connect|later|order|order-keeper)\.js$|@noble\//
-    const live = /core\/(session|pool|wake|traded|asked)\.js$/
-    if (file === 'okx-reads.js' || file === 'okx-prices.js') {
-      const extra = included.filter(
-        (source) =>
-          accounts.test(source) ||
-          (file === 'okx-reads.js' && live.test(source)),
-      )
-      if (extra.length)
-        throw new Error(`${file} still includes ${extra.join(', ')}`)
-    }
-  }
 }
 
 /** An example that goes on from the first one, with what it takes from there. */
