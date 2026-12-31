@@ -8,7 +8,7 @@
 [A live order book](#a-live-order-book) · [An order](#an-order) · [Exchanges](#exchanges) · [Everything it does](#everything-it-does) · [Adding an exchange](docs/adding-an-exchange.md) · [Changelog](CHANGELOG.md) · [Fast Financial Charts](https://github.com/Pairlens/fast-financial-charts) · [Pairlens terminal](https://github.com/Pairlens/trading-terminal)
 
 <a href="#installation"><img src="docs/assets/badge-runs-in.svg" alt="Runs in browsers, Node, Bun and Deno" height="20" /></a>
-<a href="https://www.npmjs.com/package/@pairlens/fast-exchange-connectors?activeTab=dependencies"><img src="docs/assets/badge-dependencies.svg" alt="Its only dependency is noble, for signatures" height="20" /></a>
+<a href="https://www.npmjs.com/package/@pairlens/fast-exchange-connectors?activeTab=dependencies"><img src="docs/assets/badge-dependencies.svg" alt="Both runtime dependencies are noble packages for signatures" height="20" /></a>
 <a href="LICENSE"><img src="docs/assets/badge-license.svg" alt="MIT license" height="20" /></a>
 <a href="https://github.com/Pairlens/fast-exchange-connectors/actions/workflows/nightly.yml"><img src="https://github.com/Pairlens/fast-exchange-connectors/actions/workflows/nightly.yml/badge.svg?branch=main" alt="How last night's look at the real exchanges went" height="20" /></a>
 
@@ -21,7 +21,7 @@ You will like it if:
 - **You want to learn one thing, not seventeen.** A book, a candle, an order and an error look the same at Kraken as they do at Hyperliquid. Change the exchange and keep your code.
 - **You are tired of looking after connections.** A lost update, a dead line, a laptop that slept: the library notices, repairs the book, fetches the missing candles and carries on.
 - **You want to know what leaves.** Your order goes from your program straight to the exchange, the way you wrote it. No server of ours, no broker code, no fee.
-- **You count kilobytes.** Your page carries the exchanges you import and no others. For OKX, requests alone take about 11 KiB, live prices take 20 KiB and trading takes 35 KiB (minified with Brotli compression).
+- **You count kilobytes.** Your page carries the exchanges you import and no others. For OKX, requests alone take about 11 KiB, live prices take 18.5 KiB and trading takes 34 KiB (minified with Brotli compression).
 - **You read what you run.** An exchange is one file for its prices and one for its accounts. Neither opens a connection, starts a timer or remembers anything.
 
 ## Installation
@@ -30,7 +30,7 @@ You will like it if:
 npm i @pairlens/fast-exchange-connectors
 ```
 
-`bun add`, `pnpm add` and `yarn add` work the same way. It is made of ES modules with type declarations and runs in browsers, Node 22 and later, Bun and Deno. Its one dependency is [noble](https://paulmillr.com/noble/), for signatures.
+`bun add`, `pnpm add` and `yarn add` work the same way. It is made of ES modules with type declarations and runs in browsers, Node 22 and later, Bun and Deno. It uses two [noble](https://paulmillr.com/noble/) packages for signatures, `@noble/hashes` and `@noble/curves`. A bundler can leave both out of a page that uses only prices.
 
 ## A live order book
 

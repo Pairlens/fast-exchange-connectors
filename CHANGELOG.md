@@ -4,6 +4,23 @@ All notable changes to `@pairlens/fast-exchange-connectors` are documented here.
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Until 1.0
 a new minor version may change how something is called.
 
+## Unreleased
+
+- Pages that only make public requests can use `createMarketReader` with a prices import.
+  The code for live connections and trading stays out of the page.
+- Both the live prices and trading bundles are smaller than in 0.2.3. Looking up markets,
+  checking and placing orders, reading books and loading long charts take less work.
+  See [how we measured the changes](docs/performance.md).
+- A book with a bad checksum is repaired before it reaches a listener. Reconnecting
+  during a repair no longer leaves a second request running.
+- A repeated fill in an order history counts once when the account asks about fees.
+- An account keeps its feed only while someone is listening. Closing the account
+  also stops watches that are still waiting for a key or an account number.
+- When the order history is full, a final update still reaches the listener
+  and a trigger that changed its order number keeps its earlier fills.
+- Fills that arrive after a stop gets a new order number now update the original
+  order with their price and fees.
+
 ## 0.2.3
 
 The outcomes of an event at Polymarket and Kalshi came one after the other. Eight of them over a
