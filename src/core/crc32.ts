@@ -10,9 +10,12 @@ const TABLE = Uint32Array.from({ length: 256 }, (_, byte) => {
   return value
 })
 
-/** Of a text without any letter that takes more than one byte. */
-export function crc32(text: string): number {
-  let sum = 0xffffffff
+/**
+ * Of a text without any letter that takes more than one byte. Passing the
+ * previous sum lets a book add one number at a time without joining them.
+ */
+export function crc32(text: string, previous = 0): number {
+  let sum = previous ^ 0xffffffff
   for (let at = 0; at < text.length; at++) {
     sum = TABLE[(sum ^ text.charCodeAt(at)) & 0xff] ^ (sum >>> 8)
   }

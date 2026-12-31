@@ -34,8 +34,14 @@ export function readJson(text: string): unknown {
   try {
     return JSON.parse(text.replace(LONG_VALUE, '$1"$2"'))
   } catch {
-    // The number stood inside somebody's sentence. Then nothing was at stake.
-    return JSON.parse(text)
+    // A sentence can contain ":1234...," alongside a real order number.
+    // Skip entire strings, including escaped quotes, on this rare second pass.
+    return JSON.parse(
+      text.replace(
+        /"(?:[^"\\]|\\.)*"|([:[,]\s*)(-?\d{16,})(?=\s*[,}\]])/g,
+        (match, before, digits) => (digits ? `${before}"${digits}"` : match),
+      ),
+    )
   }
 }
 

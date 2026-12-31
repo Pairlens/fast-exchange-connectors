@@ -27,6 +27,17 @@ describe('a long number', () => {
     expect(found).toBeLessThan(15_000)
   })
 
+  it('keeps an order number even when another stands inside a sentence', () => {
+    const words =
+      'an escaped " quote, number :12345678901234567, and a backslash \\'
+    expect(
+      readJson(`{"said":${JSON.stringify(words)},"id":9876543210123456789}`),
+    ).toEqual({
+      said: words,
+      id: '9876543210123456789',
+    })
+  })
+
   it('keeps all of its digits, as text', () => {
     expect(
       readJson('{"id":1234567890123456789,"all":[-1234567890123456],"n":12.5}'),

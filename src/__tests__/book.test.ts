@@ -40,6 +40,33 @@ describe('a book', () => {
     ])
   })
 
+  it('takes repeated prices in arrival order, even when the worst came first', () => {
+    const keeper = new BookKeeper()
+    const bids: Array<Level> = [
+      [90, 1],
+      [91, 2],
+      [91, 4],
+      [92, 0],
+      [93, 1],
+    ]
+    const asks: Array<Level> = [
+      [100, 1],
+      [99, 2],
+      [99, 0],
+      [98, 3],
+    ]
+    keeper.take({ whole: true, bids, asks })
+    expect(keeper.top(10).bids).toEqual([
+      [93, 1],
+      [91, 4],
+      [90, 1],
+    ])
+    expect(keeper.top(10).asks).toEqual([
+      [98, 3],
+      [100, 1],
+    ])
+  })
+
   it('adds, changes and takes away', () => {
     const keeper = new BookKeeper()
     keeper.take(whole())
@@ -89,6 +116,53 @@ describe('a book', () => {
     const book = keeper.top(Infinity)
     expect(book.bids).toEqual([...bids].sort(([a], [b]) => b - a))
     expect(book.asks).toEqual([...asks].sort(([a], [b]) => a - b))
+  })
+
+  it('brings up deeper prices as hundreds of the best go away', () => {
+    const keeper = new BookKeeper()
+    const bids = Array.from({ length: 2500 }, (_, i): Level => [3000 - i, 1])
+    Object.freeze(bids)
+    keeper.take({ whole: true, bids, asks: [], upTo: bids.length })
+    const before = keeper.top(600)
+    expect(before.bids).toEqual(bids.slice(0, 600))
+    const gone = Array.from({ length: 900 }, (_, i) => i)
+    expect(
+      keeper.take({
+        bids: [
+          [100, 2],
+          [2100, 5],
+        ],
+        asks: [],
+        gone: [[...gone, 2000], []],
+      }),
+    ).toBe('in')
+    expect(keeper.top(Infinity).bids).toEqual([
+      [2100, 5],
+      ...bids.slice(901, 2000),
+      ...bids.slice(2001),
+    ])
+    expect(before.bids).toEqual(bids.slice(0, 600))
+  })
+
+  it('keeps only the same view at the same depth', () => {
+    const keeper = new BookKeeper()
+    keeper.take(whole())
+    const before = keeper.top(1)
+    keeper.take(bid(99, 7, { ts: 2 }))
+    const after = keeper.top(1)
+    expect(after.ts).toBe(2)
+    expect(after.bids).toBe(before.bids)
+    expect(keeper.top(2).bids).toEqual([
+      [100, 2],
+      [99, 7],
+    ])
+    expect(keeper.top(2).asks).toHaveLength(2)
+    keeper.take(bid(99, 0))
+    expect(keeper.top(2).bids).toEqual([
+      [100, 2],
+      [98, 3],
+    ])
+    expect(keeper.top(1).bids).toEqual(before.bids)
   })
 
   it('hands out the same list again for a side nothing happened on', () => {

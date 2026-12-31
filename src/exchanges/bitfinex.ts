@@ -154,12 +154,21 @@ function book(raw: Array<RawLevel>): BookNews {
 const ADDED_UP = 25
 
 function checksum({ bids, asks }: Pick<Book, 'bids' | 'asks'>): number {
-  const said: Array<number> = []
-  for (let at = 0; at < ADDED_UP; at++) {
-    if (at < bids.length) said.push(...bids[at])
-    if (at < asks.length) said.push(asks[at][0], -asks[at][1])
+  let sum: number | undefined
+  const add = (value: number) => {
+    sum = crc32(String(value), sum === undefined ? 0 : crc32(':', sum))
   }
-  return crc32(said.join(':'))
+  for (let at = 0; at < ADDED_UP; at++) {
+    if (at < bids.length) {
+      add(bids[at][0])
+      add(bids[at][1])
+    }
+    if (at < asks.length) {
+      add(asks[at][0])
+      add(-asks[at][1])
+    }
+  }
+  return sum ?? 0
 }
 
 // Its socket

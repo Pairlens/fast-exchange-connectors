@@ -186,8 +186,9 @@ function market(raw: OkxMarket): Array<Market> {
   ]
 }
 
-const wholeBook = (raw: OkxBook) => ({
-  whole: true,
+const readBook = (raw: OkxBook, whole = true) => ({
+  whole,
+  after: whole ? undefined : raw.prevSeqId,
   bids: raw.bids.map(level),
   asks: raw.asks.map(level),
   seq: raw.seqId,
@@ -208,10 +209,7 @@ function news({ arg, action, data = [] }: OkxFrame): Array<News> {
     case 'books':
       return data.map((raw: OkxBook) => ({
         on,
-        book:
-          action === 'snapshot'
-            ? wholeBook(raw)
-            : { ...wholeBook(raw), whole: false, after: raw.prevSeqId },
+        book: readBook(raw, action === 'snapshot'),
       }))
     default:
       return []
@@ -308,12 +306,15 @@ const lists = (path: string, weight: number, types: Array<string>) =>
   types.map((type) => get(`${path}?instType=${type}`, weight, (data) => data))
 
 /** One thing out of several lists, by the name of the market it is about. */
-const valuesOf = (rows: Array<any>, field: string) =>
-  new Map<string, number | null>(
-    rows
-      .filter((row) => row[field] !== undefined)
-      .map((row) => [row.instId, number(row[field])]),
-  )
+function valuesOf(lists: Array<Array<any>>, field: string) {
+  const found = new Map<string, number | null>()
+  for (const rows of lists) {
+    for (const row of rows) {
+      if (row[field] !== undefined) found.set(row.instId, number(row[field]))
+    }
+  }
+  return found
+}
 
 /** An index is named after the pair, without what kind of future it is for. */
 const indexOf = (instId: string): string => instId.replace(/-SWAP$|_UM.*$/, '')
@@ -408,19 +409,19 @@ export const okxPrices: PriceFile = {
         : []),
     ],
     read: (answers: Array<Array<any>>) => {
-      const rows = answers.flat()
-      const open = valuesOf(rows, 'oi')
-      const mark = valuesOf(rows, 'markPx')
-      return rows
-        .filter(({ last }) => last !== undefined)
-        .map((raw: OkxTicker) => ({
-          id: raw.instId,
-          ticker: {
-            ...ticker(raw),
-            mark: mark.get(raw.instId) ?? null,
-            openInterest: open.get(raw.instId) ?? null,
-          },
-        }))
+      const open = valuesOf(answers, 'oi')
+      const mark = valuesOf(answers, 'markPx')
+      const found = []
+      for (const rows of answers) {
+        for (const raw of rows) {
+          if (raw.last === undefined) continue
+          const price = ticker(raw)
+          price.mark = mark.get(raw.instId) ?? null
+          price.openInterest = open.get(raw.instId) ?? null
+          found.push({ id: raw.instId, ticker: price })
+        }
+      }
+      return found
     },
   }),
   watchTicker: ({ id }) => ({
@@ -438,7 +439,7 @@ export const okxPrices: PriceFile = {
   }),
 
   book: ({ id }) =>
-    get(`/market/books?instId=${id}&sz=400`, 1, ([raw]) => wholeBook(raw)),
+    get(`/market/books?instId=${id}&sz=400`, 1, ([raw]) => readBook(raw)),
   watchBook: ({ id }) => ({ ...topic('books', id), keep: 400 }),
 
   fundingRates: () => ({
@@ -450,8 +451,8 @@ export const okxPrices: PriceFile = {
       ),
     ],
     read: ([rates, ...others]: Array<Array<any>>) => {
-      const mark = valuesOf(others.flat(), 'markPx')
-      const index = valuesOf(others.flat(), 'idxPx')
+      const mark = valuesOf(others, 'markPx')
+      const index = valuesOf(others, 'idxPx')
       return rates.map((raw: OkxFunding) => {
         const { instId, fundingTime, nextFundingTime } = raw
         return {

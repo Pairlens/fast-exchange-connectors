@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Juan Ignacio Molina Estrada
 // SPDX-License-Identifier: MIT
 /** What watching brings, also when history is late or the connection breaks. */
-import { afterEach, describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it, setSystemTime } from 'bun:test'
 import { createExchange } from '../core/exchange'
-import { foldCandles, readTrades, startOf } from '../core/watch'
+import { foldCandles, keepTrades, readTrades, startOf } from '../core/watch'
 import { FakeNet, market, pretend, topic, until, wait } from './pretend'
 import type { Exchange } from '../core/exchange'
 import type { BookNews, ExchangeFile } from '../format'
@@ -87,6 +87,18 @@ describe('candles', () => {
     const { heard: later } = watch(exchange)
     await until(() => later.length > 0)
     expect(later[0].candles.at(-1)?.volume).toBe(2)
+  })
+
+  it('merge repeated minutes from history and the stream by volume, then recency', async () => {
+    const { net, exchange, connected } = start()
+    let answer: (candles: Array<Candle>) => void = () => {}
+    net.answer('&300', () => new Promise((resolve) => (answer = resolve)))
+    const { heard } = watch(exchange)
+    await connected()
+    net.socket.says(live(bar(1, 2), bar(0, 3)), live(bar(0, 3, 11)))
+    answer([bar(2), bar(1, 5), bar(1, 4), bar(0, 3, 9)])
+    await until(() => heard.length > 0)
+    expect(heard[0].candles).toEqual([bar(2), bar(1, 5), bar(0, 3, 11)])
   })
 
   it('fill the hole that a lost connection left, in order', async () => {
@@ -201,9 +213,15 @@ describe('candles', () => {
       .answer(`&2&before=${now - MINUTE}`, bars(3, 2))
       .answer(`&2&before=${now - 3 * MINUTE}`, bars(5, 4))
       .answer('&3', bars(2, 0))
-    const all = await exchange.candles(market('A'), '1m', { limit: 6 })
-    expect(minutesAgo(all)).toEqual([5, 4, 3, 2, 1, 0])
-    expect(net.asked).toHaveLength(3)
+    // The test can start one minute after the fixtures above were dated.
+    setSystemTime(now)
+    try {
+      const all = await exchange.candles(market('A'), '1m', { limit: 6 })
+      expect(minutesAgo(all)).toEqual([5, 4, 3, 2, 1, 0])
+      expect(net.asked).toHaveLength(3)
+    } finally {
+      setSystemTime()
+    }
   })
 
   it('are made of shorter ones where a market has none (Bitget)', async () => {
@@ -217,6 +235,21 @@ describe('candles', () => {
     const [first, second] = net.asked.map((url) => url.split('?')[1])
     expect(first).toBe('AUSD&15')
     expect(second).toBe('BUSD&2')
+  })
+
+  it('round folded volume to 14 significant digits at the integer boundary', () => {
+    const part = (volume: number, minute: number) => ({
+      ...bar(0, volume),
+      ts: minute * MINUTE,
+    })
+    for (const [a, b] of [
+      [0.1, 0.2],
+      [99_999_999_999_998, 1],
+      [99_999_999_999_999, 8],
+    ]) {
+      const [folded] = foldCandles([part(a, 0), part(b, 1)], '5m')
+      expect(folded.volume).toBe(Number((a + b).toPrecision(14)))
+    }
   })
 
   it('begin when the days of the exchange do (Bitget)', () => {
@@ -268,6 +301,38 @@ describe('a ticker', () => {
     net.socket.says({ on: 'ticker:AUSD', ticker: { dayAgo: 8 } })
     net.socket.says({ on: 'ticker:AUSD', ticker: { last: 6 } })
     expect(heard).toEqual([null, 25, -25])
+  })
+
+  it('keeps an independent snapshot of each partial price in coins', async () => {
+    const { net, exchange, connected } = start()
+    const heard: Array<Ticker> = []
+    exchange.watchTicker(market('A', { contractSize: 0.1 }), (ticker) =>
+      heard.push(ticker),
+    )
+    await connected()
+    const on = 'ticker:AUSD'
+    net.socket.says(
+      {
+        on,
+        ticker: { ts: 1, last: 10, openInterest: 5, volume24h: 7, dayAgo: 8 },
+      },
+      { on, ticker: { ts: 2, last: 8, openInterest: null } },
+    )
+    expect(heard[0]).toMatchObject({
+      ts: 1,
+      last: 10,
+      openInterest: 0.5,
+      volume24h: 0.7,
+      change24h: 25,
+    })
+    expect(heard[1]).toMatchObject({
+      ts: 2,
+      last: 8,
+      openInterest: null,
+      volume24h: 0.7,
+      change24h: 0,
+    })
+    expect(heard[0]).not.toHaveProperty('dayAgo')
   })
 
   it('is put together from what changed (OKX, ByBit futures)', async () => {
@@ -375,6 +440,28 @@ describe('trades', () => {
     size: 2,
     side: 'buy',
     ts,
+  })
+
+  it('keep the newest 100 for replay and remember 500 numbers across batches', () => {
+    const kept = keepTrades(market('A'))
+    const all = Array.from({ length: 2051 }, (_, i) => trade(String(i), i))
+    kept.add(all.slice(0, 200))
+    const first = kept.now()
+    for (let i = 200; i < all.length; i++) kept.add([all[i]])
+    expect(first).toEqual(all.slice(100, 200))
+    expect(kept.now()).toEqual(all.slice(-100))
+    expect(kept.add(all.slice(-501))).toEqual([all.at(-501)!])
+    expect(kept.add(all.slice(-499))).toEqual([])
+    expect(kept.now()).toEqual([...all.slice(-99), all.at(-501)!])
+  })
+
+  it('sort mixed timestamps without changing the source or the order of equal times', () => {
+    const input = [trade('d', 3), trade('b', 2), trade('c', 3), trade('a', 1)]
+    const read = readTrades(input, market('A', { contractSize: 0.1 }))
+    expect(read.map(({ id }) => id)).toEqual(['a', 'b', 'c', 'd'])
+    expect(read[0].size).toBe(0.2)
+    expect(input.map(({ id }) => id)).toEqual(['d', 'b', 'c', 'a'])
+    expect(input[0].size).toBe(2)
   })
 
   it('come once, in order, also when an exchange repeats them', async () => {

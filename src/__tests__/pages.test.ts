@@ -65,6 +65,19 @@ describe('pages of the past', () => {
     }
   })
 
+  it('trims excess rows once and never sorts the network response in place', async () => {
+    const recent = [ago(1), ago(0), ago(2)]
+    const older = [ago(3), ago(5), ago(4), ago(2)]
+    const found = await pagesBack({
+      limit: 5,
+      perAsk: () => 3,
+      ask: async ({ before }) => (before === null ? recent : older),
+    })
+    expect(found).toEqual(all(4))
+    expect(recent).toEqual([ago(1), ago(0), ago(2)])
+    expect(older).toEqual([ago(3), ago(5), ago(4), ago(2)])
+  })
+
   it('are three at once and no more', async () => {
     const { pages, rounds, asked } = exchange(all(5_000))
     const before = MIDDAY

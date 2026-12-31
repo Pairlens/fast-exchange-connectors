@@ -174,39 +174,39 @@ type Entry = {
 }
 
 export class SocketSession {
-  private ws: SocketConnection | null = null
-  private ready = false
-  private connecting = false
-  private destroyed = false
-  private reconnectAttempt = 0
-  private nextCallbackId = 0
-  private entries = new Map<string, Entry>()
+  #ws: SocketConnection | null = null
+  #ready = false
+  #connecting = false
+  #destroyed = false
+  #reconnectAttempt = 0
+  #nextCallbackId = 0
+  #entries = new Map<string, Entry>()
   /**
    * Identifies the socket generation. A socket we have already retired can
    * still fire `close` later (or never — the half-open case), so every close
    * carries the id it was opened with and stale ones are ignored.
    */
-  private connectionId = 0
-  private lastInboundAt = 0
+  #connectionId = 0
+  #lastInboundAt = 0
   /** Monotonic stamp of the ping still awaiting a pong; 0 when none is out. */
-  private pingSentAt = 0
+  #pingSentAt = 0
 
-  private pingTimer: ReturnType<typeof setInterval> | null = null
-  private disconnectTimer: ReturnType<typeof setTimeout> | null = null
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
-  private stableTimer: ReturnType<typeof setTimeout> | null = null
-  private livenessTimer: ReturnType<typeof setInterval> | null = null
-  private releaseWake: (() => void) | null = null
-  /**
-   * Woken whenever a generation is retired or the session is destroyed, so a
-   * connect attempt blocked on a venue's login round-trip can stop waiting on
-   * a socket that no longer exists. See `abandonedOn`.
-   */
-  private retireWaiters = new Set<() => void>()
+  #pingTimer: ReturnType<typeof setInterval> | null = null
+  #disconnectTimer: ReturnType<typeof setTimeout> | null = null
+  #reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  #stableTimer: ReturnType<typeof setTimeout> | null = null
+  #livenessTimer: ReturnType<typeof setInterval> | null = null
+  #releaseWake: (() => void) | null = null
+  /** There is at most one connection attempt, so only one login to abandon. */
+  #abandon: (() => void) | null = null
 
-  constructor(private readonly opts: SocketSessionOptions) {
-    this.releaseWake =
-      opts.wakeSource?.subscribe(() => this.handleWake()) ?? null
+  readonly #opts: SocketSessionOptions
+
+  constructor(opts: SocketSessionOptions) {
+    this.#opts = opts
+
+    this.#releaseWake =
+      opts.wakeSource?.subscribe(() => this.#handleWake()) ?? null
   }
 
   // ── Subscriptions ──
@@ -223,7 +223,7 @@ export class SocketSession {
     spec: SubscriptionSpec<TState>,
     callback: (data: unknown) => void,
   ): () => void {
-    let entry = this.entries.get(key)
+    let entry = this.#entries.get(key)
     if (!entry) {
       entry = {
         state: spec.state,
@@ -232,34 +232,34 @@ export class SocketSession {
         revive: spec.revive as ((state: unknown) => void) | undefined,
         callbacks: new Map(),
       }
-      this.entries.set(key, entry)
+      this.#entries.set(key, entry)
       // Send now if the socket is already open (send() no-ops when closed;
       // a pending/absent connection covers this entry in the on-open loop).
       entry.subscribe(entry.state)
     }
-    const id = this.nextCallbackId++
+    const id = this.#nextCallbackId++
     entry.callbacks.set(id, callback)
-    void this.ensureConnected()
+    void this.#ensureConnected()
 
     return () => {
-      const current = this.entries.get(key)
+      const current = this.#entries.get(key)
       if (!current || !current.callbacks.delete(id)) return
       if (current.callbacks.size === 0) {
-        this.entries.delete(key)
+        this.#entries.delete(key)
         current.unsubscribe(current.state)
-        this.maybeDisconnect()
+        this.#maybeDisconnect()
       }
     }
   }
 
   /** State registered for `key`, or undefined if nothing is subscribed. */
   getState<TState>(key: string): TState | undefined {
-    return this.entries.get(key)?.state as TState | undefined
+    return this.#entries.get(key)?.state as TState | undefined
   }
 
   /** Fan a decoded payload out to every callback registered under `key`. */
   emit(key: string, payload: unknown): void {
-    const entry = this.entries.get(key)
+    const entry = this.#entries.get(key)
     if (!entry) return
     for (const callback of entry.callbacks.values()) callback(payload)
   }
@@ -268,21 +268,21 @@ export class SocketSession {
 
   /** Send a frame; silently dropped when the socket is not open. */
   send(data: string): void {
-    this.ws?.send(data)
+    this.#ws?.send(data)
   }
 
   get isOpen(): boolean {
-    return this.ws !== null
+    return this.#ws !== null
   }
 
   /** Open, signed in where that is needed, and taking subscriptions. */
   get isReady(): boolean {
-    return this.ready
+    return this.#ready
   }
 
   /** When the last frame came in, on this connection or the one before. */
   get heardAt(): number {
-    return this.lastInboundAt
+    return this.#lastInboundAt
   }
 
   /**
@@ -303,10 +303,10 @@ export class SocketSession {
    * ignored rather than attributed to a stale stamp.
    */
   notePong(): void {
-    if (this.pingSentAt === 0) return
-    const rtt = monotonicNow() - this.pingSentAt
-    this.pingSentAt = 0
-    if (rtt >= 0) this.opts.onLatencySample?.(rtt)
+    if (this.#pingSentAt === 0) return
+    const rtt = monotonicNow() - this.#pingSentAt
+    this.#pingSentAt = 0
+    if (rtt >= 0) this.#opts.onLatencySample?.(rtt)
   }
 
   /**
@@ -315,9 +315,9 @@ export class SocketSession {
    * watchdog decides the socket can no longer be trusted.
    */
   restart(): void {
-    if (this.destroyed) return
-    this.retireSocket()
-    if (this.entries.size > 0) this.scheduleReconnect()
+    if (this.#destroyed) return
+    this.#retireSocket()
+    if (this.#entries.size > 0) this.#scheduleReconnect()
   }
 
   /**
@@ -327,48 +327,16 @@ export class SocketSession {
    * — notice it has been superseded and stop instead of talking to a
    * connection nobody is listening to any more.
    */
-  private retireGeneration(): void {
-    this.ws = null
-    this.ready = false
-    this.connectionId++
-    this.stopPingTimer()
-    this.stopStableTimer()
-    this.stopLivenessTimer()
-    this.wakeRetireWaiters()
-  }
-
-  /** Release every connect attempt parked on a login round-trip. */
-  private wakeRetireWaiters(): void {
-    if (this.retireWaiters.size === 0) return
-    for (const wake of [...this.retireWaiters]) wake()
-    this.retireWaiters.clear()
-  }
-
-  /**
-   * Resolves once `connectionId` is no longer the caller's — i.e. the socket
-   * it is working on has been retired, or the session was destroyed.
-   *
-   * This exists so a login is something we can WALK AWAY from, not something
-   * we have to outlive. Venues settle `authenticate()` on their own terms: an
-   * auth ack, or a timeout measured in seconds. Waiting for that after the
-   * socket is already gone pins `connecting` for the whole interval, and
-   * `ensureConnected()` refuses every reconnect while it is set — so a
-   * watchdog restart during login used to cost a private feed the venue's
-   * entire auth timeout before it could try again.
-   */
-  private abandonedOn(connectionId: number): {
-    promise: Promise<void>
-    release: () => void
-  } {
-    if (this.destroyed || connectionId !== this.connectionId) {
-      return { promise: Promise.resolve(), release: () => {} }
-    }
-    let wake!: () => void
-    const promise = new Promise<void>((resolve) => {
-      wake = resolve
-    })
-    this.retireWaiters.add(wake)
-    return { promise, release: () => this.retireWaiters.delete(wake) }
+  #retireGeneration(): void {
+    this.#ws = null
+    this.#ready = false
+    this.#connectionId++
+    this.#pingSentAt = 0
+    if (this.#pingTimer) clearInterval(this.#pingTimer)
+    if (this.#stableTimer) clearTimeout(this.#stableTimer)
+    if (this.#livenessTimer) clearInterval(this.#livenessTimer)
+    this.#pingTimer = this.#stableTimer = this.#livenessTimer = null
+    this.#abandon?.()
   }
 
   /**
@@ -377,111 +345,109 @@ export class SocketSession {
    * never fire `onClose` at all, and one that fires it late must not tear down
    * the replacement or queue a second reconnect.
    */
-  private retireSocket(): void {
-    const ws = this.ws
-    this.retireGeneration()
+  #retireSocket(): void {
+    const ws = this.#ws
+    this.#retireGeneration()
     ws?.close()
   }
 
   destroy(): void {
-    this.destroyed = true
-    // Anything parked on a login round-trip is released here too: teardown
-    // must not have to outlive a venue's auth timeout either.
-    this.wakeRetireWaiters()
-    this.stopPingTimer()
-    this.stopStableTimer()
-    this.stopLivenessTimer()
-    this.releaseWake?.()
-    this.releaseWake = null
-    if (this.disconnectTimer) {
-      clearTimeout(this.disconnectTimer)
-      this.disconnectTimer = null
+    this.#destroyed = true
+    this.#releaseWake?.()
+    this.#releaseWake = null
+    if (this.#disconnectTimer) {
+      clearTimeout(this.#disconnectTimer)
+      this.#disconnectTimer = null
     }
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer)
-      this.reconnectTimer = null
+    if (this.#reconnectTimer) {
+      clearTimeout(this.#reconnectTimer)
+      this.#reconnectTimer = null
     }
-    this.ws?.close()
-    this.ws = null
-    this.ready = false
-    this.entries.clear()
+    this.#retireSocket()
+    this.#entries.clear()
   }
 
   // ── Lifecycle internals ──
 
-  private async ensureConnected(): Promise<void> {
-    if (this.ws || this.connecting || this.destroyed) return
+  async #ensureConnected(): Promise<void> {
+    if (this.#ws || this.#connecting || this.#destroyed) return
     // Nothing wants this socket. A reconnect scheduled just before the last
     // release would otherwise open a connection with zero subscriptions and
     // leave it open — nothing runs maybeDisconnect again to clean it up. On a
     // private socket that meant an authenticated connection outliving the
     // credentials that opened it.
-    if (this.entries.size === 0) return
-    this.connecting = true
-    if (this.disconnectTimer) {
-      clearTimeout(this.disconnectTimer)
-      this.disconnectTimer = null
+    if (this.#entries.size === 0) return
+    this.#connecting = true
+    if (this.#disconnectTimer) {
+      clearTimeout(this.#disconnectTimer)
+      this.#disconnectTimer = null
     }
 
-    const connectionId = ++this.connectionId
+    const connectionId = ++this.#connectionId
 
     try {
-      const ws = await this.opts.connect(await this.opts.url(), {
+      const url = await this.#opts.url()
+      if (connectionId !== this.#connectionId) return
+      const ws = await this.#opts.connect(url, {
         onMessage: (data) => {
-          this.lastInboundAt = Date.now()
-          this.opts.onMessage(data)
+          // A frame from the last connection cannot update the new book.
+          if (connectionId !== this.#connectionId) return
+          this.#lastInboundAt = Date.now()
+          this.#opts.onMessage(data)
         },
         onOpen: () => {},
-        onClose: () => this.handleClose(connectionId),
+        onClose: () => this.#handleClose(connectionId),
         onError: () => {},
       })
 
       // A restart() while this connect was in flight already retired it.
-      if (this.destroyed || connectionId !== this.connectionId) {
+      if (this.#destroyed || connectionId !== this.#connectionId) {
         ws.close()
         return
       }
 
-      this.ws = ws
-      this.startStableTimer()
-      this.startPingTimer()
-      this.startLivenessTimer()
-      this.opts.onOpen?.()
+      this.#ws = ws
+      this.#startStableTimer()
+      this.#startPingTimer()
+      this.#startLivenessTimer()
+      this.#opts.onOpen?.()
 
-      // Authenticated sockets log in here. `send` already works (this.ws is
+      // Authenticated sockets log in here. `send` already works (this.#ws is
       // assigned) but no subscribe has gone out yet, which is exactly the
       // ordering every private endpoint requires.
-      if (this.opts.authenticate) {
+      if (connectionId !== this.#connectionId) return
+      if (this.#opts.authenticate) {
         // Race, don't just await: if this socket is retired mid-login we stop
         // waiting immediately rather than outliving the venue's auth timeout.
         // A login that loses the race still has handlers attached here, so a
         // late rejection is handled rather than surfacing as an unhandled one.
-        const abandoned = this.abandonedOn(connectionId)
+        const abandoned = new Promise<void>((resolve) => {
+          this.#abandon = resolve
+        })
         try {
-          await Promise.race([this.opts.authenticate(), abandoned.promise])
+          await Promise.race([this.#opts.authenticate(), abandoned])
         } finally {
-          abandoned.release()
+          this.#abandon = null
         }
         // A restart()/destroy() during the login round-trip retired this
         // socket — subscribing on it now would talk to a dead connection.
-        if (this.destroyed || connectionId !== this.connectionId) return
+        if (this.#destroyed || connectionId !== this.#connectionId) return
       }
 
-      this.ready = true
-      for (const entry of this.entries.values()) {
+      this.#ready = true
+      for (const entry of this.#entries.values()) {
         entry.revive?.(entry.state)
         entry.subscribe(entry.state)
       }
     } catch (error) {
       // authenticate() can reject AFTER the socket was assigned, so retire it
       // here — a half-authenticated socket must never be left live or reused.
-      if (connectionId === this.connectionId) this.retireSocket()
+      if (connectionId === this.#connectionId) this.#retireSocket()
       // After destroy the failure IS the teardown (a pending authenticate is
       // rejected on purpose) — reporting it would be a false alarm.
-      if (!this.destroyed) this.opts.onConnectError?.(error)
-      if (!this.destroyed && this.entries.size > 0) this.scheduleReconnect()
+      if (!this.#destroyed) this.#opts.onConnectError?.(error)
     } finally {
-      this.connecting = false
+      this.#connecting = false
       // Anything that wanted a reconnect WHILE this attempt was in flight had
       // it swallowed: ensureConnected() returns early on `connecting`, and the
       // reconnect timer clears itself before making that call, so the intent
@@ -491,28 +457,28 @@ export class SocketSession {
       // socket and no pending retry, permanently. Re-arm here, where the
       // in-flight attempt is finally out of the way.
       if (
-        !this.destroyed &&
-        !this.ws &&
-        this.entries.size > 0 &&
-        !this.reconnectTimer
+        !this.#destroyed &&
+        !this.#ws &&
+        this.#entries.size > 0 &&
+        !this.#reconnectTimer
       ) {
-        this.scheduleReconnect()
+        this.#scheduleReconnect()
       }
     }
   }
 
-  private handleClose(connectionId: number): void {
+  #handleClose(connectionId: number): void {
     // A retired socket's late close must not tear down its replacement or
     // queue a duplicate reconnect — restart() already handled that generation.
-    if (connectionId !== this.connectionId) return
+    if (connectionId !== this.#connectionId) return
     // Retire, don't just drop: a close can land while this generation's login
     // round-trip is still in flight, and without the id bump that login would
     // resolve and run the whole resubscribe loop against the socket that just
     // died. Retiring without closing, because this socket closed itself — that
     // is why we are here, and the transports are not all reliably idempotent
     // about a second close.
-    this.retireGeneration()
-    if (!this.destroyed && this.entries.size > 0) this.scheduleReconnect()
+    this.#retireGeneration()
+    if (!this.#destroyed && this.#entries.size > 0) this.#scheduleReconnect()
   }
 
   /**
@@ -522,127 +488,102 @@ export class SocketSession {
    * drop the attempt counter and recover on the base delay instead of up to
    * maxBackoffMs later.
    */
-  private handleWake(): void {
-    if (this.destroyed || this.entries.size === 0) return
-    this.reconnectAttempt = 0
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer)
-      this.reconnectTimer = null
+  #handleWake(): void {
+    if (this.#destroyed || this.#entries.size === 0) return
+    this.#reconnectAttempt = 0
+    if (this.#reconnectTimer) {
+      clearTimeout(this.#reconnectTimer)
+      this.#reconnectTimer = null
     }
-    if (this.ws) this.restart()
-    else this.scheduleReconnect()
+    if (this.#ws) this.restart()
+    else this.#scheduleReconnect()
   }
 
-  private scheduleReconnect(): void {
-    if (this.reconnectTimer) return
-    const base = this.opts.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS
-    const max = this.opts.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS
+  #scheduleReconnect(): void {
+    if (this.#reconnectTimer) return
+    const base = this.#opts.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS
+    const max = this.#opts.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS
     const maxExponent =
-      this.opts.maxBackoffExponent ?? DEFAULT_MAX_BACKOFF_EXPONENT
-    const random = this.opts.random ?? Math.random
+      this.#opts.maxBackoffExponent ?? DEFAULT_MAX_BACKOFF_EXPONENT
+    const random = this.#opts.random ?? Math.random
 
     const cap = Math.min(
-      base * 2 ** Math.min(this.reconnectAttempt, maxExponent),
+      base * 2 ** Math.min(this.#reconnectAttempt, maxExponent),
       max,
     )
     // Equal jitter: half deterministic, half random — spreads the reconnect
     // stampede when many clients lose the same endpoint at once.
     const delay = cap / 2 + random() * (cap / 2)
-    this.opts.onReconnectScheduled?.(delay, this.reconnectAttempt)
-    this.reconnectAttempt++
+    this.#opts.onReconnectScheduled?.(delay, this.#reconnectAttempt)
+    this.#reconnectAttempt++
 
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null
-      void this.ensureConnected()
+    this.#reconnectTimer = setTimeout(() => {
+      this.#reconnectTimer = null
+      void this.#ensureConnected()
     }, delay)
   }
 
-  private maybeDisconnect(): void {
-    if (this.entries.size > 0) return
+  #maybeDisconnect(): void {
+    if (this.#entries.size > 0) return
     // Drop any retry queued for the socket we are about to let go; a later
     // acquire() reconnects on its own.
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer)
-      this.reconnectTimer = null
+    if (this.#reconnectTimer) {
+      clearTimeout(this.#reconnectTimer)
+      this.#reconnectTimer = null
     }
-    if (this.disconnectTimer) clearTimeout(this.disconnectTimer)
-    this.disconnectTimer = setTimeout(() => {
-      this.disconnectTimer = null
-      if (this.entries.size === 0) {
-        const ws = this.ws
-        this.ws = null
-        this.ready = false
-        this.stopPingTimer()
-        this.stopStableTimer()
-        this.stopLivenessTimer()
-        ws?.close()
-      }
-    }, this.opts.gracePeriodMs ?? DEFAULT_GRACE_PERIOD_MS)
+    if (this.#disconnectTimer) clearTimeout(this.#disconnectTimer)
+    this.#disconnectTimer = setTimeout(() => {
+      this.#disconnectTimer = null
+      if (this.#entries.size === 0) this.#retireSocket()
+    }, this.#opts.gracePeriodMs ?? DEFAULT_GRACE_PERIOD_MS)
   }
 
-  private startStableTimer(): void {
-    this.stableTimer = setTimeout(() => {
-      this.stableTimer = null
-      this.reconnectAttempt = 0
-    }, this.opts.stableResetMs ?? DEFAULT_STABLE_RESET_MS)
+  #startStableTimer(): void {
+    this.#stableTimer = setTimeout(() => {
+      this.#stableTimer = null
+      this.#reconnectAttempt = 0
+    }, this.#opts.stableResetMs ?? DEFAULT_STABLE_RESET_MS)
   }
 
-  private stopStableTimer(): void {
-    if (this.stableTimer) {
-      clearTimeout(this.stableTimer)
-      this.stableTimer = null
-    }
-  }
-
-  private startPingTimer(): void {
-    const ping = this.opts.ping
+  #startPingTimer(): void {
+    const ping = this.#opts.ping
     if (!ping) return
-    this.pingTimer = setInterval(() => {
-      if (!this.ws) return
+    this.#pingTimer = setInterval(() => {
+      if (!this.#ws) return
       // Stamped before the frame leaves, and overwritten by the next ping if
       // the previous one is still unanswered: a pong is attributed to the most
       // recent ping, which is the only one it can plausibly belong to. A link
       // dropping pongs outright is the liveness watchdog's problem, not this
       // number's.
-      this.pingSentAt = monotonicNow()
-      this.ws.send(ping.frame())
-    }, this.pingIntervalMs())
+      this.#pingSentAt = monotonicNow()
+      this.#ws.send(ping.frame())
+    }, this.#pingIntervalMs())
   }
 
-  private pingIntervalMs(): number {
-    const interval = this.opts.ping?.intervalMs ?? 0
+  #pingIntervalMs(): number {
+    const interval = this.#opts.ping?.intervalMs ?? 0
     return typeof interval === 'function' ? interval() : interval
   }
 
-  private stopPingTimer(): void {
-    // Whatever was in flight belongs to a socket we are done with; a pong
-    // arriving late must not be timed against it.
-    this.pingSentAt = 0
-    if (this.pingTimer) {
-      clearInterval(this.pingTimer)
-      this.pingTimer = null
-    }
-  }
-
   /** 0 when no inbound heartbeat is guaranteed — see LIVENESS in the header. */
-  private resolveLivenessTimeoutMs(): number {
-    const explicit = this.opts.livenessTimeoutMs
+  #resolveLivenessTimeoutMs(): number {
+    const explicit = this.#opts.livenessTimeoutMs
     if (explicit !== undefined) return explicit
-    const ping = this.opts.ping
+    const ping = this.#opts.ping
     if (!ping) return 0
     return Math.max(
-      this.pingIntervalMs() * LIVENESS_PING_MULTIPLIER,
+      this.#pingIntervalMs() * LIVENESS_PING_MULTIPLIER,
       MIN_DERIVED_LIVENESS_TIMEOUT_MS,
     )
   }
 
-  private startLivenessTimer(): void {
-    const timeoutMs = this.resolveLivenessTimeoutMs()
+  #startLivenessTimer(): void {
+    const timeoutMs = this.#resolveLivenessTimeoutMs()
     if (timeoutMs <= 0) return
 
     // A fresh socket starts its clock now: the first frame may legitimately be
     // a whole ping interval away.
-    this.lastInboundAt = Date.now()
+    this.#lastInboundAt = Date.now()
 
     // Never check less often than the timeout itself — that would double the
     // worst-case detection latency.
@@ -651,19 +592,12 @@ export class SocketSession {
       MAX_LIVENESS_CHECK_MS,
       timeoutMs,
     )
-    this.livenessTimer = setInterval(() => {
-      if (!this.ws) return
-      if (Date.now() - this.lastInboundAt <= timeoutMs) return
+    this.#livenessTimer = setInterval(() => {
+      if (!this.#ws) return
+      if (Date.now() - this.#lastInboundAt <= timeoutMs) return
       // Silent past the point where a pong or server heartbeat was due: the
       // socket is open on paper only. restart() does not wait on its close.
       this.restart()
     }, checkMs)
-  }
-
-  private stopLivenessTimer(): void {
-    if (this.livenessTimer) {
-      clearInterval(this.livenessTimer)
-      this.livenessTimer = null
-    }
   }
 }

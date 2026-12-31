@@ -20,6 +20,7 @@ import { CandleBuffer } from './candle-buffer'
 import {
   HISTORY,
   KEPT_CANDLES,
+  addVolume,
   clock,
   fuller,
   keepAsking,
@@ -35,15 +36,13 @@ import type { Deps, Source } from './watch'
 /** How long an exchange gets to write down the candle that just ended. */
 export const SETTLE_MS = 2_500
 
-/** Two sizes together, without the dust that floating point leaves behind. */
-const plus = (a: number, b: number): number => Number((a + b).toPrecision(14))
-
 const grown = (bar: Candle, { price, size }: Trade): Candle => ({
-  ...bar,
+  ts: bar.ts,
+  open: bar.open,
   high: Math.max(bar.high, price),
   low: Math.min(bar.low, price),
   close: price,
-  volume: plus(bar.volume, size),
+  volume: addVolume(bar.volume, size),
 })
 
 /** What two looks at the prices of one candle saw. It ends where `later` does. */
@@ -113,7 +112,7 @@ export function tradedSource(
 
   /** The candles these trades change. One from before the last is too late. */
   const count = (trades: Array<Trade>): Array<Candle> => {
-    const changed = new Map<number, Candle>()
+    const changed: Array<Candle> = []
     for (const trade of trades) {
       const ts = startOf(trade.ts, timeframe)
       const last = buffer.last()
@@ -129,16 +128,20 @@ export function tradedSource(
         close: price,
         volume: 0,
       }
-      const quiet =
-        watchPrices && last && !there ? quietBetween(last, bar, span) : []
       const now = grown(bar, trade)
       if (there && same(there, now)) continue
-      for (const candle of [...quiet, now]) {
-        changed.set(candle.ts, candle)
-        buffer.push(candle)
+      if (watchPrices && last && !there) {
+        for (const quiet of quietBetween(last, bar, span)) {
+          changed.push(quiet)
+          buffer.push(quiet)
+        }
       }
+      // A late trade was left out above, so only the last bar can repeat.
+      if (changed.at(-1)?.ts === ts) changed.pop()
+      changed.push(now)
+      buffer.push(now)
     }
-    return [...changed.values()]
+    return changed
   }
 
   return {

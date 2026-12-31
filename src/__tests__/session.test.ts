@@ -503,6 +503,25 @@ describe('SocketSession — suspend/resume', () => {
 })
 
 describe('SocketSession — release cancels pending work', () => {
+  it('lets an address expire with the last listener before connecting', async () => {
+    let finish!: (url: string) => void
+    const { session, connectAttempts } = makeSession({
+      gracePeriodMs: 0,
+      url: () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+    })
+    const release = session.acquire('a', candleSpec([], 'a'), () => {})
+    release()
+    await sleep(5)
+    finish('wss://fake.example/ws')
+    await sleep(5)
+    expect(connectAttempts()).toBe(0)
+    expect(session.isOpen).toBe(false)
+    session.destroy()
+  })
+
   it('a reconnect queued before the last release never opens a socket', async () => {
     const { session, sockets, connectAttempts } = makeSession({
       baseBackoffMs: 10,
@@ -822,6 +841,23 @@ describe('SocketSession — authenticate gate', () => {
 })
 
 describe('SocketSession — retired sockets', () => {
+  it('drops frames from a previous connection and after teardown', async () => {
+    const heard: Array<unknown> = []
+    const { session, sockets } = makeSession({
+      onMessage: (data) => heard.push(data),
+    })
+    session.acquire('a', candleSpec([], 'a'), () => {})
+    await waitFor(() => session.isReady)
+    session.restart()
+    await waitFor(() => sockets.length === 2 && session.isReady)
+    sockets[0].events.onMessage('stale')
+    expect(session.heardAt).toBe(0)
+    sockets[1].events.onMessage('current')
+    session.destroy()
+    sockets[1].events.onMessage('closed')
+    expect(heard).toEqual(['current'])
+  })
+
   it('ignores a late close from a socket that restart() already replaced', async () => {
     const { session, sockets, connectAttempts } = makeSession()
 

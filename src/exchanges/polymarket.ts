@@ -806,7 +806,7 @@ function leave(asks: Array<Wanted>, line: Line): Array<string> {
 /** What an answer costs, when that is not what it did a moment ago. */
 function pricesNow(
   id: string,
-  best: { bid?: string; ask?: string },
+  best: { bid?: string | number; ask?: string | number },
   ts: number,
   line: Line,
 ): Array<News> {
@@ -828,22 +828,18 @@ function pricesNow(
 function readBook(raw: RawBook, line: Line): Array<News> {
   const id = raw.asset_id
   if (raw.epoch) epochsOn(line).set(id, raw.epoch)
-  const best = {
-    bid: raw.bids
-      .map(({ price }) => price)
-      .sort(byPrice)
-      .at(-1),
-    ask: raw.asks
-      .map(({ price }) => price)
-      .sort(byPrice)
-      .at(0),
-  }
+  const book = wholeBook(raw)
+  // The book already has the prices as numbers. Neither side has to be sorted
+  // a second time just to find its best price.
+  let bid = -Infinity
+  let ask = Infinity
+  for (const [price] of book.bids) bid = Math.max(bid, price)
+  for (const [price] of book.asks) ask = Math.min(ask, price)
   return [
-    { on: `book:${id}`, book: wholeBook(raw) },
-    ...pricesNow(id, best, Number(raw.timestamp), line),
+    { on: `book:${id}`, book },
+    ...pricesNow(id, { bid, ask }, Number(raw.timestamp), line),
   ]
 }
-const byPrice = (a: string, b: string): number => Number(a) - Number(b)
 
 function readChanges(
   all: Array<RawChange>,
@@ -851,29 +847,34 @@ function readChanges(
   line: Line,
 ): Array<News> {
   const epochs = epochsOn(line)
+  // Changes for the two answers may alternate. Keep their order, and take
+  // the best prices and the epoch from the last word about each one.
+  const groups = new Map<string, { book: BookNews; last: RawChange }>()
+  for (const change of all) {
+    const { asset_id: id, price, size, side, seq } = change
+    let group = groups.get(id)
+    if (!group) {
+      group = { book: { bids: [], asks: [], ts }, last: change }
+      groups.set(id, group)
+    }
+    group.last = change
+    const { book } = group
+    if (side === 'BUY') book.bids.push([Number(price), Number(size)])
+    else if (side === 'SELL') book.asks.push([Number(price), Number(size)])
+    if (seq != null) {
+      book.from = Math.min(book.from ?? Infinity, seq)
+      book.seq = Math.max(book.seq ?? -Infinity, seq)
+    }
+  }
   const news: Array<News> = []
-  for (const id of new Set(all.map((change) => change.asset_id))) {
-    const mine = all.filter((change) => change.asset_id === id)
-    const { epoch, best_bid: bid, best_ask: ask } = mine[mine.length - 1]
+  for (const [id, { book, last }] of groups) {
+    const { epoch, best_bid: bid, best_ask: ask } = last
     // Its numbers begin again when it does, and nobody could tell what is missing.
     if (epoch && (epochs.get(id) ?? epoch) !== epoch) {
       return [{ lost: 'It began to count its changes anew' }]
     }
-    const numbers = mine.flatMap(({ seq }) => seq ?? [])
-    const of = (side: RawChange['side']) =>
-      levels(mine.filter((change) => change.side === side))
     news.push(
-      {
-        on: `book:${id}`,
-        book: {
-          bids: of('BUY'),
-          asks: of('SELL'),
-          ...(numbers.length === 0
-            ? {}
-            : { from: Math.min(...numbers), seq: Math.max(...numbers) }),
-          ts,
-        },
-      },
+      { on: `book:${id}`, book },
       ...pricesNow(id, { bid, ask }, ts, line),
     )
   }
@@ -969,7 +970,9 @@ export const polymarketPrices: PriceFile = {
         if (frame === 'PONG') return ['pong']
         // It has a word for what it did not need to do, such as NO NEW ASSETS.
         if (typeof frame === 'string') return []
-        return [frame].flat().flatMap((each) => readFrame(each, line))
+        return Array.isArray(frame)
+          ? frame.flatMap((each) => readFrame(each, line))
+          : readFrame(frame, line)
       },
     },
   },

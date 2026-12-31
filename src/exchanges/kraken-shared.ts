@@ -231,16 +231,17 @@ export const checksumOf = (
         // hundreds of times a second, and this is most of the work of each.
         const prices = 10 ** places.price
         const sizes = 10 ** places.size
-        let text = ''
+        let sum = 0
         for (const side of [asks, bids]) {
           for (let at = 0; at < ADDED_UP && at < side.length; at++) {
             const price = Math.round(side[at][0] * prices)
             const size = Math.round(side[at][1] * sizes)
             if (price >= EXACT || size >= EXACT) return null
-            text += `${price}${size}`
+            sum = crc32(String(price), sum)
+            sum = crc32(String(size), sum)
           }
         }
-        return crc32(text)
+        return sum
       }
 
 // Asking for it

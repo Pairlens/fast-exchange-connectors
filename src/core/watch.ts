@@ -10,7 +10,7 @@
 
 import { isExchangeError, isTemporary } from '../errors'
 import { TIMEFRAME_MS } from '../format'
-import { BookKeeper, times } from './book'
+import { BookKeeper, snapshot, times } from './book'
 import { tell } from './hears'
 import { CandleBuffer, sortCandlesAscending } from './candle-buffer'
 import type {
@@ -89,62 +89,65 @@ type Listening<T> = {
 }
 
 export class Shared<T> {
-  private readonly all = new Set<Listening<T>>()
-  private stop: (() => void) | null = null
-  private last: StreamState = { is: 'starting' }
+  readonly #all = new Set<Listening<T>>()
+  #stop: (() => void) | null = null
+  #last: StreamState = { is: 'starting' }
 
-  constructor(
-    private readonly source: Source<T>,
-    private readonly onEmpty: () => void,
-  ) {}
+  readonly #source: Source<T>
+  readonly #onEmpty: () => void
+
+  constructor(source: Source<T>, onEmpty: () => void) {
+    this.#source = source
+    this.#onEmpty = onEmpty
+  }
 
   /**
    * Nobody is told anything before they have the way to stop it in their hands:
    * `const stop = watch(…, () => stop())` works.
    */
   add(hear: Hear<T>, onState?: HearState): () => void {
-    const isFirst = this.all.size === 0
+    const isFirst = this.#all.size === 0
     const mine: Listening<T> = { hear, onState, isIn: false }
-    this.all.add(mine)
+    this.#all.add(mine)
     if (isFirst) {
-      this.stop = this.source.start({
+      this.#stop = this.#source.start({
         say: (news) => {
-          if (this.last.is === 'refused') return
+          if (this.#last.is === 'refused') return
           // Whoever leaves while it goes round is not in here any more.
-          for (const each of this.all) if (each.isIn) tell(each.hear, news)
+          for (const each of this.#all) if (each.isIn) tell(each.hear, news)
         },
         state: (state) => {
-          if (state.is === 'live' && this.last.is === 'live') return
+          if (state.is === 'live' && this.#last.is === 'live') return
           // One no is enough, and nothing is left running behind it.
-          if (this.last.is === 'refused') return
-          this.last = state
-          if (state.is === 'refused') queueMicrotask(() => this.halt())
-          for (const each of this.all) if (each.isIn) tell(each.onState, state)
+          if (this.#last.is === 'refused') return
+          this.#last = state
+          if (state.is === 'refused') queueMicrotask(() => this.#halt())
+          for (const each of this.#all) if (each.isIn) tell(each.onState, state)
         },
       })
     }
     queueMicrotask(() => {
-      if (!this.all.has(mine)) return
+      if (!this.#all.has(mine)) return
       mine.isIn = true
-      tell(onState, this.last)
-      const now = this.all.has(mine) ? this.source.now() : null
+      tell(onState, this.#last)
+      const now = this.#all.has(mine) ? this.#source.now() : null
       if (now !== null) tell(hear, now)
     })
     return () => {
-      if (!this.all.delete(mine) || this.all.size > 0) return
+      if (!this.#all.delete(mine) || this.#all.size > 0) return
       this.end()
-      this.onEmpty()
+      this.#onEmpty()
     }
   }
 
   end(): void {
-    this.all.clear()
-    this.halt()
+    this.#all.clear()
+    this.#halt()
   }
 
-  private halt(): void {
-    this.stop?.()
-    this.stop = null
+  #halt(): void {
+    this.#stop?.()
+    this.#stop = null
   }
 }
 
@@ -256,14 +259,21 @@ export function fuller(a: Candle, b: Candle): Candle {
   return b.volume >= a.volume ? b : a
 }
 
+/** Both history and live updates arrive oldest first. */
 function joined(a: Array<Candle>, b: Array<Candle>): Array<Candle> {
-  const byTime = new Map<number, Candle>()
-  for (const candle of a) byTime.set(candle.ts, candle)
-  for (const candle of b) {
-    const there = byTime.get(candle.ts)
-    byTime.set(candle.ts, there ? fuller(there, candle) : candle)
+  if (!b.length) return a
+  const all: Array<Candle> = []
+  let i = 0
+  let j = 0
+  while (i < a.length || j < b.length) {
+    const next =
+      j === b.length || (i < a.length && a[i].ts <= b[j].ts) ? a[i++] : b[j++]
+    const last = all.length - 1
+    if (last >= 0 && all[last].ts === next.ts)
+      all[last] = fuller(all[last], next)
+    else all.push(next)
   }
-  return sortCandlesAscending([...byTime.values()])
+  return all
 }
 
 export function scaleCandles(
@@ -300,6 +310,14 @@ export function startOf(
   return Math.floor((ts - first) / span) * span + first
 }
 
+/** A sum in 14 significant digits. Whole amounts that already fit need no rounding. */
+export function addVolume(a: number, b: number): number {
+  const sum = a + b
+  return Number.isInteger(sum) && Math.abs(sum) < 1e14
+    ? sum
+    : Number(sum.toPrecision(14))
+}
+
 /**
  * Longer candles made of short ones, oldest first. The first is left out when
  * the short ones begin in the middle of it, unless it is all there is.
@@ -320,7 +338,7 @@ export function foldCandles(
     last.high = Math.max(last.high, part.high)
     last.low = Math.min(last.low, part.low)
     last.close = part.close
-    last.volume = Number((last.volume + part.volume).toPrecision(14))
+    last.volume = addVolume(last.volume, part.volume)
   }
   const isCut = folded.length > 1 && folded[0].ts !== parts[0].ts
   return isCut ? folded.slice(1) : folded
@@ -451,7 +469,7 @@ export function candleSource(
             }
             fresh = false
             const all =
-              isFilledIn && last
+              isFilledIn && last && last.ts + span < candles[0].ts
                 ? [...quietBetween(last, candles[0], span), ...candles]
                 : candles
             for (const candle of all) buffer.push(candle)
@@ -480,25 +498,30 @@ export function foldedSource(
   of: (wanted: number) => Source<CandleNews>,
 ): Source<CandleNews> {
   const parts = of((HISTORY * TIMEFRAME_MS[timeframe]) / TIMEFRAME_MS[source])
-  /** Those from this moment on. */
-  const since = (ts: number): Array<Candle> => {
+  const since = (ts: number, whole: boolean): CandleNews | null => {
+    const all = parts.now()?.candles
+    if (!all) return null
     const from = startOf(ts, timeframe, daysBegin)
-    const all = parts.now()?.candles ?? []
-    return foldCandles(
-      all.filter((part) => part.ts >= from),
+    // Only the most recent parts usually belong to the changed candle.
+    let first = all.length
+    while (first && all[first - 1].ts >= from) first--
+    const candles = foldCandles(
+      first ? all.slice(first) : all,
       timeframe,
       daysBegin,
     )
+    return { whole, candles }
   }
   return {
-    now: () => (parts.now() ? { whole: true, candles: since(0) } : null),
+    now: () => since(0, true),
     start: (out) =>
       parts.start({
         state: out.state,
         say: ({ whole, candles }) => {
           // Without the ones before it a part would look like the whole.
-          if (candles.length === 0 || !parts.now()) return
-          out.say({ whole, candles: since(whole ? 0 : candles[0].ts) })
+          if (candles.length === 0) return
+          const news = since(whole ? 0 : candles[0].ts, whole)
+          if (news) out.say(news)
         },
       }),
   }
@@ -506,42 +529,39 @@ export function foldedSource(
 
 // Tickers
 
-const NO_TICKER: Omit<Ticker, 'last' | 'ts'> = {
-  bid: null,
-  ask: null,
-  high24h: null,
-  low24h: null,
-  volume24h: null,
-  quoteVolume24h: null,
-  change24h: null,
-  mark: null,
-  index: null,
-  funding: null,
-  openInterest: null,
-}
-
 /** A whole ticker from what an exchange said, or null while there is no price. */
 export function fullTicker(
   { dayInCoins }: Pick<ExchangeFile, 'dayInCoins'>,
   said: TickerNews,
   market: Market | null,
 ): Ticker | null {
-  const { last, dayAgo, ...rest } = said
+  const { last, dayAgo, volume24h, openInterest } = said
   if (last === undefined || !(last > 0)) return null
   const units = market?.contractSize ?? 1
-  const whole: Ticker = { ...NO_TICKER, ts: Date.now(), ...rest, last }
-  if (dayAgo !== undefined && dayAgo > 0) {
-    whole.change24h = ((last - dayAgo) / dayAgo) * 100
+  return {
+    bid: said.bid ?? null,
+    ask: said.ask ?? null,
+    high24h: said.high24h ?? null,
+    low24h: said.low24h ?? null,
+    volume24h:
+      units !== 1 && !dayInCoins && volume24h != null
+        ? times(volume24h, units)
+        : (volume24h ?? null),
+    quoteVolume24h: said.quoteVolume24h ?? null,
+    change24h:
+      dayAgo !== undefined && dayAgo > 0
+        ? ((last - dayAgo) / dayAgo) * 100
+        : (said.change24h ?? null),
+    mark: said.mark ?? null,
+    index: said.index ?? null,
+    funding: said.funding ?? null,
+    openInterest:
+      units !== 1 && openInterest != null
+        ? times(openInterest, units)
+        : (openInterest ?? null),
+    ts: said.ts ?? Date.now(),
+    last,
   }
-  if (units !== 1) {
-    if (whole.volume24h !== null && !dayInCoins) {
-      whole.volume24h = times(whole.volume24h, units)
-    }
-    if (whole.openInterest !== null) {
-      whole.openInterest = times(whole.openInterest, units)
-    }
-  }
-  return whole
 }
 
 /**
@@ -582,7 +602,8 @@ export function tickerSource(deps: Deps, market: Market): Source<Ticker> {
           if (!('ticker' in news)) return
           live = true
           out.state({ is: 'live' })
-          tell(over(said, { ts: Date.now(), ...news.ticker }))
+          said.ts = news.ticker.ts ?? Date.now()
+          tell(over(said, news.ticker))
         },
       })
       return () => {
@@ -676,34 +697,51 @@ function seed<T>(
 export function readTrades(
   trades: Array<Trade>,
   { contractSize }: Market,
+  known?: Set<string>,
 ): Array<Trade> {
-  const isTurned =
-    trades.length > 1 && trades[0].ts > trades[trades.length - 1].ts
-  return (isTurned ? [...trades].reverse() : trades)
-    .map((trade) =>
-      contractSize === 1
-        ? trade
-        : { ...trade, size: times(trade.size, contractSize) },
-    )
-    .sort((a, b) => a.ts - b.ts)
+  const ordered = known
+    ? trades.filter(({ id }) => !known.has(id))
+    : trades.slice()
+  if (ordered.length > 1 && ordered[0].ts > ordered[ordered.length - 1].ts) {
+    ordered.reverse()
+  }
+  for (let i = 1; i < ordered.length; i++) {
+    if (ordered[i - 1].ts > ordered[i].ts) {
+      ordered.sort((a, b) => a.ts - b.ts)
+      break
+    }
+  }
+  return contractSize === 1
+    ? ordered
+    : ordered.map((trade) => ({
+        ...trade,
+        size: times(trade.size, contractSize),
+      }))
 }
 
 /** The last trades, and which of those that come in are new. */
 export function keepTrades(market: Market) {
   const known = new Set<string>()
-  let recent: Array<Trade> = []
+  // A Set iterator sees later additions. It never runs out as we keep 500.
+  const oldest = known.values()
+  const recent: Array<Trade> = []
+  // In a full ring the next slot also holds the oldest retained trade.
+  let first = 0
   return {
-    now: () => (recent.length > 0 ? recent : null),
+    now: () =>
+      recent.length > 0
+        ? recent.slice(first).concat(recent.slice(0, first))
+        : null,
     add(news: Array<Trade>): Array<Trade> {
-      const trades = readTrades(
-        news.filter((trade) => !known.has(trade.id)),
-        market,
-      )
-      for (const { id } of trades) known.add(id)
-      while (known.size > KEPT_TRADE_IDS) {
-        known.delete(known.values().next().value as string)
+      const trades = readTrades(news, market, known)
+      for (const trade of trades) {
+        known.add(trade.id)
+        recent[first] = trade
+        first = (first + 1) % KEPT_TRADES
       }
-      recent = [...recent, ...trades].slice(-KEPT_TRADES)
+      while (known.size > KEPT_TRADE_IDS) {
+        known.delete(oldest.next().value as string)
+      }
       return trades
     },
   }
@@ -746,9 +784,7 @@ export function tradeSource(
 
 /** A whole book by request. */
 export function fullBook(news: BookNews, market: Market, levels: number): Book {
-  const keeper = new BookKeeper({}, market.contractSize)
-  keeper.take({ ...news, whole: true })
-  return keeper.top(levels)
+  return snapshot(news, market.contractSize, levels)
 }
 
 export function bookSource(
