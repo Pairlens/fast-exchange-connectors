@@ -201,39 +201,21 @@ export function feeOf(all: Array<BitgetFee> | undefined): OrderNews['fee'] {
 // Refusals
 
 /** Its numbers, by what they mean to whoever asked. */
-const KINDS: Array<[kind: Refusal['kind'], codes: Array<string>]> = [
+const KIND_OF = new Map<string, Refusal['kind']>()
+for (const [kind, codes] of [
+  // 40099 is what a demo key and a real one get where the other belongs.
+  // People report this code even though the manual leaves it out.
   [
     'key',
-    [
-      ...['22010', '25620', '40001', '40002', '40003', '40005', '40006'],
-      ...['40008', '40009', '40011', '40012', '40014', '40018', '40025'],
-      ...['40036', '40037', '40038', '40040', '40041'],
-      // Not in its manual: what a demo key and a real one get where the other
-      // belongs, as people tell it.
-      '40099',
-    ],
+    '22010 25620 40001 40002 40003 40005 40006 40008 40009 40011 40012 40014 40018 40025 40036 40037 40038 40040 40041 40099',
   ],
-  ['unlisted', ['25100', '40034', '40102']],
-  [
-    'gone',
-    [
-      ...['25204', '25597', '40109', '43001', '43004', '43020', '43021'],
-      ...['43025', '43026'],
-    ],
-  ],
-  ['busy', ['429', '25004', '40500']],
+  ['unlisted', '25100 40034 40102'],
+  ['gone', '25204 25597 40109 43001 43004 43020 43021 43025 43026'],
+  ['busy', '429 25004 40500'],
   // Its manual says to look for an order after one of these.
-  [
-    'network',
-    [
-      ...['25000', '25001', '40010', '40015', '40200', '40725', '40808'],
-      '45001',
-    ],
-  ],
-]
-const KIND_OF = new Map(
-  KINDS.flatMap(([kind, codes]) => codes.map((code) => [code, kind] as const)),
-)
+  ['network', '25000 25001 40010 40015 40200 40725 40808 45001'],
+] as const)
+  for (const code of codes.split(' ')) KIND_OF.set(code, kind)
 
 export function refusal(status: number, answer: any): Refusal | null {
   const code = answer?.code === undefined ? undefined : String(answer.code)
@@ -299,15 +281,18 @@ export type BitgetFrame = {
   ts?: number
 }
 
-export const nameOf = (arg: Arg): string =>
-  [
+export function nameOf(arg: Arg): string {
+  let name = ''
+  for (const part of [
     arg.topic ?? arg.channel,
     arg.symbol ?? arg.instId,
-    ...(arg.interval ? [arg.interval] : []),
-  ]
+    arg.interval,
+  ]) {
     // What is about everything says so in one place and not in another.
-    .filter((part) => part && part !== 'default')
-    .join(':')
+    if (part && part !== 'default') name += (name ? ':' : '') + part
+  }
+  return name
+}
 
 /** `{"instType":"spot","symbol":"NOPEUSDT","topic":"books"} doesn't exist` */
 function argIn(words: string): Arg | undefined {
@@ -316,16 +301,15 @@ function argIn(words: string): Arg | undefined {
 }
 
 const NOT_LET_IN = new Set(
-  ['30004', '30005', '30011', '30012', '30013', '30014', '30015'].concat(
-    KINDS[0][1],
-  ),
+  '30004 30005 30011 30012 30013 30014 30015'.split(' '),
 )
 /** It is about to hang up, or will not hear any more of us here. */
 const LOST = new Set(['30006', '30007', '30033'])
 
 function refused({ code = '', msg = '', arg }: BitgetFrame): Array<News> {
   const number = String(code)
-  if (NOT_LET_IN.has(number)) return [{ denied: `${msg} (${number})` }]
+  if (NOT_LET_IN.has(number) || KIND_OF.get(number) === 'key')
+    return [{ denied: `${msg} (${number})` }]
   if (LOST.has(number)) return [{ lost: msg }]
   const about = arg ?? argIn(msg)
   if (!about) return []

@@ -21,9 +21,10 @@ const KINDS: Array<[kind: Refusal['kind'], codes: Array<number>]> = [
   // It may have done it all the same.
   ['network', [101, 108, 109, 400]],
 ]
-const KIND_OF = new Map(
-  KINDS.flatMap(([kind, codes]) => codes.map((code) => [code, kind] as const)),
-)
+const KIND_OF = new Map<number, Refusal['kind']>()
+for (const [kind, codes] of KINDS) {
+  for (const code of codes) KIND_OF.set(code, kind)
+}
 
 /** Asked too often. A key has to wait a minute then, and an address longer. */
 const SHUT_OUT = 105

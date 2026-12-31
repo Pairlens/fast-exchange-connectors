@@ -17,7 +17,14 @@
  *   groups of orders, which are not built here.
  */
 
-import { compare, decimal, minus, plus, writeDecimal } from '../core/decimal'
+import {
+  type Decimal,
+  decimal,
+  minus,
+  plus,
+  writeDecimal,
+  ZERO,
+} from '../core/decimal'
 import {
   COMMON,
   EXECUTIONS,
@@ -164,37 +171,46 @@ const OTHER_NAMES: Record<string, string> = { XBT: 'BTC', XDG: 'DOGE' }
 
 /** The name everybody knows, with what tells it apart from the rest of it. */
 function currencyOf(name: string): string {
-  const [first, ...rest] = name.split('.')
+  const dot = name.indexOf('.')
+  const first = dot < 0 ? name : name.slice(0, dot)
   const known = first.replace(OLD_COINS, '$1').replace(OLD_MONEY, '$1')
-  return [
-    coinOf(OTHER_NAMES[known] ?? known),
-    // It earns something, and is spent under the name without it.
-    ...rest.filter((each) => each !== 'F'),
-  ].join('.')
+  let currency = coinOf(OTHER_NAMES[known] ?? known)
+  // It earns something, and is spent under the name without it.
+  if (dot >= 0) {
+    for (const suffix of name.slice(dot + 1).split('.')) {
+      if (suffix !== 'F') currency += '.' + suffix
+    }
+  }
+  return currency
 }
 
-const ZERO = decimal(0)
-
 function balances(all: Record<string, KrakenMoney>): Array<Balance> {
-  const found = new Map<string, { total: string; available: string }>()
+  const found = new Map<string, { total: Decimal; available: Decimal }>()
   for (const [name, raw] of Object.entries(all)) {
     const currency = currencyOf(name)
-    const there = found.get(currency) ?? { total: '0', available: '0' }
     const total = decimal(raw.balance)
     const left = minus(
       plus(total, decimal(raw.credit ?? '0')),
       plus(decimal(raw.credit_used ?? '0'), decimal(raw.hold_trade)),
     )
-    found.set(currency, {
-      total: writeDecimal(plus(decimal(there.total), total)),
-      available: writeDecimal(
-        plus(decimal(there.available), compare(left, ZERO) > 0 ? left : ZERO),
-      ),
-    })
+    const available = left.digits > 0n ? left : ZERO
+    const there = found.get(currency)
+    if (there) {
+      there.total = plus(there.total, total)
+      there.available = plus(there.available, available)
+    } else found.set(currency, { total, available })
   }
-  return [...found]
-    .filter(([, { total }]) => Number(total) !== 0)
-    .map(([currency, money]) => ({ currency, ...money }))
+  const result = []
+  for (const [currency, balance] of found) {
+    const total = writeDecimal(balance.total)
+    if (Number(total) !== 0)
+      result.push({
+        currency,
+        total,
+        available: writeDecimal(balance.available),
+      })
+  }
+  return result
 }
 
 export const krakenAccount: AccountFile<ApiKey, never> = {

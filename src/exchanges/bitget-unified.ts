@@ -116,20 +116,14 @@ const STATES: Record<string, OrderState | undefined> = {
 }
 
 function strategy(raw: BitgetStrategy): OrderNews {
-  const triggers: Array<Trigger> = [
-    ...(above0(raw.stopLoss)
-      ? [{ kind: 'stop' as const, price: plain(raw.stopLoss as string) }]
-      : []),
-    ...(above0(raw.takeProfit)
-      ? [{ kind: 'target' as const, price: plain(raw.takeProfit as string) }]
-      : []),
-  ]
-  const [first, other = null] = triggers
-  const [itsType, itsPrice] =
-    first?.kind === 'stop'
-      ? [raw.slOrderType, raw.slLimitPrice]
-      : [raw.tpOrderType, raw.tpLimitPrice]
-  const isLimit = itsType === 'limit'
+  const stop: Trigger | null = above0(raw.stopLoss)
+    ? { kind: 'stop', price: plain(raw.stopLoss as string) }
+    : null
+  const target: Trigger | null = above0(raw.takeProfit)
+    ? { kind: 'target', price: plain(raw.takeProfit as string) }
+    : null
+  const isLimit = (stop ? raw.slOrderType : raw.tpOrderType) === 'limit'
+  const itsPrice = stop ? raw.slLimitPrice : raw.tpLimitPrice
   const state = STATES[raw.status]
   return {
     id: raw.orderId,
@@ -139,8 +133,8 @@ function strategy(raw: BitgetStrategy): OrderNews {
     side: raw.side === 'buy' ? 'buy' : 'sell',
     type: isLimit ? 'limit' : 'market',
     price: isLimit ? plain(itsPrice || '0') : null,
-    trigger: first ?? null,
-    otherTrigger: other,
+    trigger: stop ?? target,
+    otherTrigger: stop ? target : null,
     size: plain(raw.qty || '0'),
     ...(state ? { state } : {}),
     why:
@@ -159,11 +153,12 @@ export function bitgetUnifiedNews(
   { arg, data }: Required<BitgetFrame>,
   on: string,
 ): Array<News> {
-  const mine = data.filter(isOnCoins)
-  const orders =
-    arg.topic === ON_ORDERS
-      ? mine.map(answered)
-      : mine.filter((raw) => raw.type === type).map(strategy)
+  const orders = []
+  for (const raw of data) {
+    if (!isOnCoins(raw)) continue
+    if (arg.topic === ON_ORDERS) orders.push(answered(raw))
+    else if (raw.type === type) orders.push(strategy(raw))
+  }
   return orders.length > 0 ? [{ on, orders }] : []
 }
 

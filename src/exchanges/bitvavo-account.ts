@@ -19,7 +19,7 @@
  * - It has nowhere to practise.
  */
 
-import { compare, decimal, divide, plus, writeDecimal } from '../core/decimal'
+import { decimal, divide, plus, writeDecimal } from '../core/decimal'
 import { digest, hex, hmacSha256 } from '../core/hmac'
 import { kindOf } from '../core/trigger'
 import {
@@ -87,7 +87,7 @@ const ACCOUNT = 'account'
 // Reading
 
 const isAbove0 = (text: string | undefined): boolean =>
-  text !== undefined && compare(decimal(text), decimal(0)) > 0
+  text !== undefined && decimal(text).digits > 0n
 
 /** How many places the price of an order that filled in parts gets. */
 const PLACES = 12
@@ -126,10 +126,13 @@ const feeOf = (
 ): Fill['fee'] =>
   amount === undefined || !currency ? null : { amount: plain(amount), currency }
 
-function stateOf(raw: RawOrder): Pick<OrderNews, 'state' | 'why'> {
+function stateOf(
+  raw: RawOrder,
+  hasTraded: boolean,
+): Pick<OrderNews, 'state' | 'why'> {
   const why = PUT_BACK[raw.restatementReason ?? '']
   const state = STATES[raw.status] ?? 'open'
-  return state === 'cancelled' && why && !isAbove0(raw.filledAmount)
+  return state === 'cancelled' && why && !hasTraded
     ? { state: 'refused', why }
     : { state }
 }
@@ -139,8 +142,10 @@ function triggerOf(
   { side, orderType, triggerPrice, status }: RawOrder,
   last: number | undefined,
 ): Pick<OrderNews, 'trigger'> {
-  if (!isAbove0(triggerPrice)) return {}
-  const price = plain(triggerPrice as string)
+  if (triggerPrice === undefined) return {}
+  const trigger = decimal(triggerPrice)
+  if (trigger.digits <= 0n) return {}
+  const price = writeDecimal(trigger)
   const kind =
     KINDS[orderType] ??
     // As long as it waits its price is still ahead, on one side or the other.
@@ -151,7 +156,8 @@ function triggerOf(
 function order(raw: RawOrder, last?: number): OrderNews {
   const { filledAmount: filled, filledAmountQuote: worth, fills } = raw
   const isLimit = /limit/i.test(raw.orderType)
-  const hasTraded = isAbove0(filled)
+  const amount = filled === undefined ? undefined : decimal(filled)
+  const hasTraded = amount !== undefined && amount.digits > 0n
   const isSettled = fills !== undefined && fills.every((each) => each.settled)
   return {
     id: raw.orderId,
@@ -162,18 +168,16 @@ function order(raw: RawOrder, last?: number): OrderNews {
     price: isLimit && raw.price ? plain(raw.price) : null,
     ...triggerOf(raw, last),
     ...(raw.amount ? { size: plain(raw.amount) } : {}),
-    ...(filled ? { filled: plain(filled) } : {}),
+    ...(filled && amount ? { filled: writeDecimal(amount) } : {}),
     ...(hasTraded && worth
       ? {
-          averagePrice: writeDecimal(
-            divide(decimal(worth), decimal(filled as string), PLACES),
-          ),
+          averagePrice: writeDecimal(divide(decimal(worth), amount, PLACES)),
         }
       : {}),
     ...(hasTraded && isSettled
       ? { fee: feeOf(raw.feePaid, raw.feeCurrency) }
       : {}),
-    ...stateOf(raw),
+    ...stateOf(raw, hasTraded),
     createdAt: raw.created,
     updatedAt: raw.updated,
   }

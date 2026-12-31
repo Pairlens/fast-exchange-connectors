@@ -25,7 +25,7 @@
  */
 
 import { oneCode } from '../core/broker'
-import { compare, decimal, minus, plus, writeDecimal } from '../core/decimal'
+import { compare, decimal, minus, writeDecimal } from '../core/decimal'
 import { hex, signSha256 } from '../core/hmac'
 import { fitId } from '../core/own-id'
 import {
@@ -45,7 +45,6 @@ import type {
   Ask,
   News,
   OrderNews,
-  OrderOut,
   PositionNews,
   Signature,
   SocketRule,
@@ -278,31 +277,6 @@ const DOLLARS = ['USDT', 'USDC']
 const PLACES = ['Order', 'tpslOrder', 'StopOrder']
 const OVER = 'Cancelled,Rejected,Deactivated'
 
-/** What is said of a trigger, and of what goes along with an order. */
-function triggers(
-  { side, trigger, exits }: OrderOut,
-  category: Category,
-): Record<string, unknown> {
-  const isSpot = category === 'spot'
-  const priceOf = (kind: Trigger['kind']) =>
-    exits.find((each) => each.kind === kind)?.trigger
-  const [target, stop] = [priceOf('target'), priceOf('stop')]
-  return {
-    ...(trigger
-      ? {
-          triggerPrice: trigger.price,
-          triggerDirection:
-            (trigger.kind === 'stop') === (side === 'sell') ? FALLS : RISES,
-          ...(isSpot ? { orderFilter: 'tpslOrder' } : {}),
-        }
-      : {}),
-    ...(target ? { takeProfit: target, tpOrderType: 'Market' } : {}),
-    ...(stop ? { stopLoss: stop, slOrderType: 'Market' } : {}),
-    // Of what this order fills. The position may be more, with exits of its own.
-    ...(exits.length > 0 && !isSpot ? { tpslMode: 'Partial' } : {}),
-  }
-}
-
 const position =
   (isolated: boolean) =>
   (raw: BybitPosition): PositionNews => {
@@ -325,24 +299,27 @@ const position =
     }
   }
 
-const ZERO = decimal(0)
-const smaller = (a: string, b: string) =>
-  compare(decimal(a), decimal(b)) < 0 ? decimal(a) : decimal(b)
-
 /**
  * What is left of one currency. A loss that is not cashed in yet is not there to
  * spend, and neither is a profit. What it lends out on the rest of the account
  * is between ByBit and its customer.
  */
 function balance(raw: BybitMoney): Balance {
-  const kept = [raw.locked, raw.bonus, raw.totalPositionIM, raw.totalOrderIM]
-    .map((text) => decimal(text || '0'))
-    .reduce(plus)
-  const left = minus(smaller(raw.equity, raw.walletBalance), kept)
+  const total = decimal(raw.equity)
+  const wallet = decimal(raw.walletBalance)
+  let left = compare(total, wallet) < 0 ? total : wallet
+  for (const held of [
+    raw.locked,
+    raw.bonus,
+    raw.totalPositionIM,
+    raw.totalOrderIM,
+  ]) {
+    if (held && held !== '0') left = minus(left, decimal(held))
+  }
   return {
     currency: raw.coin,
-    total: plain(raw.equity),
-    available: writeDecimal(compare(left, ZERO) > 0 ? left : ZERO),
+    total: writeDecimal(total),
+    available: left.digits > 0n ? writeDecimal(left) : '0',
   }
 }
 
@@ -379,29 +356,45 @@ export function bybitAccount(category: Category): AccountFile<ApiKey, 'code'> {
 
     place: (out) => {
       const isLimit = out.type === 'limit'
-      return act(
-        '/order/create',
-        {
-          category,
-          symbol: out.market.id,
-          side: out.side === 'buy' ? 'Buy' : 'Sell',
-          orderType: isLimit ? 'Limit' : 'Market',
-          qty: out.size,
-          ...(isSpot && !isLimit
-            ? { marketUnit: out.isMoney ? 'quoteCoin' : 'baseCoin' }
-            : {}),
-          ...(isLimit
-            ? {
-                price: out.price,
-                timeInForce: out.postOnly ? 'PostOnly' : 'GTC',
-              }
-            : {}),
-          ...(out.reduceOnly ? { reduceOnly: true } : {}),
-          ...triggers(out, category),
-          orderLinkId: out.id,
-        },
-        ({ orderId }: { orderId: string }) => ({ id: orderId }),
-      )
+      const { side, trigger, exits } = out
+      const body: Record<string, unknown> = {
+        category,
+        symbol: out.market.id,
+        side: side === 'buy' ? 'Buy' : 'Sell',
+        orderType: isLimit ? 'Limit' : 'Market',
+        qty: out.size,
+      }
+      if (isSpot && !isLimit)
+        body.marketUnit = out.isMoney ? 'quoteCoin' : 'baseCoin'
+      if (isLimit) {
+        body.price = out.price
+        body.timeInForce = out.postOnly ? 'PostOnly' : 'GTC'
+      }
+      if (out.reduceOnly) body.reduceOnly = true
+      if (trigger) {
+        body.triggerPrice = trigger.price
+        body.triggerDirection =
+          (trigger.kind === 'stop') === (side === 'sell') ? FALLS : RISES
+        if (isSpot) body.orderFilter = 'tpslOrder'
+      }
+      if (exits.length) {
+        const target = exits.find((each) => each.kind === 'target')?.trigger
+        const stop = exits.find((each) => each.kind === 'stop')?.trigger
+        if (target) {
+          body.takeProfit = target
+          body.tpOrderType = 'Market'
+        }
+        if (stop) {
+          body.stopLoss = stop
+          body.slOrderType = 'Market'
+        }
+        // Only what this order fills. The position may have exits of its own.
+        if (!isSpot) body.tpslMode = 'Partial'
+      }
+      body.orderLinkId = out.id
+      return act('/order/create', body, ({ orderId }: { orderId: string }) => ({
+        id: orderId,
+      }))
     },
     cancel: ({ id: symbol }, orderId) =>
       (isSpot ? PLACES : [undefined]).map((orderFilter) =>

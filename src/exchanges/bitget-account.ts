@@ -117,7 +117,12 @@ type Fees = Record<string, { feeCoinCode: string; totalFee: number } | null> & {
   newFees?: { d: number; r: number }
 }
 
-function feesOf({ feeDetail, side, ...raw }: BitgetOrder): Array<BitgetFee> {
+function feesOf({
+  feeDetail,
+  side,
+  baseCoin,
+  quoteCoin,
+}: BitgetOrder): Array<BitgetFee> {
   if (!feeDetail) return []
   const { newFees, ...before } = JSON.parse(feeDetail) as Fees
   if (!newFees) {
@@ -125,14 +130,18 @@ function feesOf({ feeDetail, side, ...raw }: BitgetOrder): Array<BitgetFee> {
       each ? [{ feeCoin: each.feeCoinCode, fee: String(each.totalFee) }] : [],
     )
   }
-  const got = side === 'buy' ? raw.baseCoin : raw.quoteCoin
+  const got = side === 'buy' ? baseCoin : quoteCoin
   return [
     { feeCoin: 'BGB', fee: String(newFees.d) },
     ...(got ? [{ feeCoin: got, fee: String(newFees.r) }] : []),
   ]
 }
 
-const answered = (raw: BitgetOrder): OrderNews =>
+const reported = (
+  raw: BitgetOrder,
+  price: string | undefined,
+  averagePrice: string,
+): OrderNews =>
   order({
     id: raw.orderId,
     ownId: raw.clientOid,
@@ -140,10 +149,10 @@ const answered = (raw: BitgetOrder): OrderNews =>
     side: raw.side,
     lasts: raw.force,
     type: raw.orderType,
-    price: raw.price,
+    price,
     size: raw.size,
     filled: raw.baseVolume,
-    averagePrice: raw.priceAvg,
+    averagePrice,
     fee: feeOf(feesOf(raw)),
     status: raw.status,
     why: raw.cancelReason,
@@ -151,8 +160,9 @@ const answered = (raw: BitgetOrder): OrderNews =>
     updatedAt: raw.uTime,
   })
 
-const waiting = ({ priceAvg, basePrice, ...raw }: BitgetOpenOrder): OrderNews =>
-  answered({ ...raw, price: priceAvg, priceAvg: basePrice })
+const answered = (raw: BitgetOrder) => reported(raw, raw.price, raw.priceAvg)
+const waiting = (raw: BitgetOpenOrder) =>
+  reported(raw, raw.priceAvg, raw.basePrice)
 
 const told = (raw: BitgetOrderNews): OrderNews =>
   order({
@@ -402,14 +412,16 @@ export const bitgetAccount: AccountFile<ApiKey | 'passphrase', 'code'> = {
   balances: () => ({
     asks: [
       signed('/api/v2/spot/account/assets', {}, (all: Array<any>) =>
-        all.map(({ coin, available, frozen, locked }): Balance => ({
-          currency: coin.toUpperCase(),
-          total: [frozen, locked].reduce(
-            (sum, held) => writeDecimal(plus(decimal(sum), decimal(held))),
-            available,
-          ),
-          available: plain(available),
-        })),
+        all.map(({ coin, available, frozen, locked }): Balance => {
+          const free = decimal(available)
+          return {
+            currency: coin.toUpperCase(),
+            total: writeDecimal(
+              plus(plus(free, decimal(frozen)), decimal(locked)),
+            ),
+            available: writeDecimal(free),
+          }
+        }),
       ),
     ],
     read: ([all]: [Array<Balance>]) => all,

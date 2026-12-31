@@ -12,10 +12,9 @@ export function above0(
 }
 
 /** Many exchanges put counts or checksums after the two fields we use. */
-export const level = (row: readonly [string, string, ...unknown[]]): Level => [
-  Number(row[0]),
-  Number(row[1]),
-]
+export const level = (
+  row: readonly [string | number, string | number, ...unknown[]],
+): Level => [Number(row[0]), Number(row[1])]
 
 /** A timestamp in milliseconds followed by open, high, low, close and volume. */
 export const candle = (

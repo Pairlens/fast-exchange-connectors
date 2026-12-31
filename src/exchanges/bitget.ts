@@ -18,7 +18,7 @@
  * - Bitget EU is an exchange of its own, with other keys.
  */
 
-import { spot } from '../core/rows'
+import { spot, candle as row, level } from '../core/rows'
 import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import { bitgetAccount, bitgetAccountNews } from './bitget-account'
@@ -41,7 +41,7 @@ import type {
   Folds,
   Stream,
 } from '../format'
-import type { Candle, Level, Market, Ticker, Timeframe, Trade } from '../types'
+import type { Candle, Market, Ticker, Timeframe, Trade } from '../types'
 
 type BitgetMarket = {
   symbol: string
@@ -157,16 +157,10 @@ const candle = (raw: BitgetCandle): Candle => ({
   volume: Number(raw.volume),
 })
 
-const row = ([start, open, high, low, close, volume]: BitgetRow): Candle =>
-  candle({ start, open, high, low, close, volume })
-
-const levels = (all: BitgetLevels): Array<Level> =>
-  all.map(([price, size]) => [Number(price), Number(size)])
-
 const wholeBook = (raw: Pick<BitgetBook, 'a' | 'b' | 'ts'>): BookNews => ({
   whole: true,
-  bids: levels(raw.b),
-  asks: levels(raw.a),
+  bids: raw.b.map(level),
+  asks: raw.a.map(level),
   ts: Number(raw.ts),
 })
 
@@ -261,19 +255,21 @@ export const bitgetPrices: PriceFile = {
     newer: socket('v3', 'public', ({ arg, action, data, ts }, on) => {
       switch (arg.topic) {
         case 'ticker':
-          return data.map((raw) => ({ on, ticker: { ...ticker(raw), ts } }))
+          return data.map((raw) => {
+            const price = ticker(raw)
+            price.ts = ts
+            return { on, ticker: price }
+          })
         case 'kline':
           return [{ on, candles: data.map(candle) }]
         default:
-          return data.map((raw: BitgetBook) => ({
-            on,
-            book: {
-              ...wholeBook(raw),
-              whole: action === 'snapshot',
-              seq: raw.seq,
-              ...(action === 'snapshot' ? {} : { after: raw.pseq }),
-            },
-          }))
+          return data.map((raw: BitgetBook) => {
+            const book = wholeBook(raw)
+            book.whole = action === 'snapshot'
+            book.seq = raw.seq
+            if (!book.whole) book.after = raw.pseq
+            return { on, book }
+          })
       }
     }),
     older: socket('v2', 'public', ({ arg, data }, on) => [
