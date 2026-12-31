@@ -19,7 +19,14 @@
  */
 
 import { compare, decimal, divide, plus, writeDecimal } from '../core/decimal'
-import { bytesOf, digest512, hex, hmacSha512 } from '../core/hmac'
+import {
+  bytesOf,
+  base64url,
+  jwtPart,
+  digest512,
+  hex,
+  hmacSha512,
+} from '../core/hmac'
 import { fitId } from '../core/own-id'
 import { MAY_NOT, coinOf, isAbout, isAboutKey, momentOf } from './upbit-shared'
 import type {
@@ -61,14 +68,11 @@ type UpbitMoney = { currency: string; balance: string; locked: string }
 
 // Signatures
 
-const forUrl = (bytes: Uint8Array): string =>
-  btoa(String.fromCharCode(...bytes))
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '')
+const header = /* @__PURE__ */ jwtPart({ alg: 'HS512', typ: 'JWT' })
 
 /** Another one each time. A page on a plain address has no `randomUUID`. */
 function nonce(): string {
+  if (crypto.randomUUID) return crypto.randomUUID()
   const bytes = crypto.getRandomValues(new Uint8Array(16))
   bytes[6] = (bytes[6] & 15) | 64
   bytes[8] = (bytes[8] & 63) | 128
@@ -86,19 +90,17 @@ const asQuery = (body: string): string =>
 
 function sign({ to, headers, body }: Ask<unknown>, key: Key): Signature {
   const said = body ? asQuery(body) : decodeURIComponent(to.split('?')[1] ?? '')
-  const token = [
-    { alg: 'HS512', typ: 'JWT' },
-    {
+  const token =
+    header +
+    '.' +
+    jwtPart({
       access_key: key.apiKey,
       nonce: nonce(),
       ...(said
         ? { query_hash: hex(digest512(said)), query_hash_alg: 'SHA512' }
         : {}),
-    },
-  ]
-    .map((part) => forUrl(bytesOf(JSON.stringify(part))))
-    .join('.')
-  const seal = forUrl(hmacSha512(bytesOf(key.secret), bytesOf(token)))
+    })
+  const seal = base64url(hmacSha512(bytesOf(key.secret), bytesOf(token)))
   return {
     to,
     body,

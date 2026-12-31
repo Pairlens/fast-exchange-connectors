@@ -6,7 +6,28 @@ import { hmac } from '@noble/hashes/hmac.js'
 import { sha256, sha384, sha512 } from '@noble/hashes/sha2.js'
 import type { Key } from '../types'
 
-export { bytesToHex as hex } from '@noble/hashes/utils.js'
+// Use the typed array methods where available. Older runtimes use the
+// same lowercase hex and Base64 alphabets.
+type Bytes = Uint8Array & {
+  toHex?: () => string
+  toBase64?: (options?: {
+    alphabet: 'base64url'
+    omitPadding: boolean
+  }) => string
+}
+
+let table: Array<string> | undefined
+
+/** Order ids and signatures only need a few dozen bytes. */
+export function hex(bytes: Bytes): string {
+  if (bytes.toHex) return bytes.toHex()
+  const pairs = (table ??= Array.from({ length: 256 }, (_, byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ))
+  let text = ''
+  for (let i = 0; i < bytes.length; i++) text += pairs[bytes[i]]
+  return text
+}
 
 const encoder = /* @__PURE__ */ new TextEncoder()
 export const bytesOf = (text: string): Uint8Array => encoder.encode(text)
@@ -61,9 +82,17 @@ export const digest = (text: string): Uint8Array => sha256(bytesOf(text))
 
 export const digest512 = (text: string): Uint8Array => sha512(bytesOf(text))
 
-export const base64 = (bytes: Uint8Array): string =>
-  btoa(String.fromCharCode(...bytes))
+export const base64 = (bytes: Bytes): string =>
+  bytes.toBase64?.() ?? btoa(Reflect.apply(String.fromCharCode, null, bytes))
 
 /** Throws when it is none. */
 export const fromBase64 = (text: string): Uint8Array =>
   Uint8Array.from(atob(text), (letter) => letter.charCodeAt(0))
+
+/** The unpadded URL-safe Base64 used in JWTs. */
+export const base64url = (bytes: Bytes): string =>
+  bytes.toBase64?.({ alphabet: 'base64url', omitPadding: true }) ??
+  base64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+
+export const jwtPart = (value: object): string =>
+  base64url(bytesOf(JSON.stringify(value)))

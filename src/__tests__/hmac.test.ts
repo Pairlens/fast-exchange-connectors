@@ -4,9 +4,42 @@
 import { expect, it, spyOn } from 'bun:test'
 import { hmac } from '@noble/hashes/hmac.js'
 import { createExchange } from '../core/exchange'
-import { forgetKey, hex, hmacSha256, signSha256 } from '../core/hmac'
+import {
+  base64,
+  base64url,
+  forgetKey,
+  hex,
+  hmacSha256,
+  signSha256,
+} from '../core/hmac'
 import { FakeNet, pretend, pretendAccount } from './pretend'
 import type { Balance } from '../types'
+
+it('writes every byte as two lowercase hex digits, including on older browsers', () => {
+  const all = Uint8Array.from({ length: 256 }, (_, i) => i)
+  for (const bytes of [all, all.subarray(5, 37), new Uint8Array()]) {
+    const expected = Array.from(bytes, (byte) =>
+      byte.toString(16).padStart(2, '0'),
+    ).join('')
+    expect(hex(bytes)).toBe(expected)
+    Object.defineProperty(bytes, 'toHex', { value: undefined })
+    expect(hex(bytes)).toBe(expected)
+  }
+})
+
+it('keeps Base64 padding for signatures and drops it for tokens', () => {
+  const all = Uint8Array.from({ length: 270 }, (_, i) => (i + 251) % 256)
+  for (const n of [0, 1, 2, 3, 32, 64, 256]) {
+    const bytes = all.subarray(1, n + 1)
+    const expected = Buffer.from(bytes)
+    for (const native of [true, false]) {
+      if (!native)
+        Object.defineProperty(bytes, 'toBase64', { value: undefined })
+      expect(base64(bytes)).toBe(expected.toString('base64'))
+      expect(base64url(bytes)).toBe(expected.toString('base64url'))
+    }
+  }
+})
 
 it('signs each message exactly as a fresh key would, including after a change of key', () => {
   const first = { secret: 'example' }
