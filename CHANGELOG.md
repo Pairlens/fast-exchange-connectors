@@ -13,6 +13,8 @@ a new minor version may change how something is called.
   See [how we measured the changes](docs/performance.md).
 - A book with a bad checksum is repaired before it reaches a listener. Reconnecting
   during a repair no longer leaves a second request running.
+- Compressed updates from HTX and Hyperliquid take less work to read. The buffer
+  for the unpacked message now stays within the size limit as it grows.
 - A repeated fill in an order history counts once when the account asks about fees.
 - An account keeps its feed only while someone is listening. Closing the account
   also stops watches that are still waiting for a key or an account number.

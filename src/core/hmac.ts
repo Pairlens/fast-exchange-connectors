@@ -85,9 +85,7 @@ export const digest512 = (text: string): Uint8Array => sha512(bytesOf(text))
 export const base64 = (bytes: Bytes): string =>
   bytes.toBase64?.() ?? btoa(Reflect.apply(String.fromCharCode, null, bytes))
 
-/** Throws when it is none. */
-export const fromBase64 = (text: string): Uint8Array =>
-  Uint8Array.from(atob(text), (letter) => letter.charCodeAt(0))
+export { fromBase64 } from './base64'
 
 /** The unpadded URL-safe Base64 used in JWTs. */
 export const base64url = (bytes: Bytes): string =>

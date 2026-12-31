@@ -19,6 +19,7 @@
  */
 
 import { withAccount } from '../core/connect'
+import { level } from '../core/rows'
 import { TIMEFRAME_MS } from '../format'
 import { htxAccount, htxAccountNews } from './htx-account'
 import { htxUnifiedNews } from './htx-unified'
@@ -45,7 +46,7 @@ import type {
   PriceFile,
   Stream,
 } from '../format'
-import type { Candle, Level, Market, Ticker, Timeframe, Trade } from '../types'
+import type { Candle, Market, Ticker, Timeframe, Trade } from '../types'
 
 type HtxMarket = {
   instId: string
@@ -223,13 +224,10 @@ const bar = (raw: HtxBar): Candle => ({
   volume: raw.amount,
 })
 
-const levels = (all: HtxLevels): Array<Level> =>
-  all.map(([price, size]) => [Number(price), Number(size)])
-
 const book = (raw: Pick<HtxBook, 'bids' | 'asks' | 'ts'>, whole = true) => ({
   whole,
-  bids: levels(raw.bids),
-  asks: levels(raw.asks),
+  bids: raw.bids.map(level),
+  asks: raw.asks.map(level),
   ts: momentOf(raw.ts),
 })
 
@@ -399,8 +397,8 @@ export const htxPrices: PriceFile = {
       id,
       ({ tick, ts }) => ({
         whole: true,
-        bids: levels(tick.bids),
-        asks: levels(tick.asks),
+        bids: tick.bids.map(level),
+        asks: tick.asks.map(level),
         ts,
       }),
       { type: 'step0' },
