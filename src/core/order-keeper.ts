@@ -279,7 +279,10 @@ export function fillsOf(fills: Array<Fill>): (news: OrderNews) => Array<Fill> {
     if (there) there.push(fill)
     else found.set(place, [fill])
   }
-  return ({ marketId, id }) => found.get(placeOf(marketId, id)) ?? []
+  return ({ marketId, id, nowId }) =>
+    (nowId && found.get(placeOf(marketId, nowId))) ||
+    found.get(placeOf(marketId, id)) ||
+    []
 }
 
 const isMore = (a: string, b: string): boolean =>
@@ -297,8 +300,7 @@ export class OrderKeeper {
   #firsts?: Map<string, string>
   #held?: Map<string, Held>
   #lookingUp?: Set<string>
-  #looking = false
-  #wake: (() => void) | null = null
+  #next?: ReturnType<typeof setTimeout>
   // Once a full history is all open, skip the scan until an order ends.
   #mayDrop = false
   #hasList = false
@@ -382,16 +384,19 @@ export class OrderKeeper {
     }
   }
 
-  takeFills(all: Array<Fill>, areOld = false): void {
+  takeFills(all: Array<Fill>, areOld = false, only?: string): void {
     const touched = new Set<string>()
     for (const fill of all) {
-      const place = placeOf(fill.marketId, fill.orderId)
+      const id =
+        this.#firsts?.get(placeOf(fill.marketId, fill.orderId)) ?? fill.orderId
+      const place = placeOf(fill.marketId, id)
+      if (only && only !== place) continue
       let kept = this.#kept.get(place)
       if (!kept) {
         if (areOld) continue
         kept = this.#keep(
           {
-            id: fill.orderId,
+            id,
             marketId: fill.marketId,
             side: fill.side,
             ...(fill.ownId === null ? {} : { ownId: fill.ownId }),
@@ -407,7 +412,7 @@ export class OrderKeeper {
 
   stop(): void {
     this.#stopped = true
-    this.#wake?.()
+    clearTimeout(this.#next)
     for (const { timer } of this.#kept.values())
       if (timer !== undefined) clearTimeout(timer)
     for (const { timer } of this.#held?.values() ?? []) clearTimeout(timer)
@@ -539,10 +544,8 @@ export class OrderKeeper {
       if (there) this.#triggers = null
       else this.#triggers?.push(kept)
     }
-    if (fills) {
-      for (const fill of fills) addFill(kept, fill)
-      if (news.nowId && news.nowId !== news.id) this.#link(kept, news.nowId)
-    }
+    if (fills) for (const fill of fills) addFill(kept, fill)
+    if (news.nowId && news.nowId !== news.id) this.#link(kept, news.nowId)
     if (!there) {
       // A late link may already have made room. Never drop what came in
       // before it is reviewed, even if it is the only order that is over.
@@ -570,80 +573,65 @@ export class OrderKeeper {
       this.#lookUp(place)
       return
     }
-    const order = this.#orderOf(kept, market)
-    if (!order) return
+    // Compare quantities in contracts before converting either to coins.
+    // Wait for a fill price before reporting the order. The fee can arrive later.
     const { fills, fillsOf } = this.#opts
-    if (fills) {
-      const added = kept.total
-        ? multiply(kept.total.filled, decimal(order.market.contractSize))
-        : ZERO
-      if (compare(added, decimal(order.filled)) >= 0) {
-        if (kept.timer !== undefined) clearTimeout(kept.timer)
+    const { news } = kept
+    const missing =
+      fills &&
+      compare(kept.total?.filled ?? ZERO, decimal(news.filled ?? 0)) < 0
+    const pause = FILLS_AFTER_MS[kept.asked]
+    if (!missing || (pause === undefined && kept.timer === undefined)) {
+      if (fills && kept.timer !== undefined) {
+        clearTimeout(kept.timer)
         kept.timer = undefined
-      } else if (
-        this.#later(place, kept, async () => {
-          const all = await fills()
-          this.takeFills(
-            all.filter(({ orderId }) => orderId === order.id),
-            true,
-          )
-        })
+      }
+      const order = this.#orderOf(kept, market)
+      if (!order) return
+      const words = wordsOf(order)
+      if (words !== kept.told) {
+        kept.told = words
+        this.#opts.say(order)
+      }
+      if (
+        !fillsOf ||
+        this.#stopped ||
+        !isOver(order.state) ||
+        order.fee ||
+        order.filled === '0'
       )
         return
+      market = order.market
     }
-    const words = wordsOf(order)
-    if (words !== kept.told) {
-      kept.told = words
-      this.#opts.say(order)
-    }
-
-    if (
-      fillsOf &&
-      !this.#stopped &&
-      isOver(order.state) &&
-      !order.fee &&
-      order.filled !== '0'
-    ) {
-      const id = kept.news.nowId ?? kept.news.id
-      this.#later(place, kept, async () => {
-        replaceFills(kept, await fillsOf(order.market, id))
-      })
-    }
-  }
-
-  /** The price may have to wait for trades. Fees can come after the order
-   * is reported. The two lookups share a retry budget and a single timer. */
-  #later(place: string, kept: Kept, learn: () => Promise<void>): boolean {
-    if (kept.timer !== undefined) return true
-    const pause = FILLS_AFTER_MS[kept.asked]
-    if (pause === undefined) return false
+    if (kept.timer !== undefined || pause === undefined) return
     kept.timer = setTimeout(async () => {
       kept.asked++
       try {
-        await learn()
+        if (missing) this.takeFills(await fills(), true, place)
+        else replaceFills(kept, await fillsOf!(market!, news.nowId ?? news.id))
       } catch {
         // The next review asks again if there are attempts left.
       }
       kept.timer = undefined
       this.#review(place)
     }, pause)
-    return true
   }
 
   // Orders nobody told us enough about
 
   #lookUp(place: string): void {
-    const waiting = (this.#lookingUp ??= new Set())
-    if (waiting.has(place)) return
-    waiting.add(place)
-    if (waiting.size > LOOK_UPS_WAITING) forgetFirst(waiting)
-    if (!this.#looking) void this.#lookUpAll(waiting)
+    const waiting = this.#lookingUp
+    if (waiting) {
+      waiting.add(place)
+      if (waiting.size > LOOK_UPS_WAITING) forgetFirst(waiting)
+    } else {
+      this.#lookingUp = new Set([place])
+      void this.#lookUpAll(this.#lookingUp)
+    }
   }
 
-  /** One after the other, and slower while the exchange does not answer. */
-  async #lookUpAll(waiting: Set<string>): Promise<void> {
-    this.#looking = true
-    let failed = 0
+  /** Look up one order at a time and wait longer after each failure. */
+  async #lookUpAll(waiting: Set<string>, failed = 0): Promise<void> {
     for (const place of waiting) {
       if (this.#stopped) return
       waiting.delete(place)
@@ -675,19 +663,14 @@ export class OrderKeeper {
         waiting.add(place)
       }
       if (this.#stopped) return
-      await new Promise<void>((resolve) => {
-        const pause = LOOK_UP_EVERY_MS * 2 ** failed
-        const timer = setTimeout(
-          resolve,
-          Math.min(pause, LOOK_UP_AT_LEAST_EVERY_MS),
-        )
-        this.#wake = () => {
-          clearTimeout(timer)
-          resolve()
-        }
-      })
+      const pause = LOOK_UP_EVERY_MS * 2 ** failed
+      this.#next = setTimeout(
+        () => this.#lookUpAll(waiting, failed),
+        Math.min(pause, LOOK_UP_AT_LEAST_EVERY_MS),
+      )
+      return
     }
-    this.#looking = false
+    this.#lookingUp = this.#next = undefined
   }
 
   /** Prefer the oldest finished order that is not waiting for fills. */

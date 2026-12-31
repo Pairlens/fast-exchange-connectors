@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 /** One order out of the pieces an exchange tells it in. */
 import { afterEach, describe, expect, it } from 'bun:test'
-import { addNews, OrderKeeper } from '../core/order-keeper'
+import { addNews, fillsOf, OrderKeeper } from '../core/order-keeper'
 import { market, until, wait } from './pretend'
 import type { Fill, OrderNews, OrderOut } from '../format'
 import type { OrderKeeperOptions } from '../core/order-keeper'
@@ -236,6 +236,61 @@ describe('an order that goes on under another number', () => {
     nowId: '9',
   }
   const later = { linksLater: true, holdMs: 30, fills: undefined }
+
+  it('keeps later trades and their fees on the original stop', () => {
+    const { keeper: at, heard, lookedUp } = start()
+    at.takeOrders([waits(), linked])
+    const first = fill('a', { orderId: '9', price: '8' })
+    at.takeFills([{ ...first, fee: null }])
+    at.takeFills([first, fill('b', { orderId: '9', price: '9' })], true)
+    expect(lookedUp).toEqual([])
+    expect(heard.at(-1)).toMatchObject({
+      id: '1',
+      trigger: { stop: '9' },
+      state: 'filled',
+      filled: '2',
+      averagePrice: '8.5',
+      fee: { amount: '0.02', currency: 'USD' },
+    })
+  })
+
+  it('recognizes the new number from the first list of open orders', () => {
+    const { keeper: at, heard } = start()
+    at.takeList([waits({ nowId: '9' })])
+    expect(heard).toHaveLength(0)
+    at.takeFills([fill('a', { orderId: '9' })])
+    expect(heard).toMatchObject([{ id: '1', filled: '1', averagePrice: '10' }])
+  })
+
+  it('finds the execution in a list of trades, scoped to the market', () => {
+    const first = fill('a', { orderId: '9' })
+    const trades = fillsOf([first, { ...first, marketId: 'other' }])
+    expect(trades(linked)).toEqual([first])
+    const original = fill('b')
+    expect(fillsOf([original])(linked)).toEqual([original])
+  })
+
+  it('asks for missing trades under the new number only once', async () => {
+    const {
+      keeper: at,
+      heard,
+      asked,
+    } = start({
+      fills: [
+        fill('a', { orderId: '9', size: '2' }),
+        fill('b', { orderId: '9', marketId: 'other', price: '11' }),
+      ],
+    })
+    at.takeOrders([waits(), linked, became({ state: 'filled', filled: '2' })])
+    await until(() => heard.length > 1, 3000)
+    expect(asked()).toBe(1)
+    expect(heard.at(-1)).toMatchObject({
+      id: '1',
+      filled: '2',
+      averagePrice: '10',
+      fee: { amount: '0.01', currency: 'USD' },
+    })
+  })
 
   it('carries over one or several trades already heard under the new number', () => {
     const { keeper: at, heard } = start({}, { fills: undefined })
