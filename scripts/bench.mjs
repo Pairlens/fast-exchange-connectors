@@ -17,10 +17,11 @@ const frames = (name) =>
 // should not determine which version appears faster.
 const args = process.argv.slice(2)
 const onlyFrames = args.includes('--frames')
-const paths = args.filter((arg) => arg !== '--frames')
+const onlyBooks = args.includes('--books')
+const paths = args.filter((arg) => arg !== '--frames' && arg !== '--books')
 if (!paths.length) paths.push('dist')
-if (paths.length > 2)
-  throw Error('Usage: bench.mjs [--frames] [dist [other/dist]]')
+if (paths.length > 2 || (onlyBooks && onlyFrames))
+  throw Error('Usage: bench.mjs [--frames | --books] [dist [other/dist]]')
 const paired = paths.length === 2
 const cpu =
   !process.versions.bun && typeof process.threadCpuUsage === 'function'
@@ -96,6 +97,10 @@ const job = (name, count, run) => ({ name, count, run })
 async function* workloads(dist) {
   const load = (file) => import(pathToFileURL(resolve(dist, file + '.js')))
   const { createExchange } = await load('index')
+  if (onlyBooks) {
+    const { replayBooks } = await import('./book-replay.mjs')
+    return yield* replayBooks(load, frames, createExchange)
+  }
   const venue = await load('exchanges/okx')
   const okx = onlyFrames ? venue.okxPrices : venue.okx
   const reads = frames('okx-reads')
