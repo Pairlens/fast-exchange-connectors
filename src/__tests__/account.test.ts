@@ -66,6 +66,37 @@ const why = async (account: Account, order: Order): Promise<string> => {
 }
 
 describe('an order', () => {
+  it('keeps the right order numbers when a full history reuses a client id', async () => {
+    let next = 0
+    const net = new FakeNet()
+      .answer('/markets', [A])
+      .answer('/place', () => ({ id: 'n' + next++ }))
+      .answer('/order?', { order: null })
+    const file = pretend({
+      account: pretendAccount(),
+      budget: { weight: 10_000, perMs: 1000 },
+    })
+    open = createExchange(file, { network: net.network })
+    const account = open.connect({ key: { word: 'secret' } })
+    const place = (id: number) =>
+      account.placeOrder(limit({ clientOrderId: String(id) }))
+    const lookup = async (clientOrderId: string) => {
+      await account.order(A, { clientOrderId })
+      return net.asked.at(-1)?.split('&').at(-1)
+    }
+
+    for (let id = 0; id <= 5000; id++) await place(id)
+    expect(await lookup('0')).toBe('own-0')
+    expect(await lookup('1')).toBe('n1')
+    await place(1)
+    await place(5001)
+    // The new number for 1 stays. The oldest one is now the number for 2.
+    expect(await lookup('1')).toBe('n5001')
+    expect(await lookup('2')).toBe('own-2')
+    expect(await lookup('3')).toBe('n3')
+    expect(await lookup('5001')).toBe('n5002')
+  })
+
   it('leaves as it was asked for, signed, in what the exchange counts', async () => {
     const { net, account, placed } = start()
     net.answer('/place', { id: '77' })

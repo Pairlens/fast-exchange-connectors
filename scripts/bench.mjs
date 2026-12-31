@@ -120,11 +120,13 @@ async function* workloads(dist) {
     ...reads.spotTickers,
     data: list.map(({ id }) => ({ ...reads.spotTickers.data[0], instId: id })),
   })
-  const answer = JSON.stringify({
-    code: '0',
-    msg: '',
-    data: [{ ordId: '42', sCode: '0', sMsg: '' }],
-  })
+  const reply = (ordId) =>
+    JSON.stringify({
+      code: '0',
+      msg: '',
+      data: [{ ordId, sCode: '0', sMsg: '' }],
+    })
+  let answer = reply('42')
   const response = (text) => ({ status: 200, ok: true, text: async () => text })
   let receive
   const joined = Promise.withResolvers()
@@ -208,6 +210,24 @@ async function* workloads(dist) {
           )
         return n
       })
+      // Reusing a client id never exercises eviction in a busy account.
+      // Fill the history first, then use new ids on both sides of each request.
+      let next = 1000
+      const request = { ...order, market: list.at(-1) }
+      const place = async (n) => {
+        for (let i = 0; i < n; i++) {
+          const id = String(++next)
+          request.clientOrderId = 'c' + id
+          answer = reply(id)
+          const result = await account.placeOrder(request)
+          assert.equal(result.state, 'accepted')
+          assert.equal(result.id, id)
+        }
+        return n
+      }
+      await place(5000)
+      yield job('Place with new IDs at capacity', 500, place)
+      answer = reply('42')
       yield job('Fetch 2,000 tickers', 12, async (n) => {
         for (let i = 0; i < n; i++)
           assert.equal((await exchange.tickers()).size, list.length)

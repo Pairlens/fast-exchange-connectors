@@ -144,6 +144,31 @@ describe('an order', () => {
     expect(heard[0]).toMatchObject({ state: 'filled', averagePrice: '10' })
   })
 
+  it('ignores a fill request that outlives its order in the history', async () => {
+    let finish: ((all: Array<Fill>) => void) | undefined
+    const { keeper: at, heard } = start(
+      {},
+      {
+        fills: () =>
+          new Promise((resolve) => {
+            finish = resolve
+          }),
+      },
+    )
+    at.takeOrders([news({ filled: '1' })])
+    await until(() => finish !== undefined, 3000)
+    // The old order falls out while the exchange is answering. Another
+    // order then arrives under the same number on the same market.
+    at.takeOrders(
+      Array.from({ length: 1_000 }, (_, i) => news({ id: 'later' + i })),
+    )
+    at.takeOrders([news({ createdAt: 555, updatedAt: 555 })])
+    finish!([fill('old')])
+    await wait(0)
+    expect(heard).toHaveLength(1001)
+    expect(heard.at(-1)).toMatchObject({ id: '1', createdAt: 555, filled: '0' })
+  })
+
   it('stays over when an older word comes late', () => {
     const { keeper: at, states } = start()
     at.takeOrders([news({ state: 'cancelled' }), news()])

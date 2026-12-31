@@ -33,7 +33,7 @@ import {
   worstShareOf,
 } from './order'
 import { orComplain, tell, turnOf } from './hears'
-import { OrderNames } from './names'
+import { keep, type Recent } from './names'
 import { marketsById } from './markets'
 import { keepAsking, refuseWatch } from './watch'
 import type {
@@ -198,6 +198,8 @@ const LIST_EVERY_MS = 60_000
 const MOST_MISSES = 4
 /** After something was done, for an exchange that has to be asked about it. */
 const LIST_AFTER_MS = 300
+/** How many names to remember in each direction. */
+const STORED_NAMES = 5_000
 
 type Places<T> = Array<Question<T> | Questions<T> | Look<T>>
 
@@ -227,7 +229,18 @@ const idsOf = (all: Array<{ marketId: string }>) =>
 export function createAccount(deps: AccountDeps): Account {
   const { file, key, name, trouble, where, unreadable } = deps
   const ownId = (id: string): string => file.ownId(id, where.broker)
-  const names = new OrderNames()
+  // The client id, the spelling used on the wire and the exchange's order
+  // number can all be different. An account that only reads needs none of these.
+  let given: Recent | undefined
+  let numbers: Recent | undefined
+  let ours: Recent | undefined
+  function nameOf({
+    id,
+    ownId,
+  }: Pick<OrderNews, 'id' | 'ownId'>): string | null {
+    const own = ownId ?? ours?.get(id)
+    return own === undefined ? null : (given?.get(own) ?? own)
+  }
   /** What stands for `place` when nothing may be placed. */
   const tryOut = deps.mode === 'paper' ? file.tryOut : undefined
   let closed = false
@@ -400,7 +413,7 @@ export function createAccount(deps: AccountDeps): Account {
           each,
           listed.get(each.marketId) as Market,
           tradesOf ? sumOf(tradesOf(each)) : null,
-          names.nameOf(each),
+          nameOf(each),
         ),
       )
       .sort((a, b) => b.updatedAt - a.updatedAt)
@@ -452,7 +465,8 @@ export function createAccount(deps: AccountDeps): Account {
   }
 
   function placed(out: OrderOut, id: string): void {
-    names.placed(out.id, id)
+    keep((numbers ??= new Map()), out.id, id, STORED_NAMES)
+    keep((ours ??= new Map()), id, out.id, STORED_NAMES)
     feed?.keeper.sent(id, out)
     feed?.look()
   }
@@ -509,7 +523,10 @@ export function createAccount(deps: AccountDeps): Account {
     } catch (error) {
       return refused(asTrouble(error))
     }
-    names.sending(out.id, order.clientOrderId)
+    keep((given ??= new Map()), out.id, order.clientOrderId, STORED_NAMES)
+    // An id used again stands for a new order whose number is not yet known.
+    // Drop the iterator too. The map can stay below capacity indefinitely.
+    if (numbers?.delete(out.id)) numbers.oldest = undefined
     feed?.know(out.market)
     feed?.keeper.sending(out)
     try {
@@ -547,8 +564,8 @@ export function createAccount(deps: AccountDeps): Account {
   const theirs = (by: OrderName): { id: string } | { ownId: string } => {
     if ('id' in by) return by
     const own = ownId(by.clientOrderId)
-    const id = names.numberOf(own)
-    return id === null ? { ownId: own } : { id }
+    const id = numbers?.get(own)
+    return id === undefined ? { ownId: own } : { id }
   }
 
   const cancelOrder: Account['cancelOrder'] = async (which, by) => {
@@ -776,7 +793,7 @@ export function createAccount(deps: AccountDeps): Account {
 
     const keeper = new OrderKeeper({
       market: (id) => known(id) ?? null,
-      nameOf: (news) => names.nameOf(news),
+      nameOf,
       order: (market, id) => findOrder(market, { id }),
       fills: file.fills && (() => ask(file.fills!(key))),
       fillsOf:

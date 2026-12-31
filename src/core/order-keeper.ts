@@ -12,6 +12,7 @@
  * It opens no connection. It is handed what came in, and two ways to ask.
  */
 
+import { keep, type Recent } from './names'
 import {
   ZERO,
   compare,
@@ -295,9 +296,9 @@ export class OrderKeeper {
   /** By market and number. */
   readonly #kept = new Map<string, Kept>()
   /** Orders on their way out, by our id. What we know of them nobody says. */
-  #ours?: Map<string, Partial<OrderNews>>
+  #ours?: Recent<Partial<OrderNews>>
   /** The number an order began with, by the place of what it became. */
-  #firsts?: Map<string, string>
+  #firsts?: Recent
   #held?: Map<string, Held>
   #lookingUp?: Set<string>
   #next?: ReturnType<typeof setTimeout>
@@ -319,18 +320,21 @@ export class OrderKeeper {
 
   /** An order is about to leave. Its first word may come before its answer. */
   sending(order: OrderOut): void {
-    const ours = (this.#ours ??= new Map())
-    ours.set(order.id, {
-      ownId: order.id,
-      type: order.type,
-      price: order.type === 'limit' ? order.price : null,
-      trigger: order.trigger,
-      otherTrigger: order.otherTrigger,
-      reduceOnly: order.reduceOnly,
-      wholePosition: false,
-      ...(order.isMoney ? {} : { size: order.size }),
-    })
-    if (ours.size > KEPT_ORDERS) forgetFirst(ours)
+    keep(
+      (this.#ours ??= new Map()),
+      order.id,
+      {
+        ownId: order.id,
+        type: order.type,
+        price: order.type === 'limit' ? order.price : null,
+        trigger: order.trigger,
+        otherTrigger: order.otherTrigger,
+        reduceOnly: order.reduceOnly,
+        wholePosition: false,
+        ...(order.isMoney ? {} : { size: order.size }),
+      },
+      KEPT_ORDERS,
+    )
   }
 
   /** It was taken. Should its first word go by unheard, a list will miss it. */
@@ -384,14 +388,16 @@ export class OrderKeeper {
     }
   }
 
-  takeFills(all: Array<Fill>, areOld = false, only?: string): void {
+  /** A retry belongs only to the order that asked. It may have been
+   * replaced while the request was in flight. Its caller reviews it once. */
+  takeFills(all: Array<Fill>, areOld = false, only?: Kept): void {
     const touched = new Set<string>()
     for (const fill of all) {
       const id =
         this.#firsts?.get(placeOf(fill.marketId, fill.orderId)) ?? fill.orderId
       const place = placeOf(fill.marketId, id)
-      if (only && only !== place) continue
       let kept = this.#kept.get(place)
+      if (only && only !== kept) continue
       if (!kept) {
         if (areOld) continue
         kept = this.#keep(
@@ -405,7 +411,7 @@ export class OrderKeeper {
           place,
         )
       }
-      if (addFill(kept, fill)) touched.add(place)
+      if (addFill(kept, fill) && !only) touched.add(place)
     }
     for (const place of touched) this.#review(place)
   }
@@ -449,8 +455,8 @@ export class OrderKeeper {
       this.#take(news, fills)
       return
     }
-    this.#keep(news, place, fills)
-    this.#review(place, market)
+    const kept = this.#keep(news, place, fills)
+    this.#review(place, market, kept)
     // Its trigger went off, and nobody says what it became.
     if (this.#opts.follows && !news.state && !news.nowId) this.#lookUp(place)
   }
@@ -463,8 +469,7 @@ export class OrderKeeper {
     const now = placeOf(marketId, nowId)
     const firsts = (this.#firsts ??= new Map())
     if (firsts.has(now)) return
-    firsts.set(now, id)
-    if (firsts.size > KEPT_ORDERS) forgetFirst(firsts)
+    keep(firsts, now, id, KEPT_ORDERS)
     const held = this.#held?.get(now)
     if (held) {
       clearTimeout(held.timer)
@@ -564,8 +569,7 @@ export class OrderKeeper {
     return market && wholeOrder(kept.news, market, sum, name)
   }
 
-  #review(place: string, market?: Market): void {
-    const kept = this.#kept.get(place)
+  #review(place: string, market?: Market, kept = this.#kept.get(place)): void {
     if (!kept || this.#stopped) return
     if (isOver(kept.news.state)) this.#mayDrop = true
     const isVague = kept.news.type === undefined || kept.news.size === undefined
@@ -607,7 +611,7 @@ export class OrderKeeper {
     kept.timer = setTimeout(async () => {
       kept.asked++
       try {
-        if (missing) this.takeFills(await fills(), true, place)
+        if (missing) this.takeFills(await fills(), true, kept)
         else replaceFills(kept, await fillsOf!(market!, news.nowId ?? news.id))
       } catch {
         // The next review asks again if there are attempts left.
@@ -623,7 +627,8 @@ export class OrderKeeper {
     const waiting = this.#lookingUp
     if (waiting) {
       waiting.add(place)
-      if (waiting.size > LOOK_UPS_WAITING) forgetFirst(waiting)
+      if (waiting.size > LOOK_UPS_WAITING)
+        waiting.delete(waiting.keys().next().value!)
     } else {
       this.#lookingUp = new Set([place])
       void this.#lookUpAll(this.#lookingUp)
@@ -727,10 +732,6 @@ function addFill(kept: Kept, fill: Fill): boolean {
     ])
   kept.news.updatedAt = Math.max(kept.news.updatedAt ?? 0, fill.ts)
   return true
-}
-
-export function forgetFirst(all: Map<string, unknown> | Set<string>): void {
-  all.delete(all.keys().next().value as string)
 }
 
 /**
