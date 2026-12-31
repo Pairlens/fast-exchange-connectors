@@ -19,7 +19,7 @@
  * - Its test network is for institutions it has invited.
  */
 
-import { spot } from '../core/rows'
+import { spot, level } from '../core/rows'
 import { withAccount } from '../core/connect'
 import { cryptocomAccount, cryptocomAccountSocket } from './cryptocom-account'
 import { above0, homeOf, refusal, socket } from './cryptocom-shared'
@@ -128,8 +128,7 @@ const candle = (raw: RawCandle): Candle => ({
   volume: Number(raw.v),
 })
 
-const levels = (all: RawLevels): Array<Level> =>
-  all.map(([price, size]) => [Number(price), Number(size)])
+const levels = (all: RawLevels): Array<Level> => all.map(level)
 
 const book = ({ bids, asks, t: ts, u }: RawBook): BookNews => ({
   whole: true,

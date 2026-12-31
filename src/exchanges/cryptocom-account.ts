@@ -170,11 +170,14 @@ function read(on: string, data: Array<RawOrder>): Array<News> {
 // Signing
 
 /** The names in order, each with its value, and nothing in between. */
-const flat = (fields: Fields): string =>
-  Object.keys(fields)
-    .sort()
-    .map((name) => `${name}${[fields[name]].flat().join('')}`)
-    .join('')
+function flat(fields: Fields): string {
+  let text = ''
+  for (const name of Object.keys(fields).sort()) {
+    const value = fields[name]
+    text += name + (Array.isArray(value) ? value.join('') : (value ?? ''))
+  }
+  return text
+}
 
 function seal(method: string, params: Fields, key: Key, at: number) {
   const { apiKey } = key
@@ -368,11 +371,12 @@ export const cryptocomAccount: AccountFile<ApiKey, 'code'> = {
       all
         .filter(({ quantity }) => above0(quantity) !== null)
         .map(({ instrument_name: currency, quantity, reserved_qty }) => {
-          const free = minus(decimal(quantity), decimal(reserved_qty || 0))
+          const total = decimal(quantity)
+          const free = minus(total, decimal(reserved_qty || 0))
           return {
             currency,
-            total: plain(quantity),
-            available: writeDecimal(free.digits > 0n ? free : decimal(0)),
+            total: writeDecimal(total),
+            available: free.digits > 0n ? writeDecimal(free) : '0',
           }
         }),
   }),
