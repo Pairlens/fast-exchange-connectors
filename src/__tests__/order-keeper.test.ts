@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 /** One order out of the pieces an exchange tells it in. */
 import { afterEach, describe, expect, it } from 'bun:test'
-import { OrderKeeper } from '../core/order-keeper'
+import { addNews, OrderKeeper } from '../core/order-keeper'
 import { market, until, wait } from './pretend'
 import type { Fill, OrderNews, OrderOut } from '../format'
 import type { OrderKeeperOptions } from '../core/order-keeper'
@@ -162,6 +162,25 @@ describe('an order', () => {
       size: '2',
       state: 'cancelled',
     })
+  })
+
+  it('keeps absent fields distinct from explicit null and false', () => {
+    const known = Object.freeze(
+      news({ ownId: 'original', reduceOnly: true, why: 'reason' }),
+    )
+    const partial = Object.freeze(
+      news({
+        ownId: undefined,
+        paired: undefined,
+        reduceOnly: false,
+        why: null,
+      }),
+    )
+    const merged = addNews(known, partial)
+    expect(merged.ownId).toBe('original')
+    expect(Object.hasOwn(merged, 'paired')).toBe(false)
+    expect(merged.reduceOnly).toBe(false)
+    expect(merged.why).toBeNull()
   })
 
   it('that never waited may be over with a part of it', () => {
@@ -497,6 +516,44 @@ describe('an order that comes back under the same id of ours', () => {
     )
     at.takeOrders([news({ id: 'new', ownId: 'again' })])
     expect(heard.at(-1)).toMatchObject({ id: 'new', trigger: null })
+  })
+
+  it('still tells of a cancellation when every remembered order is open', () => {
+    const { keeper: at, heard } = start({}, { fills: undefined })
+    at.takeList(
+      Array.from({ length: 1_000 }, (_, i) => news({ id: String(i) })),
+    )
+    at.takeOrders([news({ id: 'new', state: 'cancelled' })])
+    expect(heard).toMatchObject([{ id: 'new', state: 'cancelled' }])
+  })
+
+  it('keeps an older trigger when a more recent order has finished', () => {
+    const { keeper: at, heard } = start({}, { fills: undefined })
+    at.takeList([
+      news({ id: 'first', ownId: 'mine', trigger: stop }),
+      ...Array.from({ length: 999 }, (_, i) => news({ id: String(i) })),
+    ])
+    at.takeOrders([
+      news({ id: '7', state: 'cancelled' }),
+      news({ id: 'new' }),
+      news({ id: 'later', ownId: 'mine', state: 'filled', filled: '2' }),
+    ])
+    expect(heard.at(-1)).toMatchObject({ id: 'first', state: 'filled' })
+  })
+
+  it('joins a trigger to the oldest open order before making room', () => {
+    const { keeper: at, heard } = start({}, { fills: undefined })
+    at.takeList(
+      Array.from({ length: 1_000 }, (_, i) =>
+        news({ id: String(i), filled: i === 0 ? '1' : '0' }),
+      ),
+    )
+    at.takeOrders([
+      news({ id: 'first', nowId: '0', trigger: stop, state: 'cancelled' }),
+    ])
+    expect(heard).toMatchObject([
+      { id: 'first', state: 'cancelled', filled: '1' },
+    ])
   })
 })
 

@@ -6,7 +6,7 @@
  */
 
 import { wait } from './time'
-import { ExchangeError, isExchangeError, isTemporary } from '../errors'
+import { ExchangeError, isExchangeError, isFinal } from '../errors'
 import { readJson } from './json'
 import { createRequestLimiter } from './limiter'
 import type { RequestLimiter } from './limiter'
@@ -57,10 +57,11 @@ async function those(
   answers: Array<Promise<unknown>>,
 ): Promise<Array<unknown>> {
   const all = await Promise.allSettled(answers)
-  const failed = all.find((each) => each.status === 'rejected')
-  if (failed && all.every((each) => each.status === 'rejected')) {
-    throw failed.reason
-  }
+  if (
+    all[0]?.status === 'rejected' &&
+    all.every((each) => each.status === 'rejected')
+  )
+    throw all[0].reason
   return all.map((each) => (each.status === 'fulfilled' ? each.value : null))
 }
 
@@ -225,28 +226,25 @@ export function createAsker(options: AskerOptions): Asker {
   /** Those that have not left yet, and whom others can still join. */
   const gathering = new Map<string, Group>()
 
-  const gather = (ask: Ask<unknown>, key: string, from: string): Group => {
-    const names = new Set<string>()
-    const leaves = (): string => {
-      if (gathering.get(key) === group) gathering.delete(key)
-      return ask.together!.to([...names])
-    }
-    // Everybody who asks in this moment is in it, whoever was the first.
-    const answer = wait(0).then(() => fetchAnswer({ ...ask, leaves }, from))
-    const group = { names, answer }
-    gathering.set(key, group)
-    return group
-  }
-
   const fetchTogether = async (
     ask: Ask<unknown>,
     { name, most, to }: NonNullable<Ask<unknown>['together']>,
     from: string,
   ): Promise<unknown> => {
     const key = from + to([])
-    const there = gathering.get(key)
-    const { names, answer } =
-      there && there.names.size < most ? there : gather(ask, key, from)
+    let group = gathering.get(key)
+    if (!group || group.names.size >= most) {
+      const names = new Set<string>()
+      const leaves = () => {
+        if (gathering.get(key) === group) gathering.delete(key)
+        return to([...names])
+      }
+      // Requests can still join this group while it waits for its budget.
+      const answer = wait(0).then(() => fetchAnswer({ ...ask, leaves }, from))
+      group = { names, answer }
+      gathering.set(key, group)
+    }
+    const { names, answer } = group
     names.add(name)
     try {
       return await answer
@@ -290,8 +288,7 @@ export function createAsker(options: AskerOptions): Asker {
     const answer = askOnce(question, sign)
     if (!question.orElse) return answer
     return answer.catch((error: unknown) => {
-      if (!isExchangeError(error) || error.said === null || isTemporary(error))
-        throw error
+      if (!isFinal(error) || error.said === null) throw error
       const other = question.orElse?.(error.said)
       if (!other) throw error
       return 'answer' in other ? other.answer : ask(other, sign)
@@ -351,7 +348,10 @@ export function inTurn(ask: Asker): Asker {
     if (!sign) return ask(question)
     if (question.urgent) {
       const order = ask(question, sign)
-      const over = order.catch(() => {}).finally(() => orders.delete(over))
+      const finish = () => {
+        orders.delete(over)
+      }
+      const over = order.then(finish, finish)
       orders.add(over)
       return order
     }

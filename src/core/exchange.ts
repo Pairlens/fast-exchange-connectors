@@ -4,6 +4,7 @@
  * An exchange somebody can use: a file that describes one, brought to life.
  */
 
+import { firstAt } from './bars'
 import { ExchangeError, asExchangeError } from '../errors'
 import { TIMEFRAME_MS } from '../format'
 import { webNetwork, webRequests } from '../network'
@@ -11,7 +12,7 @@ import { askAll, createAsker } from './asker'
 import { createPool, type TopicPool } from './pool'
 import { times } from './book'
 import { brokerTrouble } from './broker'
-import { orComplain, starting, tell, turnOf } from './hears'
+import { orComplain, starting, tell } from './hears'
 import { marketsById, namedMarket } from './markets'
 import type { Listing } from './markets'
 import { createOutcomes } from './outcomes'
@@ -26,7 +27,8 @@ import {
   fullBook,
   fullTicker,
   hearPrices,
-  keepAsking,
+  watchWhen,
+  refuseWatch,
   readTrades,
   scaleCandles,
   tickerSource,
@@ -281,14 +283,8 @@ const DEFAULT_EVENTS = 40
 /** From the last one on that began by then: it says what the price was. */
 function since(candles: Array<Candle>, after = -Infinity): Array<Candle> {
   // The pages are sorted. Most reads want the whole list.
-  let low = 0
-  let high = candles.length
   if (after === -Infinity) return candles
-  while (low < high) {
-    const mid = (low + high) >>> 1
-    if (candles[mid].ts <= after) low = mid + 1
-    else high = mid
-  }
+  const low = firstAt(candles, after, true)
   return low > 1 ? candles.slice(low - 1) : candles
 }
 
@@ -442,17 +438,17 @@ function open(
   const markets = () => marketsWithin(WEEK_MS)
 
   /** By country as well, as the list is. */
-  const outcomesAt = new Map<string, ReturnType<typeof createOutcomes>>()
+  let outcomesAt: Map<string, ReturnType<typeof createOutcomes>> | undefined
   const outcomes = () => {
     const from = listHome()
-    const there = outcomesAt.get(from)
+    const there = outcomesAt?.get(from)
     if (there) return there
     const made = createOutcomes(
       (file.outcomes?.named ?? []).map(
         (place) => (ids) => askAll(ask, place(ids), unreadable),
       ),
     )
-    outcomesAt.set(from, made)
+    ;(outcomesAt ??= new Map()).set(from, made)
     return made
   }
 
@@ -645,18 +641,18 @@ function open(
     get has() {
       const { isWebPage } = network
       const { account, needsApp } = file
-      const can = (it: unknown) => !!it && !(isWebPage && needsApp)
+      const blocked = isWebPage && needsApp
+      const can = (it: unknown) => !!it && !blocked
       const hears = (what: PageHears): boolean =>
-        !isWebPage ||
-        !needsApp ||
-        (needsApp !== true && needsApp.hears.includes(what))
+        !!streams &&
+        (!blocked || (blocked !== true && blocked.hears.includes(what)))
       return {
         markets: can(file.markets),
         events: can(file.outcomes),
-        candles: can(true),
+        candles: !blocked,
         ticker: can(canQuote),
         tickers: can(canQuote && (file.tickers ?? file.hearsTickers)),
-        book: can(true),
+        book: !blocked,
         trades: can(file.trades),
         fundingRates: can(file.fundingRates),
         pastFundingRates: can(file.pastFundingRates),
@@ -665,12 +661,11 @@ function open(
           can(file.pastOpenInterest) &&
           !(isWebPage && file.appOnly === 'pastOpenInterest'),
         watchCandles: can(streams),
-        watchTicker: !!streams && hears('watchTicker'),
+        watchTicker: hears('watchTicker'),
         watchTrades:
-          !!streams &&
           !!(file.watchTrades ?? (file.asksEveryMs && file.trades)) &&
           hears('watchTrades'),
-        watchBook: !!streams && hears('watchBook'),
+        watchBook: hears('watchBook'),
         connect: can(
           streams && account && !(isWebPage && account.needsApp?.(where)),
         ),
@@ -907,59 +902,26 @@ function startLive(
     onState?: HearState,
   ): Stop => {
     const say = starting(orComplain(onState, options.onError))
-    let stop: Stop | null = null
-    let isOver = false
-    const refuse = (error: unknown): void =>
-      queueMicrotask(() => {
-        if (!isOver) say({ is: 'refused', error: broken(error) })
-      })
-    const start = (of: Market): void => {
-      if (closed()) return
+    const start = (of: Market): Stop => {
       const key = `${name} ${of.kind} ${of.id}`
       let shared = watches.get(key) as Shared<T> | undefined
       if (!shared) {
         try {
           shared = share<T>(source(of), () => watches.delete(key))
         } catch (error) {
-          refuse(error)
-          return
+          return refuseWatch(say, broken(error))
         }
         watches.set(key, shared)
       }
-      stop = shared.add(hear, say)
+      return shared.add(hear, say)
     }
-    const here = 'id' in which ? which : (known(which) ?? guess(which))
-    if (closed()) {
-      refuse(trouble('closed', `${file.name} was closed`))
-    } else if (here) {
-      start(here)
-    } else {
-      const name = which
-      queueMicrotask(() => {
-        if (!isOver && !closed()) say({ is: 'starting' })
-      })
-      const cancel = keepAsking(() => market(name), {
-        got: (of) => {
-          pending.delete(cancel)
-          start(of)
-        },
-        failed: (error, retryInMs) => {
-          const state = turnOf(broken(error), retryInMs)
-          if (state.is === 'refused') pending.delete(cancel)
-          say(state)
-        },
-      })
-      pending.add(cancel)
-      stop = () => {
-        pending.delete(cancel)
-        cancel()
-      }
-    }
-    return () => {
-      isOver = true
-      stop?.()
-      stop = null
-    }
+    if (closed())
+      return refuseWatch(say, trouble('closed', `${file.name} was closed`))
+    if ('id' in which) return start(which)
+    const here = known(which) ?? guess(which)
+    return here
+      ? start(here)
+      : watchWhen(() => market(which), start, say, broken, pending)
   }
 
   // Accounts
@@ -1041,7 +1003,6 @@ function startLive(
     },
     close: () => {
       for (const cancel of pending) cancel()
-      pending.clear()
       for (const each of [...accounts]) each.close()
       for (const each of watches.values()) each.end()
       watches.clear()

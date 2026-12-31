@@ -980,6 +980,22 @@ describe('an order that went on under a number nobody said', () => {
 })
 
 describe('listening to an account', () => {
+  it('refuses new watches after close without starting a feed', async () => {
+    const { account, net } = start()
+    account.close()
+    const states: Array<unknown> = []
+    const say = (state: unknown) => states.push(state)
+    const stop = account.watchBalances(() => {}, say)
+    const other = account.watchOrders(() => {}, say)
+    other()
+    expect(states).toEqual([])
+    await Promise.resolve()
+    stop()
+    expect(states).toMatchObject([{ is: 'refused', error: { kind: 'closed' } }])
+    expect(net.asked).toHaveLength(0)
+    expect(net.sockets).toHaveLength(0)
+  })
+
   const order = {
     id: '77',
     marketId: 'AUSD',
@@ -1140,6 +1156,21 @@ describe('listening to an account', () => {
     stopOther()
     await until(() => net.socket.sent.length > 1)
     expect(net.socket.asked.slice(2)).toEqual(['-orders', '-list'])
+  })
+
+  it('keeps a fresh feed when an old listener stops twice', async () => {
+    const { net, account } = start()
+    const money = [{ currency: 'USD', total: '10', available: '9' }]
+    net.answer('/money', money)
+    const heard: Array<Array<Balance>> = []
+    const hear = (all: Array<Balance>) => heard.push(all)
+    const first = account.watchBalances(hear)
+    first()
+    const next = account.watchBalances(hear)
+    first()
+    await until(() => heard.length > 0)
+    expect(heard).toEqual([money])
+    next()
   })
 
   it('asks for the money when it begins and after something happened', async () => {

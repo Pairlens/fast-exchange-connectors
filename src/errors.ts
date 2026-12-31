@@ -82,12 +82,17 @@ export const asExchangeError = (
         cause: error ?? undefined,
       })
 
+/** Whether the same question is sure to fail again. */
+export function isFinal(error: unknown): error is ExchangeError {
+  return (
+    isExchangeError(error) &&
+    error.kind !== 'busy' &&
+    error.kind !== 'network' &&
+    error.kind !== 'unreadable'
+  )
+}
+
 /** Whether the same question may get an answer later. */
 export function isTemporary(error: unknown): boolean {
-  if (!isExchangeError(error)) return true
-  return (
-    error.kind === 'busy' ||
-    error.kind === 'network' ||
-    error.kind === 'unreadable'
-  )
+  return !isFinal(error)
 }

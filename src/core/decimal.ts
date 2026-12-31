@@ -9,9 +9,10 @@
 import type { PriceRule } from '../types'
 
 /** `digits` divided by ten to the power of `places`. */
-export type Decimal = { digits: bigint; places: number }
+export type Decimal = { readonly digits: bigint; readonly places: number }
 
 export const ZERO: Decimal = { digits: 0n, places: 0 }
+const ONE: Decimal = { digits: 1n, places: 0 }
 
 const WRITTEN = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d{1,3}))?$/
 
@@ -31,6 +32,9 @@ export function readDecimal(text: string): Decimal | null {
 
 /** For numbers the library knows itself, such as the step of a market. */
 export function decimal(value: string | number): Decimal {
+  // Open orders often have nothing filled yet, and a spot unit is one coin.
+  if (value === 0 || value === '0') return ZERO
+  if (value === 1 || value === '1') return ONE
   if (Number.isSafeInteger(value)) return { digits: BigInt(value), places: 0 }
   const read = readDecimal(String(value))
   if (!read) throw new Error(`Not a number: ${value}`)
@@ -71,10 +75,13 @@ export function plus(a: Decimal, b: Decimal): Decimal {
 export const minus = (a: Decimal, b: Decimal): Decimal =>
   plus(a, { places: b.places, digits: -b.digits })
 
-export const multiply = (a: Decimal, b: Decimal): Decimal => ({
-  digits: a.digits * b.digits,
-  places: a.places + b.places,
-})
+export const multiply = (a: Decimal, b: Decimal): Decimal =>
+  b === ONE
+    ? a
+    : {
+        digits: a.digits * b.digits,
+        places: a.places + b.places,
+      }
 
 /** To so many places. What is left over is cut off. */
 export function divide(a: Decimal, b: Decimal, places = 18): Decimal {

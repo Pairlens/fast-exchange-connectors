@@ -8,12 +8,13 @@
  * says to all of them. Whoever comes later gets what there is at once.
  */
 
-import { isExchangeError, isTemporary } from '../errors'
+import { firstAt } from './bars'
+import { isExchangeError, isTemporary, isFinal } from '../errors'
 import { TIMEFRAME_MS } from '../format'
 import { BookKeeper, significant, snapshot, times } from './book'
 import { poll, repeat } from './asked'
 import { chronological } from './pages'
-import { tell } from './hears'
+import { tell, turnOf } from './hears'
 import type {
   BookNews,
   BookStream,
@@ -184,6 +185,49 @@ export function keepAsking<T>(
   )
 }
 
+export function refuseWatch(say: HearState, error: ExchangeError) {
+  let stopped = false
+  queueMicrotask(() => {
+    if (!stopped) tell(say, { is: 'refused', error })
+  })
+  return () => {
+    stopped = true
+  }
+}
+
+/** A watch that has to find a market or open an account first. */
+export function watchWhen<T>(
+  find: () => Promise<T>,
+  start: (found: T) => () => void,
+  say: HearState,
+  broken: (error: unknown) => ExchangeError,
+  pending: Set<() => void>,
+) {
+  let stop: (() => void) | undefined
+  function cancel() {
+    pending.delete(cancel)
+    stop?.()
+  }
+  // Looking up a key can itself close the account.
+  pending.add(cancel)
+  queueMicrotask(() => {
+    if (pending.has(cancel)) say({ is: 'starting' })
+  })
+  stop = keepAsking(find, {
+    got: (found) => {
+      pending.delete(cancel)
+      stop = start(found)
+    },
+    failed: (error, retryInMs) => {
+      const state = turnOf(broken(error), retryInMs)
+      if (state.is === 'refused') cancel()
+      say(state)
+    },
+  })
+  if (!pending.has(cancel)) stop()
+  return cancel
+}
+
 /** Joins every topic of a stream, and tells its state. */
 export function listen<T>(
   deps: Deps,
@@ -283,12 +327,14 @@ export function addVolume(a: number, b: number): number {
  * the short ones begin in the middle of it, unless it is all there is.
  */
 export function foldCandles(
-  parts: Array<Candle>,
+  parts: ReadonlyArray<Candle>,
   timeframe: Timeframe,
   daysBegin?: number,
+  first = 0,
 ): Array<Candle> {
   const folded: Array<Candle> = []
-  for (const part of parts) {
+  for (let i = first; i < parts.length; i++) {
+    const part = parts[i]
     const ts = startOf(part.ts, timeframe, daysBegin)
     const last = folded.at(-1)
     if (last?.ts !== ts) {
@@ -300,7 +346,7 @@ export function foldCandles(
     last.close = part.close
     last.volume = addVolume(last.volume, part.volume)
   }
-  const isCut = folded.length > 1 && folded[0].ts !== parts[0].ts
+  const isCut = folded.length > 1 && folded[0].ts !== parts[first].ts
   return isCut ? folded.slice(1) : folded
 }
 
@@ -329,6 +375,12 @@ export function quietBetween(
   return candles
 }
 
+// Only foldCandles reads the live buffer directly. A listener always
+// receives a separate array, even if it is the first one to arrive.
+export type CandleParts = Source<CandleNews> & {
+  view: () => ReadonlyArray<Candle> | null
+}
+
 /** Candles an exchange does not have, made of shorter ones that it does. */
 export function foldedSource(
   {
@@ -336,22 +388,15 @@ export function foldedSource(
     source,
     daysBegin,
   }: Record<'timeframe' | 'source', Timeframe> & { daysBegin?: number },
-  of: (wanted: number) => Source<CandleNews>,
+  of: (wanted: number) => CandleParts,
 ): Source<CandleNews> {
   const parts = of((HISTORY * TIMEFRAME_MS[timeframe]) / TIMEFRAME_MS[source])
   const since = (ts: number, whole: boolean): CandleNews | null => {
-    const all = parts.now()?.candles
+    const all = parts.view()
     if (!all) return null
     const from = startOf(ts, timeframe, daysBegin)
-    // Only the most recent parts usually belong to the changed candle.
-    let first = all.length
-    while (first && all[first - 1].ts >= from) first--
-    const candles = foldCandles(
-      first ? all.slice(first) : all,
-      timeframe,
-      daysBegin,
-    )
-    return { whole, candles }
+    const first = firstAt(all, from)
+    return { whole, candles: foldCandles(all, timeframe, daysBegin, first) }
   }
   return {
     now: () => since(0, true),
@@ -664,7 +709,7 @@ export function bookSource(
             show()
           },
           failed: (error) => {
-            if (isTemporary(error) || !isExchangeError(error)) return
+            if (!isFinal(error)) return
             stop()
             out.state({ is: 'refused', error })
           },

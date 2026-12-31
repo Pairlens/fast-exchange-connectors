@@ -9,8 +9,8 @@
  */
 
 import { isExchangeError } from '../errors'
-import { orComplain, starting, turnOf } from './hears'
-import { keepAsking } from './watch'
+import { orComplain, starting } from './hears'
+import { watchWhen } from './watch'
 import type { ExchangeError } from '../errors'
 import type { Account } from './account'
 import type { Stop } from './exchange'
@@ -32,6 +32,7 @@ export function createLater(options: LaterOptions): Account {
   let found: Account | null = null
   let asking: Promise<Account> | null = null
   let closed = false
+  let pending: Set<Stop> | undefined
 
   /** Asked once, and again only when nobody could say. */
   const account = (): Promise<Account> => {
@@ -61,20 +62,16 @@ export function createLater(options: LaterOptions): Account {
       failed?: (error: unknown) => T,
     ) =>
     async (...args: A): Promise<T> => {
-      let of: Account
-      try {
-        of = found && !closed ? found : await account()
-      } catch (error) {
-        if (failed) return failed(error)
-        throw error
-      }
-      return method(of).apply(of, args)
+      if (found && !closed) return method(found).apply(found, args)
+      return account().then((of) => method(of).apply(of, args), failed)
     }
 
   // An order cannot have left if opening the account failed.
+  const asError = (error: unknown) =>
+    isExchangeError(error) ? error : options.odd(error)
   const refused = (error: unknown) => ({
     state: 'refused' as const,
-    error: isExchangeError(error) ? error : options.odd(error),
+    error: asError(error),
   })
 
   const watch = <T>(
@@ -84,26 +81,13 @@ export function createLater(options: LaterOptions): Account {
   ): Stop => {
     if (found) return listen(found)(hear, onState)
     const say = starting(orComplain(onState, options.onError))
-    let isOver = false
-    queueMicrotask(() => {
-      if (!isOver) say({ is: 'starting' })
-    })
-    let stop = keepAsking(account, {
-      got: (of) => {
-        stop = listen(of)(hear, say)
-      },
-      failed: (error, retryInMs) =>
-        say(
-          turnOf(
-            isExchangeError(error) ? error : options.odd(error),
-            retryInMs,
-          ),
-        ),
-    })
-    return () => {
-      isOver = true
-      stop()
-    }
+    return watchWhen(
+      account,
+      (of) => listen(of)(hear, say),
+      say,
+      asError,
+      (pending ??= new Set()),
+    )
   }
 
   return {
@@ -126,6 +110,7 @@ export function createLater(options: LaterOptions): Account {
     close: () => {
       if (closed) return
       closed = true
+      if (pending) for (const cancel of pending) cancel()
       found?.close()
       options.onClose()
     },
