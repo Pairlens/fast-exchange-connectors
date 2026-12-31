@@ -163,6 +163,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "bench": "node --expose-gc scripts/bench.mjs",
+    "bench:sites": "node scripts/bench-sites.mjs",
     "typecheck": "tsc && tsc --project tsconfig.test.json",
     "test": "bun test --parallel",
     "format": "prettier --write .",

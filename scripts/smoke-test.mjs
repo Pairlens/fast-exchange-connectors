@@ -16,7 +16,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
-import { brotliCompressSync, gzipSync } from 'node:zlib'
+import { browserPages, sizesOf } from './browser-pages.mjs'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
 const { name, exports: entries } = JSON.parse(
@@ -163,11 +163,7 @@ function bundle() {
       alias,
     })
     const bytes = outputFiles[0].contents
-    const sizes = [
-      bytes.length,
-      gzipSync(bytes).length,
-      brotliCompressSync(bytes).length,
-    ]
+    const sizes = sizesOf(bytes)
     const included = Object.entries(Object.values(metafile.outputs)[0].inputs)
       .filter(([, value]) => value.bytesInOutput > 0)
       .map(([source]) => source)
@@ -215,19 +211,7 @@ function bundle() {
         throw new Error(label + ' still includes ' + extra.join(', '))
     }
   }
-  for (const [key, entry] of Object.entries(entries)) {
-    if (
-      !entry.default?.startsWith('./dist/exchanges/') ||
-      key.endsWith('-hosts')
-    )
-      continue
-    const symbol = key
-      .slice(2)
-      .replace(/-(\w)/g, (_, letter) => letter.toUpperCase())
-    const page = (file, factory = 'createExchange') =>
-      `import { ${factory} } from '${name}'
-import { ${file} } from '${name + key.slice(1)}'
-console.log(${factory}(${file}))`
+  for (const { symbol, page } of browserPages(name, entries)) {
     if (symbol === 'okx')
       check('okxReader', page('okxPrices', 'createMarketReader'), true, true)
     if (reference || symbol === 'okx')

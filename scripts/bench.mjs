@@ -24,7 +24,6 @@ if (paths.length > 2)
 const paired = paths.length === 2
 const cpu =
   !process.versions.bun && typeof process.threadCpuUsage === 'function'
-const duration = onlyFrames ? 160_000 : paired ? 100_000 : 40_000
 const rounds = onlyFrames ? 25 : paired ? 15 : 7
 const warmup = paired || onlyFrames ? 4 : 2
 const memoryRounds = paired ? 5 : 1
@@ -40,7 +39,12 @@ function median(samples) {
 
 async function measure(jobs) {
   const { name, count } = jobs[0]
-  if (onlyFrames && !name.endsWith('frame to listener')) return
+  const stream = name.endsWith('frame to listener')
+  if (onlyFrames && !stream) return
+  // Stream changes are comparatively small. Sample long enough to make
+  // the clock's resolution a small fraction of each measurement.
+  const duration =
+    stream && (paired || onlyFrames) ? 300_000 : paired ? 100_000 : 40_000
   const samples = jobs.map(() => [])
   for (let round = 0; round < rounds + warmup; round++) {
     for (let j = 0; j < jobs.length; j++) {
@@ -257,7 +261,8 @@ async function* workloads(dist) {
   const { OrderKeeper } = await load('core/order-keeper')
   const { BookKeeper } = await load('core/book')
   const { pagesBack } = await load('core/pages')
-  const { keepTrades } = await load('core/watch')
+  const { keepTrades, foldedSource } = await load('core/watch')
+  const traded = await load('core/traded')
 
   const open = {
     id: '1',
@@ -287,11 +292,12 @@ async function* workloads(dist) {
       fills: async () => [],
       say,
     })
-  const news = Array.from({ length: 1000 }, (_, i) => ({
+  const many = Array.from({ length: 4000 }, (_, i) => ({
     ...open,
     id: String(i),
     ownId: 'client-' + i,
   }))
+  const news = many.slice(0, 1000)
   // The first stop must not turn every later order into a history scan.
   const mixed = news.map((order, i) =>
     i % 50 ? order : { ...order, trigger: { kind: 'stop', price: '42000' } },
@@ -299,8 +305,9 @@ async function* workloads(dist) {
   for (const [label, updates] of [
     ['Apply 1,000 order updates', news],
     ['Apply 1,000 updates with 20 stops', mixed],
+    ['Apply 4,000 open orders', many],
   ]) {
-    yield job(label, 4, (n) => {
+    yield job(label, updates === many ? 1 : 4, (n) => {
       let seen = 0
       for (let i = 0; i < n; i++) {
         const orders = keeper(() => seen++)
@@ -310,6 +317,45 @@ async function* workloads(dist) {
       assert.equal(seen, n * updates.length)
       return seen
     })
+  }
+  // Update existing orders. The exchange may omit a field on the next
+  // message, and the listener must still see the original client id.
+  {
+    const initial = news.map((order) => ({
+      ...order,
+      type: 'limit',
+      price: '35500',
+      reduceOnly: false,
+      createdAt: 100,
+    }))
+    const changes = ['35490', '35480'].map((price) =>
+      initial.map((order) => ({
+        ...order,
+        ownId: undefined,
+        price,
+        size: undefined,
+        paired: undefined,
+        averagePrice: null,
+        fee: null,
+        updatedAt: 200,
+      })),
+    )
+    let seen = 0
+    let last
+    const orders = keeper((order) => {
+      seen++
+      last = order
+    })
+    orders.takeOrders(initial)
+    yield job('Revise 1,000 existing orders', 2, (n) => {
+      seen = 0
+      for (let i = 0; i < n; i++) orders.takeOrders(changes[i % 2])
+      assert.equal(seen, n * initial.length)
+      assert.equal(last.clientOrderId, initial.at(-1).ownId)
+      assert.equal(last.size, open.size)
+      return seen
+    })
+    orders.stop()
   }
   yield job('Apply 100 successive fills', 4, (n) => {
     let seen = 0
@@ -334,6 +380,58 @@ async function* workloads(dist) {
     assert.equal(seen, n)
     return seen
   })
+
+  // An hourly chart made from 300 hours of minute bars. Change just the
+  // last minute so that no wall clock timer or backfill is needed.
+  const minutes = Array.from({ length: 18000 }, (_, i) => ({
+    ts: i * 60000,
+    open: 1,
+    high: 4,
+    low: 1,
+    close: 2,
+    volume: 1,
+  }))
+  const batch = {
+    trades: [{ ...fills[0][0], ts: minutes.at(-1).ts, size: 1, price: 8 }],
+  }
+  let deliver
+  const deps = {
+    file: { watchTrades: () => ({ topics: [{ name: 'trades' }] }) },
+    pool: () => ({
+      listen(_, listener) {
+        deliver = listener.hear
+        return () => {}
+      },
+    }),
+  }
+  // The trade and price paths had separate sources in 0.2.3.
+  const source = traded.candleSource ?? traded.tradedSource
+  const chart = foldedSource({ timeframe: '1h', source: '1m' }, (wanted) =>
+    source(deps, spot, '1m', async () => minutes, wanted),
+  )
+  const ready = Promise.withResolvers()
+  let volume = 0
+  const stop = chart.start({
+    state() {},
+    say({ candles, whole }) {
+      volume = candles.at(-1).volume
+      if (whole) ready.resolve()
+    },
+  })
+  try {
+    await ready.promise
+    deliver(batch)
+    assert.equal(volume, 61)
+    yield { history: chart.now() }
+    yield job('Update one hour in 18,000 minutes', 200, (n) => {
+      const before = volume
+      for (let i = 0; i < n; i++) deliver(batch)
+      assert.equal(volume, before + n)
+      return n
+    })
+  } finally {
+    stop()
+  }
 
   for (const depth of [400, 20000]) {
     const book = new BookKeeper()
@@ -402,7 +500,37 @@ async function* workloads(dist) {
       secret: 'example',
       passphrase: 'example',
     }))
-    for (const [label, use] of [
+    const place = async (account) => {
+      assert.equal(
+        (await account.placeOrder({ ...order, market: spot })).state,
+        'accepted',
+      )
+    }
+    // Measure the feed itself, without a socket or a separate copy of the
+    // whole venue's market list in the older package.
+    const watched = () =>
+      createExchange(
+        {
+          ...okx,
+          account: { ...okx.account, watch: () => [], streamsOpenOrders: true },
+          budget: { weight: 1e6, perMs: 10 },
+        },
+        {
+          ...options,
+          markets: { ...options.markets, list: [spot], at: Date.now() },
+        },
+      )
+    const listen = (account) =>
+      new Promise((resolve, reject) => {
+        account.watchOrders(
+          () => {},
+          (state) => {
+            if (state.is === 'live') resolve()
+            else if (state.is !== 'starting') reject(state.error)
+          },
+        )
+      })
+    for (const [label, use, create = start] of [
       ['Idle account'],
       [
         'Account after one cancellation',
@@ -413,17 +541,18 @@ async function* workloads(dist) {
           )
         },
       ],
+      ['Account after one order', place],
+      ['Watching orders', listen, watched],
       [
-        'Account after one order',
+        'Watching after one order',
         async (account) => {
-          assert.equal(
-            (await account.placeOrder({ ...order, market: spot })).state,
-            'accepted',
-          )
+          await listen(account)
+          await place(account)
         },
+        watched,
       ],
     ]) {
-      const host = start()
+      const host = create()
       try {
         yield held(
           label,
@@ -467,7 +596,9 @@ async function* workloads(dist) {
 console.log(
   process.versions.bun
     ? 'Bun ' + process.versions.bun
-    : 'Node ' + process.version,
+    : process.versions.deno
+      ? 'Deno ' + process.versions.deno
+      : 'Node ' + process.version,
   ...paths,
 )
 console.log(
