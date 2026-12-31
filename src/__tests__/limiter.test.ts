@@ -66,6 +66,30 @@ describe('createRequestLimiter', () => {
     expect(clock.waits).toEqual([601])
   })
 
+  it('counts orders at the same moment and retires only what has expired', async () => {
+    const clock = virtualClock()
+    const limiter = limiterOn(clock, 6)
+    limiter.spend(2)
+    limiter.spend(3)
+    clock.advance(100)
+    limiter.spend(1)
+    await limiter.acquire(5)
+    expect(clock.waits).toEqual([901])
+    await limiter.acquire()
+    expect(clock.waits).toEqual([901, 100])
+  })
+
+  it('leaves no fraction behind after the entire window has expired', async () => {
+    const clock = virtualClock()
+    const limiter = limiterOn(clock, 1)
+    limiter.spend(0.41)
+    limiter.spend(0.57)
+    limiter.spend(0.02)
+    clock.advance(1_000)
+    await limiter.acquire()
+    expect(clock.waits).toEqual([])
+  })
+
   it('queues a burst instead of dropping or overrunning it', async () => {
     const clock = virtualClock()
     const limiter = limiterOn(clock)

@@ -108,6 +108,25 @@ describe('an order', () => {
     expect(new Set(signed).size).toBe(3)
   })
 
+  it('keeps every place of a step finer than eighteen decimals', async () => {
+    const { net, account, placed } = start()
+    net.answer('/place', { id: '77' })
+    const size = { step: '1e-20' }
+    for (const contractSize of [1, 0.01]) {
+      const market = { ...A, contractSize, size }
+      const coins = contractSize === 1 ? '123e-20' : '123e-22'
+      expect(await why(account, atMarket({ market, size: { coins } }))).toBe(
+        'accepted',
+      )
+      const smaller = atMarket({ market, size: { coins: '1e-23' } })
+      expect(await why(account, smaller)).toContain('steps of')
+    }
+    expect(placed().map(({ size }) => size)).toEqual([
+      '0.00000000000000000123',
+      '0.00000000000000000123',
+    ])
+  })
+
   it('takes a stop and a target along', async () => {
     const { net, account, placed } = start({
       worstPrice: { market: 0.05, trigger: 0.1 },
@@ -287,6 +306,12 @@ describe('a market order that says how far it goes and what it comes to', () => 
       ],
     }
     expect(await sent({}, book)).toEqual(['10', '0.99', '9.85', '10'])
+    expect(await sent({ size: { money: '4.9' } }, book)).toEqual([
+      '4.9',
+      '0.98',
+      '4.9',
+      '5',
+    ])
     const tight = { bids: [[0.01, 50]], asks: [] }
     expect(await sent({ side: 'sell' }, tight)).toEqual([
       '10',
@@ -987,6 +1012,29 @@ describe('listening to an account', () => {
     net.socket.says({ on: 'orders', orders: [order] })
     expect(heard).toHaveLength(1)
     expect(heard[0]).toMatchObject({ size: '0.05', market: { id: 'AUSD' } })
+  })
+
+  it('keeps a market learned from an order separate from the shared list', async () => {
+    const { net, account, joined, heard } = listen()
+    await until(() => net.sockets.length > 0 && net.socket.sent.length > 0)
+    joined()
+    net.answer('/place', { id: '77' }).answer('/open', [order])
+    const market = { ...A, contractSize: 0.001 }
+    await account.placeOrder(limit({ market }))
+    net.socket.says({ on: 'orders', orders: [order] })
+    expect(heard[0].size).toBe('0.005')
+    expect((await account.openOrders())[0].size).toBe('0.05')
+  })
+
+  it('uses the listed name ahead of any other name for a market', async () => {
+    const { net, account } = start(
+      { marketNames: (each) => (each.id === A.id ? ['alternate'] : [A.id]) },
+      [A, market('B')],
+    )
+    net.answer('/open', [order, { ...order, marketId: 'alternate' }])
+    expect((await account.openOrders()).map(({ market }) => market.id)).toEqual(
+      [A.id, A.id],
+    )
   })
 
   it('asks for the list where the exchange does not send one', async () => {

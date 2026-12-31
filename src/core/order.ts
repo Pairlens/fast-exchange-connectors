@@ -19,7 +19,6 @@ import {
   readDecimal,
   writeDecimal,
 } from './decimal'
-import { coins } from './order-keeper'
 import { rises } from './trigger'
 import type {
   AccountFile,
@@ -58,7 +57,7 @@ const no = (why: string): never => {
 
 function above0(text: unknown, what: string): Decimal {
   const read = typeof text === 'string' ? readDecimal(text) : null
-  if (!read || compare(read, ZERO) <= 0) {
+  if (!read || read.digits <= 0n) {
     return no(`${what} has to be a number above zero, as text`)
   }
   return read
@@ -96,18 +95,20 @@ function sizeOf(
     }
   }
   const step = decimal(market.size.step)
-  const per = decimal(market.contractSize)
   const inCoins = 'coins' in size
   if (!inCoins && !('contracts' in size)) no(`No size comes in ${units[0]}`)
   const asked = above0(inCoins ? size.coins : size.contracts, 'The size')
-  const smallest = inCoins ? multiply(step, per) : step
+  const per =
+    inCoins && market.contractSize !== 1 ? decimal(market.contractSize) : null
+  const smallest = per ? multiply(step, per) : step
   if (!isMultiple(asked, smallest)) {
     no(
       `${market.id} takes sizes in steps of ${writeDecimal(smallest)}, and ${writeDecimal(asked)} is none`,
     )
   }
   return {
-    size: writeDecimal(inCoins ? divide(asked, per) : asked),
+    // A multiple of the step needs at most as many places as the step itself.
+    size: writeDecimal(per ? divide(asked, per, step.places) : asked),
     isMoney: false,
   }
 }
@@ -147,12 +148,15 @@ export function worse(
 
 const other = (side: Side): Side => (side === 'buy' ? 'sell' : 'buy')
 
-export const shapeOf = (order: OrderOut): OrderShape => ({
+export const shapeOf = (
+  order: OrderOut,
+  hasTrigger = order.trigger !== null,
+): OrderShape => ({
   market: order.market,
   side: order.side,
   type: order.type,
   isMoney: order.isMoney,
-  hasTrigger: order.trigger !== null,
+  hasTrigger,
 })
 
 /** How far off the worst price is, for an order that has to say one. */
@@ -209,7 +213,7 @@ export function readOrder(
     exits: [],
     leverage: null,
   }
-  const shape = { ...out, hasTrigger: trigger !== undefined }
+  const shape = shapeOf(out, trigger !== undefined)
   const worst = worstShareOf(file, shape)
   if (out.isMoney && !file.takesMoney?.(shape)) {
     no(`${name} takes no size in money for this order`)
@@ -347,27 +351,31 @@ export function walk(
   const last = price
     ? decimal(price)
     : (isBuy ? plus : minus)(decimal(best), by)
-  const near = levels.filter(([at]) => {
-    const off = compare(decimal(at), last)
-    return isBuy ? off <= 0 : off >= 0
-  })
-  if (near.length === 0) return nobody(`at ${price} or better`)
-
-  let left = decimal(isMoney ? size : coins(size, market))
+  let left = decimal(size)
+  if (!isMoney && market.contractSize !== 1) {
+    left = multiply(left, decimal(market.contractSize))
+  }
   let worth = ZERO
   let gets = ZERO
-  let end = near[0][0]
-  for (const [at, there] of near) {
-    if (compare(left, ZERO) <= 0) break
-    end = at
-    const all = multiply(decimal(at), decimal(there))
-    const has = isMoney ? all : decimal(there)
+  let end: Decimal | null = null
+  // Best first. Stop at the first price out of reach or the last level needed.
+  for (const [at, there] of levels) {
+    const level = decimal(at)
+    const off = compare(level, last)
+    if (isBuy ? off > 0 : off < 0) break
+    end = level
+    const available = decimal(there)
+    const has = isMoney ? multiply(level, available) : available
     const isEnough = compare(has, left) >= 0
-    const taken = isEnough ? left : has
-    worth = plus(worth, isMoney ? taken : multiply(taken, decimal(at)))
-    gets = plus(gets, isMoney ? divide(taken, decimal(at)) : taken)
-    left = minus(left, taken)
+    if (isBuy) {
+      const taken = isEnough ? left : has
+      worth = plus(worth, isMoney ? taken : multiply(taken, level))
+      gets = plus(gets, isMoney ? divide(taken, level) : taken)
+    }
+    if (isEnough) break
+    left = minus(left, has)
   }
+  if (!end) return nobody(`at ${price} or better`)
   const fits =
     compare(last, ZERO) > 0
       ? fitPrice(last, market.price, isBuy ? 'down' : 'up')
@@ -375,9 +383,7 @@ export function walk(
   return {
     // Past the end of what a price can be, the last one it needs will do.
     price: writeDecimal(
-      compare(fits, ZERO) > 0 && isPrice(fits, market.price)
-        ? fits
-        : decimal(end),
+      compare(fits, ZERO) > 0 && isPrice(fits, market.price) ? fits : end,
     ),
     worth: isBuy ? writeDecimal(worth) : null,
     gets: isBuy ? writeDecimal(gets) : null,

@@ -65,6 +65,7 @@ const realDelay = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms))
 
 type Caller = { weight: number; go: () => void }
+type Spend = { at: number; weight: number; next?: Spend }
 
 /**
  * Sliding-window limiter, or one that fills up again with `refills`.
@@ -81,8 +82,9 @@ export function createRequestLimiter(
   const now = options.now ?? (() => Date.now())
   const delay = options.delay ?? realDelay
 
-  /** What was issued inside the current window, oldest first. */
-  const issued: Array<{ at: number; weight: number }> = []
+  /** Let the oldest request expire without moving the rest of the window. */
+  let first: Spend | undefined
+  let last: Spend | undefined
   let spent = 0
   /** When `spent` was last worked out, where it comes back little by little. */
   let countedAt = 0
@@ -99,15 +101,34 @@ export function createRequestLimiter(
       countedAt = t
       return
     }
-    while (issued.length > 0 && t - issued[0].at >= windowMs) {
-      spent -= issued.shift()!.weight
+    while (first && t - first.at >= windowMs) {
+      spent -= first.weight
+      first = first.next
+    }
+    if (!first) {
+      last = undefined
+      spent = 0
     }
   }
 
   const spend = (weight: number): void => {
     const t = now()
     count(t)
-    if (!refills) issued.push({ at: t, weight })
+    if (!refills) {
+      // Requests in the same millisecond leave the window together.
+      if (
+        last?.at === t &&
+        Number.isSafeInteger(last.weight) &&
+        Number.isSafeInteger(weight)
+      ) {
+        last.weight += weight
+      } else {
+        const next = { at: t, weight }
+        if (last) last.next = next
+        else first = next
+        last = next
+      }
+    }
     spent += weight
   }
 
@@ -121,7 +142,7 @@ export function createRequestLimiter(
     // back. `+ 1` so the re-check lands after the boundary rather than on it.
     return refills
       ? Math.ceil(((spent + weight - capacity) * windowMs) / capacity) + 1
-      : windowMs - (t - issued[0].at) + 1
+      : windowMs - (t - first!.at) + 1
   }
 
   /** Lets the first one of this line in when there is room. */
@@ -163,7 +184,7 @@ export function createRequestLimiter(
     },
     waiting: () => callers.length + patient.length,
     reset() {
-      issued.length = 0
+      first = last = undefined
       spent = 0
       cooldownUntil = 0
     },

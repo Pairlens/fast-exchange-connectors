@@ -136,6 +136,20 @@ describe('an order', () => {
     expect(states()).toEqual(['cancelled 0'])
   })
 
+  it('leaves out missing fields without losing a price or a size already known', () => {
+    const { keeper: at, heard } = start()
+    at.takeOrders([news()])
+    const change = Object.freeze(
+      news({ price: undefined, size: undefined, state: 'cancelled' }),
+    )
+    at.takeOrders([change])
+    expect(heard.at(-1)).toMatchObject({
+      price: '10',
+      size: '2',
+      state: 'cancelled',
+    })
+  })
+
   it('that never waited may be over with a part of it', () => {
     const { keeper: at, states } = start()
     at.takeFills([fill('a', { ownId: 'own-1' })])
@@ -189,6 +203,26 @@ describe('an order that goes on under another number', () => {
     nowId: '9',
   }
   const later = { linksLater: true, holdMs: 30, fills: undefined }
+
+  it('carries over one or several trades already heard under the new number', () => {
+    const { keeper: at, heard } = start({}, { fills: undefined })
+    for (const count of [1, 2]) {
+      const id = 'first-' + count
+      const nowId = 'next-' + count
+      at.takeOrders([waits({ id }), became({ id: nowId })])
+      const trades = Array.from({ length: count }, (_, index) =>
+        fill(String(index), { orderId: nowId }),
+      )
+      at.takeFills(trades)
+      at.takeOrders([{ ...linked, id, nowId }])
+      expect(heard.at(-1)).toMatchObject({
+        id,
+        filled: String(count),
+        averagePrice: '10',
+        trigger: { stop: '9' },
+      })
+    }
+  })
 
   it('stays the one it was, however late that is said (Binance)', () => {
     const { keeper: at, heard, states } = start({}, later)
@@ -332,6 +366,32 @@ describe('what an order cost, where no message says it', () => {
     at.takeFills([free('a', { size: '2' })])
     expect(heard).toHaveLength(2)
     expect(heard.at(-1)?.fee).toEqual(cost)
+  })
+
+  it('updates the exact total after each partial fill, even when a trade is replaced', () => {
+    const { keeper: at, heard } = start()
+    at.takeOrders([news()])
+    at.takeFills([free('a', { size: '0.1', price: '8' })])
+    at.takeFills([fill('b', { size: '0.2', price: '10' })])
+    expect(heard.at(-1)).toMatchObject({
+      filled: '0.3',
+      averagePrice: '9.333333333333',
+    })
+    const withFee = fill('a', { size: '0.3', price: '9' })
+    at.takeFills([withFee, withFee])
+    expect(heard.at(-1)).toMatchObject({
+      filled: '0.5',
+      averagePrice: '9.4',
+      fee: { amount: '0.02', currency: 'USD' },
+    })
+    at.takeFills([fill('c', { fee: { amount: '0.1', currency: 'A' } })])
+    at.takeFills([fill('d', { size: '0.5' })])
+    expect(heard.at(-1)).toMatchObject({
+      filled: '2',
+      averagePrice: '9.85',
+      state: 'filled',
+      fee: null,
+    })
   })
 
   it('is not asked for an order that bought nothing', async () => {

@@ -5,8 +5,10 @@
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256, sha384, sha512 } from '@noble/hashes/sha2.js'
 
-export const bytesOf = (text: string): Uint8Array =>
-  new TextEncoder().encode(text)
+export { bytesToHex as hex } from '@noble/hashes/utils.js'
+
+const encoder = /* @__PURE__ */ new TextEncoder()
+export const bytesOf = (text: string): Uint8Array => encoder.encode(text)
 
 export const hmacSha256 = (
   secret: string | Uint8Array,
@@ -35,6 +37,3 @@ export const base64 = (bytes: Uint8Array): string =>
 /** Throws when it is none. */
 export const fromBase64 = (text: string): Uint8Array =>
   Uint8Array.from(atob(text), (letter) => letter.charCodeAt(0))
-
-export const hex = (bytes: Uint8Array): string =>
-  [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('')

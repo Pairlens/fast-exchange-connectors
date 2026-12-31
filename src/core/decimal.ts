@@ -29,6 +29,7 @@ export function readDecimal(text: string): Decimal | null {
 
 /** For numbers the library knows itself, such as the step of a market. */
 export function decimal(value: string | number): Decimal {
+  if (Number.isSafeInteger(value)) return { digits: BigInt(value), places: 0 }
   const read = readDecimal(String(value))
   if (!read) throw new Error(`Not a number: ${value}`)
   return read
@@ -36,30 +37,33 @@ export function decimal(value: string | number): Decimal {
 
 /** As an exchange wants it: no zeros at the end, no exponent. */
 export function writeDecimal({ digits, places }: Decimal): string {
+  if (digits === 0n || places === 0) return String(digits)
   const sign = digits < 0n ? '-' : ''
   const all = String(digits < 0n ? -digits : digits).padStart(places + 1, '0')
   const at = all.length - places
-  const part = all.slice(at).replace(/0+$/, '')
-  const text = part ? `${all.slice(0, at)}.${part}` : all.slice(0, at)
-  return text === '0' ? '0' : sign + text
+  let end = all.length
+  while (end > at && all[end - 1] === '0') end--
+  return sign + all.slice(0, at) + (end === at ? '' : '.' + all.slice(at, end))
 }
 
+const width = (a: Decimal, b: Decimal): number => Math.max(a.places, b.places)
+
 const at = ({ digits, places }: Decimal, wanted: number): bigint =>
-  digits * power(wanted - places)
+  places === wanted || digits === 0n ? digits : digits * power(wanted - places)
 
 export function compare(a: Decimal, b: Decimal): number {
-  const places = Math.max(a.places, b.places)
+  const places = width(a, b)
   const difference = at(a, places) - at(b, places)
   return difference === 0n ? 0 : difference > 0n ? 1 : -1
 }
 
 export function plus(a: Decimal, b: Decimal): Decimal {
-  const places = Math.max(a.places, b.places)
+  const places = width(a, b)
   return { digits: at(a, places) + at(b, places), places }
 }
 
 export const minus = (a: Decimal, b: Decimal): Decimal =>
-  plus(a, { ...b, digits: -b.digits })
+  plus(a, { places: b.places, digits: -b.digits })
 
 export const multiply = (a: Decimal, b: Decimal): Decimal => ({
   digits: a.digits * b.digits,
@@ -68,15 +72,16 @@ export const multiply = (a: Decimal, b: Decimal): Decimal => ({
 
 /** To so many places. What is left over is cut off. */
 export function divide(a: Decimal, b: Decimal, places = 18): Decimal {
-  const wide = Math.max(a.places, b.places)
-  return { digits: (at(a, wide) * power(places)) / at(b, wide), places }
+  // Give the dividend exactly this many more places than the divisor.
+  const wide = Math.max(a.places, b.places + places)
+  return { digits: at(a, wide) / at(b, wide - places), places }
 }
 
 export type Rounding = 'near' | 'down' | 'up'
 
 /** The multiple of `step` next to it. Only for numbers above zero. */
 export function toStep(value: Decimal, step: Decimal, how: Rounding): Decimal {
-  const places = Math.max(value.places, step.places)
+  const places = width(value, step)
   const wide = at(value, places)
   const size = at(step, places)
   const rest = wide % size
@@ -86,8 +91,10 @@ export function toStep(value: Decimal, step: Decimal, how: Rounding): Decimal {
   return { digits: up ? down + size : down, places }
 }
 
-export const isMultiple = (value: Decimal, step: Decimal): boolean =>
-  compare(toStep(value, step, 'down'), value) === 0
+export function isMultiple(value: Decimal, step: Decimal): boolean {
+  const places = width(value, step)
+  return at(value, places) % at(step, places) === 0n
+}
 
 /**
  * How many digits after the point a price of this height may have. Below zero
