@@ -175,16 +175,30 @@ function bundle() {
   // With a second checkout's dist directory, build the same pages against
   // both releases. A normal smoke run checks the representative imports.
   const reference = args.find((arg) => arg !== '--test-built')
+  // Only compare like for like. Adding a new exchange should not make
+  // the old package fail to resolve an import it never offered.
+  const manifest = reference && path.resolve(reference, '..', 'package.json')
+  const earlier =
+    manifest && fs.existsSync(manifest)
+      ? JSON.parse(fs.readFileSync(manifest, 'utf8')).exports
+      : undefined
+  const shared = earlier
+    ? Object.fromEntries(
+        Object.entries(earlier).filter(([key]) => entries[key]?.default),
+      )
+    : entries
   const aliases =
     reference &&
     Object.fromEntries(
-      Object.entries(entries)
+      Object.entries(shared)
         .filter(([, entry]) => entry.default)
         .map(([key, entry]) => [
           name + key.slice(1),
           path.resolve(reference, path.relative('./dist', entry.default)),
         ]),
     )
+  if (aliases && !aliases[name])
+    throw new Error('The reference has no root import')
   const failures = []
   function check(label, code, prices = false, reader = false) {
     const { sizes, included } = measure(code)
@@ -213,7 +227,7 @@ function bundle() {
         throw new Error(label + ' still includes ' + extra.join(', '))
     }
   }
-  for (const { symbol, page } of browserPages(name, entries)) {
+  for (const { symbol, page } of browserPages(name, shared)) {
     if (symbol === 'okx')
       check('okxReader', page('okxPrices', 'createMarketReader'), true, true)
     if (reference || symbol === 'okx')
@@ -223,7 +237,7 @@ function bundle() {
   }
   check(
     'all',
-    paths
+    (aliases ? Object.keys(aliases) : paths)
       .map(
         (entry, at) =>
           `import * as e${at} from '${entry}'\nconsole.log(e${at})`,

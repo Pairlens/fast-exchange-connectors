@@ -43,8 +43,7 @@ async function measure(jobs) {
   if (onlyFrames && !stream) return
   // Stream changes are comparatively small. Sample long enough to make
   // the clock's resolution a small fraction of each measurement.
-  const duration =
-    stream && (paired || onlyFrames) ? 300_000 : paired ? 100_000 : 40_000
+  const duration = stream ? 300_000 : paired ? 100_000 : 40_000
   const samples = jobs.map(() => [])
   for (let round = 0; round < rounds + warmup; round++) {
     for (let j = 0; j < jobs.length; j++) {
