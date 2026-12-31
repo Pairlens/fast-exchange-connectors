@@ -140,6 +140,32 @@ describe('SocketSession — subscriptions', () => {
     session.destroy()
   })
 
+  it('hears an inline answer and releases repeated registrations independently', async () => {
+    const { session } = makeSession()
+    try {
+      session.acquire('existing', candleSpec([], 'existing'), () => {})
+      await waitFor(() => session.isReady)
+      const seen: Array<unknown> = []
+      const hear = (what: unknown) => seen.push(what)
+      const spec = {
+        state: 42,
+        subscribe: (state: number) => session.emit('next', state),
+        unsubscribe: () => {},
+      }
+      const one = session.acquire('next', spec, hear)
+      const two = session.acquire('next', spec, hear)
+      session.emit('next', 43)
+      one()
+      one()
+      session.emit('next', 44)
+      two()
+      session.emit('next', 45)
+      expect(seen).toEqual([42, 43, 43, 44])
+    } finally {
+      session.destroy()
+    }
+  })
+
   it('both callbacks on a shared key receive emitted payloads', async () => {
     const { session } = makeSession()
     const seen: Array<string> = []
@@ -587,6 +613,34 @@ describe('SocketSession — authenticate gate', () => {
     expect(log.filter((l) => l === 'sub:orders').length).toBe(2)
 
     session.destroy()
+  })
+
+  it('queues keys acquired during login and skips ones released before it finishes', async () => {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const { session, sockets } = makeSession({ authenticate: () => promise })
+    const add = (key: string) =>
+      session.acquire(
+        key,
+        {
+          state: key,
+          subscribe: (name) => session.send('+' + name),
+          unsubscribe: (name) => session.send('-' + name),
+        },
+        () => {},
+      )
+    try {
+      add('orders')
+      await waitFor(() => session.isOpen)
+      expect(session.isReady).toBe(false)
+      add('trades')()
+      add('balances')
+      expect(sockets[0].sent).toEqual([])
+      resolve()
+      await waitFor(() => session.isReady)
+      expect(sockets[0].sent).toEqual(['+orders', '+balances'])
+    } finally {
+      session.destroy()
+    }
   })
 
   it('re-authenticates on every reconnect, before resubscribing', async () => {

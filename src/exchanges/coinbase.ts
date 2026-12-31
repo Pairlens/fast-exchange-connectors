@@ -24,6 +24,7 @@
  *   does not.
  */
 
+import { spot, level } from '../core/rows'
 import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import {
@@ -173,8 +174,6 @@ const trade = (raw: RawTrade): Trade => ({
   side: raw.side === 'buy' ? 'sell' : 'buy',
   ts: Date.parse(raw.time),
 })
-
-const level = ([price, size]: RawLevel): Level => [Number(price), Number(size)]
 
 const change = (last: number, open: number): number | null =>
   open > 0 ? ((last - open) / open) * 100 : null
@@ -332,18 +331,7 @@ export const coinbasePrices: PriceFile = {
   ],
   // A pair in USDC may be a book in dollars or its own, and only the list knows.
   guess: (base, quote, settle) =>
-    settle || quote === 'USDC'
-      ? null
-      : {
-          id: `${base}-${quote}`,
-          kind: 'spot',
-          base,
-          quote,
-          open: true,
-          price: {},
-          size: { step: '1' },
-          contractSize: 1,
-        },
+    settle || quote === 'USDC' ? null : spot(`${base}-${quote}`, base, quote),
 
   timeframes: TIMEFRAMES,
   folds: { '30m': '15m', '2h': '1h', '4h': '1h', '12h': '6h', '1w': '1d' },
@@ -383,11 +371,14 @@ export const coinbasePrices: PriceFile = {
   watchTrades: (of) => ({ topics: [topic('trades', of, 'prices')] }),
 
   book: (of) =>
-    get(`/${bookOf(of)}/book?level=2`, ({ bids, asks }) => ({
-      bids: bids.map(level),
-      asks: asks.map(level),
-      whole: true,
-    })),
+    get(
+      `/${bookOf(of)}/book?level=2`,
+      ({ bids, asks }: { bids: Array<RawLevel>; asks: Array<RawLevel> }) => ({
+        bids: bids.map(level),
+        asks: asks.map(level),
+        whole: true,
+      }),
+    ),
   watchBook: (of) => ({ topics: [topic('book', of, 'books')] }),
 }
 

@@ -4,6 +4,7 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { createAccount } from '../core/account'
 import { createExchange } from '../core/exchange'
+import { marketsById } from '../core/markets'
 import { ExchangeError, asExchangeError } from '../errors'
 import {
   FakeNet,
@@ -472,6 +473,8 @@ describe('an answer that got lost', () => {
       trouble: (kind, message, more) =>
         new ExchangeError(kind, 'pretend', message, more),
       broken: (error) => asExchangeError(error, 'pretend', 'Gone'),
+      unreadable: (cause) =>
+        new ExchangeError('unreadable', 'pretend', 'What is this', { cause }),
       refusal: () => null,
       named: async () => [A],
       find: async () => A,
@@ -1035,6 +1038,33 @@ describe('listening to an account', () => {
     expect((await account.openOrders()).map(({ market }) => market.id)).toEqual(
       [A.id, A.id],
     )
+  })
+
+  it('looks up alternate names once for accounts using the same list', async () => {
+    let reads = 0
+    const { net, account, exchange } = start({
+      marketNames: () => {
+        reads++
+        return ['alternate']
+      },
+    })
+    net.answer('/open', [{ ...order, marketId: 'alternate' }])
+    const other = exchange.connect({ key: { word: 'other' } })
+    for (const who of [account, other, account]) {
+      expect((await who.openOrders())[0].market.id).toBe(A.id)
+    }
+    expect(reads).toBe(1)
+  })
+
+  it('keeps alternate names apart from prices, other rules and replacement lists', () => {
+    const B = market('B')
+    const list = [A, B]
+    const first = (each: Market) => (each === A ? ['alternate'] : [])
+    const second = (each: Market) => (each === B ? ['alternate'] : [])
+    expect(marketsById(list, first).get('alternate')).toBe(A)
+    expect(marketsById(list).has('alternate')).toBe(false)
+    expect(marketsById(list, second).get('alternate')).toBe(B)
+    expect(marketsById([B], first).has('alternate')).toBe(false)
   })
 
   it('asks for the list where the exchange does not send one', async () => {

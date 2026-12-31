@@ -22,6 +22,8 @@
  * steady state small.
  */
 
+import { wait } from './time'
+
 export type RequestLimiter = {
   /**
    * Resolves when the caller may issue its request, which may be immediately.
@@ -61,9 +63,6 @@ export type RequestLimiterOptions = {
   delay?: (ms: number) => Promise<void>
 }
 
-const realDelay = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms))
-
 type Caller = { weight: number; go: () => void }
 type Spend = { at: number; weight: number; next?: Spend }
 
@@ -80,7 +79,7 @@ export function createRequestLimiter(
 ): RequestLimiter {
   const { capacity, windowMs, refills = false } = options
   const now = options.now ?? (() => Date.now())
-  const delay = options.delay ?? realDelay
+  const delay = options.delay ?? wait
 
   /** Let the oldest request expire without moving the rest of the window. */
   let first: Spend | undefined
@@ -111,9 +110,7 @@ export function createRequestLimiter(
     }
   }
 
-  const spend = (weight: number): void => {
-    const t = now()
-    count(t)
+  const record = (t: number, weight: number): void => {
     if (!refills) {
       // Requests in the same millisecond leave the window together.
       if (
@@ -132,26 +129,23 @@ export function createRequestLimiter(
     spent += weight
   }
 
-  /** How long until there is room for this much, and 0 when there is. */
-  const waitFor = (weight: number): number => {
+  /** The next caller waits through any cooldown, then for a refill or the
+   * oldest spend to leave the window. Count and spend at the same instant. */
+  const letIn = (line: Array<Caller>): number => {
+    const { weight, go } = line[0]
     const t = now()
     count(t)
     if (cooldownUntil > t) return cooldownUntil - t
-    if (spent + weight <= capacity) return 0
-    // Exactly until the oldest request leaves the window, or until enough is
-    // back. `+ 1` so the re-check lands after the boundary rather than on it.
-    return refills
-      ? Math.ceil(((spent + weight - capacity) * windowMs) / capacity) + 1
-      : windowMs - (t - first!.at) + 1
-  }
-
-  /** Lets the first one of this line in when there is room. */
-  const letIn = (line: Array<Caller>): number => {
-    const { weight, go } = line[0]
-    const ms = waitFor(weight)
-    if (ms > 0) return ms
+    const excess = spent + weight - capacity
+    if (excess > 0)
+      return (
+        1 +
+        (refills
+          ? Math.ceil((excess * windowMs) / capacity)
+          : windowMs - (t - first!.at))
+      )
     line.shift()
-    spend(weight)
+    record(t, weight)
     go()
     return 0
   }
@@ -177,7 +171,11 @@ export function createRequestLimiter(
         line.push({ weight: Math.min(weight, capacity), go })
         void serve()
       }),
-    spend: (weight = 1) => spend(weight),
+    spend(weight = 1) {
+      const t = now()
+      count(t)
+      record(t, weight)
+    },
     cooldown(ms) {
       const until = now() + Math.max(ms, 0)
       if (until > cooldownUntil) cooldownUntil = until

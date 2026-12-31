@@ -78,6 +78,18 @@ describe('pages of the past', () => {
     expect(older).toEqual([ago(3), ago(5), ago(4), ago(2)])
   })
 
+  it('drops overlaps in the middle and preserves the order of tied rows', async () => {
+    const rows = [4, 6, 2, 5, 2, 1].map((ts, i) => ({ ts, i }))
+    const received = await pagesBack({
+      limit: 6,
+      until: 5,
+      perAsk: () => 6,
+      ask: async () => rows,
+    })
+    expect(received.map(({ i }) => i)).toEqual([5, 2, 4, 0])
+    expect(rows.map(({ i }) => i)).toEqual([0, 1, 2, 3, 4, 5])
+  })
+
   it('are three at once and no more', async () => {
     const { pages, rounds, asked } = exchange(all(5_000))
     const before = MIDDAY

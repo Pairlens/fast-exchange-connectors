@@ -89,6 +89,20 @@ function start(
 }
 
 describe('an order', () => {
+  it('owns its first update even when there was no earlier order to merge', () => {
+    const { keeper: at, heard } = start()
+    const first = Object.freeze(news({ ownId: 'client', updatedAt: undefined }))
+    at.takeOrders([first])
+    at.takeFills([fill('a')])
+    expect(first.updatedAt).toBeUndefined()
+    expect(heard).toHaveLength(2)
+    expect(heard[1]).toMatchObject({
+      clientOrderId: 'client',
+      updatedAt: 200,
+      filled: '1',
+    })
+  })
+
   it('is told once for each thing that happens to it', () => {
     const { keeper: at, states, heard } = start()
     at.takeOrders([news()])
@@ -352,6 +366,25 @@ describe('what an order cost, where no message says it', () => {
     })
   })
 
+  it('does not replace two fills with one returned twice', async () => {
+    const { keeper: at, heard, of } = asks([fill('x'), fill('x')])
+    at.takeOrders([news()], [free('a'), free('b', { price: '11' })])
+    await until(() => of.length === 1, 4_000)
+    await wait(0)
+    expect(heard).toHaveLength(1)
+    expect(heard.at(-1)).toMatchObject({
+      state: 'filled',
+      filled: '2',
+      averagePrice: '10.5',
+      fee: null,
+    })
+    at.takeFills([fill('a')])
+    expect(heard.at(-1)).toMatchObject({
+      filled: '2',
+      fee: { amount: '0.01', currency: 'USD' },
+    })
+  })
+
   it('may be said by a second word about the same trade', () => {
     const { keeper: at, heard } = start()
     at.takeOrders(
@@ -442,6 +475,28 @@ describe('an order that comes back under the same id of ours', () => {
       news({ id: '9', ownId: 'own-1' }),
     ])
     expect(heard.map(({ id }) => id)).toEqual(['1', '9'])
+  })
+
+  it('uses the earliest matching order even when its trigger came later', () => {
+    const { keeper: at, heard } = start({}, { fills: undefined })
+    const ownId = 'same'
+    at.takeOrders([
+      news({ id: 'first', ownId }),
+      news({ id: 'second', ownId, trigger: stop }),
+      news({ id: 'first', ownId, trigger: stop }),
+      news({ id: 'third', ownId, state: 'filled', filled: '2' }),
+    ])
+    expect(heard.at(-1)).toMatchObject({ id: 'first', state: 'filled' })
+  })
+
+  it('forgets the trigger with the order when the history is full', () => {
+    const { keeper: at, heard } = start({}, { fills: undefined })
+    at.takeOrders([news({ id: 'old', ownId: 'again', trigger: stop })])
+    at.takeOrders(
+      Array.from({ length: 1_000 }, (_, i) => news({ id: String(i) })),
+    )
+    at.takeOrders([news({ id: 'new', ownId: 'again' })])
+    expect(heard.at(-1)).toMatchObject({ id: 'new', trigger: null })
   })
 })
 

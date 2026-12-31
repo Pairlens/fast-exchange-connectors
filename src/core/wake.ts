@@ -59,10 +59,7 @@ const DEFAULT_THRESHOLD_MS = 20_000
 
 export class WakeMonitor {
   #listeners = new Set<WakeListener>()
-  #timer: ReturnType<typeof setInterval> | null = null
-  #stopOnline: (() => void) | null = null
-  #lastTickAt = 0
-
+  #stop?: () => void
   readonly #opts: WakeMonitorOptions
 
   constructor(opts: WakeMonitorOptions = {}) {
@@ -75,48 +72,35 @@ export class WakeMonitor {
    */
   subscribe(listener: WakeListener): () => void {
     this.#listeners.add(listener)
-    this.#start()
+    if (!this.#stop) {
+      const {
+        now = Date.now,
+        tickMs = DEFAULT_TICK_MS,
+        thresholdMs = DEFAULT_THRESHOLD_MS,
+        subscribeOnline = subscribeGlobalOnline,
+      } = this.#opts
+      let last = now()
+      const timer = setInterval(() => {
+        const at = now()
+        const gapMs = at - last
+        last = at
+        if (gapMs >= thresholdMs) this.#notify({ reason: 'resume', gapMs })
+      }, tickMs)
+      // Let a CLI exit when only this timer remains.
+      const clock = timer as unknown as { unref?: () => void }
+      clock.unref?.()
+      const offline = subscribeOnline(() =>
+        this.#notify({ reason: 'online', gapMs: 0 }),
+      )
+      this.#stop = () => {
+        clearInterval(timer)
+        offline?.()
+        this.#stop = undefined
+      }
+    }
     return () => {
       this.#listeners.delete(listener)
-      if (this.#listeners.size === 0) this.#stop()
-    }
-  }
-
-  #start(): void {
-    if (this.#timer) return
-    const now = this.#opts.now ?? Date.now
-    this.#lastTickAt = now()
-
-    const timer = setInterval(
-      () => this.#tick(),
-      this.#opts.tickMs ?? DEFAULT_TICK_MS,
-    )
-    // Never be the reason a CLI process stays alive. No-op in browsers.
-    const unrefable = timer as unknown as { unref?: () => void }
-    unrefable.unref?.()
-    this.#timer = timer
-
-    const handler = () => this.#notify({ reason: 'online', gapMs: 0 })
-    this.#stopOnline = this.#opts.subscribeOnline
-      ? this.#opts.subscribeOnline(handler)
-      : subscribeGlobalOnline(handler)
-  }
-
-  #stop(): void {
-    if (this.#timer) {
-      clearInterval(this.#timer)
-      this.#timer = null
-    }
-    this.#stopOnline?.()
-    this.#stopOnline = null
-  }
-
-  #tick(): void {
-    const now = (this.#opts.now ?? Date.now)()
-    const gapMs = now - this.#lastTickAt
-    this.#lastTickAt = now
-    if (gapMs >= (this.#opts.thresholdMs ?? DEFAULT_THRESHOLD_MS)) {
-      this.#notify({ reason: 'resume', gapMs })
+      if (!this.#listeners.size) this.#stop?.()
     }
   }
 

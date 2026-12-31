@@ -51,20 +51,31 @@ export function createLater(options: LaterOptions): Account {
     return asking
   }
 
-  const orRefused = async <T>(
-    ask: (of: Account) => Promise<T>,
-  ): Promise<T | { state: 'refused'; error: ExchangeError }> => {
-    let of: Account
-    try {
-      of = await account()
-    } catch (error) {
-      return {
-        state: 'refused',
-        error: isExchangeError(error) ? error : options.odd(error),
+  /**
+   * Once opened, use the account directly. The initial request still
+   * shares the one promise with anybody else who asks in the meantime.
+   */
+  const call =
+    <A extends unknown[], T>(
+      method: (of: Account) => (...args: A) => Promise<T>,
+      failed?: (error: unknown) => T,
+    ) =>
+    async (...args: A): Promise<T> => {
+      let of: Account
+      try {
+        of = found && !closed ? found : await account()
+      } catch (error) {
+        if (failed) return failed(error)
+        throw error
       }
+      return method(of).apply(of, args)
     }
-    return ask(of)
-  }
+
+  // An order cannot have left if opening the account failed.
+  const refused = (error: unknown) => ({
+    state: 'refused' as const,
+    error: isExchangeError(error) ? error : options.odd(error),
+  })
 
   const watch = <T>(
     listen: (of: Account) => (hear: Hear<T>, onState?: HearState) => Stop,
@@ -97,18 +108,17 @@ export function createLater(options: LaterOptions): Account {
 
   return {
     mode: options.mode,
-    check: async () => (await account()).check(),
-    placeOrder: (order) => orRefused((of) => of.placeOrder(order)),
-    checkOrder: async (order) => (await account()).checkOrder(order),
-    cancelOrder: (market, which) =>
-      orRefused((of) => of.cancelOrder(market, which)),
-    order: async (...args) => (await account()).order(...args),
-    openOrders: async () => (await account()).openOrders(),
-    pastOrders: async (market) => (await account()).pastOrders(market),
-    balances: async () => (await account()).balances(),
-    positions: async () => (await account()).positions(),
-    leverage: async (market) => (await account()).leverage(market),
-    setLeverage: async (...args) => (await account()).setLeverage(...args),
+    check: call((of) => of.check),
+    placeOrder: call((of) => of.placeOrder, refused),
+    checkOrder: call((of) => of.checkOrder),
+    cancelOrder: call((of) => of.cancelOrder, refused),
+    order: call((of) => of.order),
+    openOrders: call((of) => of.openOrders),
+    pastOrders: call((of) => of.pastOrders),
+    balances: call((of) => of.balances),
+    positions: call((of) => of.positions),
+    leverage: call((of) => of.leverage),
+    setLeverage: call((of) => of.setLeverage),
     watchOrders: (hear, onState) =>
       watch((of) => of.watchOrders, hear, onState),
     watchBalances: (hear, onState) =>

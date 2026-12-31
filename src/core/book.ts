@@ -31,15 +31,23 @@ function placeOf(levels: Array<Level>, price: number, falling: boolean) {
   while (low < high) {
     const middle = (low + high) >> 1
     const there = levels[middle][0]
+    if (there === price) return middle
     if (falling ? there > price : there < price) low = middle + 1
     else high = middle
   }
   return low
 }
 
+// Any whole amount that fits in fourteen digits is already exact.
+export function significant(amount: number): number {
+  return Number.isInteger(amount) && Math.abs(amount) < 1e14
+    ? amount
+    : Number(amount.toPrecision(14))
+}
+
 /** Contracts in coins, without the dust that floating point leaves behind. */
 export const times = (contracts: number, size: number): number =>
-  Number((contracts * size).toPrecision(14))
+  significant(contracts * size + 0)
 
 /**
  * Coinbase tells a book with tens of thousands of levels, and nearly all that
@@ -227,10 +235,6 @@ export class BookKeeper {
     this.#bids = new Side(true)
     this.#asks = new Side(false)
     this.#loaded = false
-    this.#seq = null
-    this.#overlaps = false
-    this.#crossed = 0
-    this.#enough = 0
   }
 
   take(news: BookNews): Taken {
@@ -246,24 +250,21 @@ export class BookKeeper {
       return this.#settle(news)
     }
     if (!this.#loaded) return 'early'
-    if (news.seq !== undefined && this.#seq !== null) {
-      const next =
-        news.after !== undefined
-          ? news.after === this.#seq
-          : news.from !== undefined
-            ? news.from <= this.#seq + 1 && news.seq > this.#seq
-            : news.seq > this.#seq
-      if (!next) {
-        if (news.seq <= this.#seq) return 'in'
-        const joins =
-          this.#overlaps &&
-          news.from !== undefined &&
-          news.from <= this.#seq + 1
-        if (!joins) return 'gap'
+    const { seq, after, from } = news
+    const prev = this.#seq
+    if (seq !== undefined && prev !== null) {
+      // An explicit predecessor can also announce a sequence reset. Only
+      // the first range after a requested snapshot may straddle that reset.
+      if (after !== prev) {
+        if (seq <= prev) return 'in'
+        const joins = from !== undefined && from <= prev + 1
+        const next =
+          after === undefined && seq > prev && (from === undefined || joins)
+        if (!next && !(this.#overlaps && joins)) return 'gap'
       }
       this.#overlaps = false
     }
-    if (news.seq !== undefined) this.#seq = news.seq
+    if (seq !== undefined) this.#seq = seq
     if (news.gone) {
       const [bids, asks] = news.gone
       if (
@@ -309,10 +310,7 @@ export class BookKeeper {
       const sum = checksum({ bids: this.#bids.levels, asks: this.#asks.levels })
       if (sum !== null && sum !== news.checksum) return 'gap'
     }
-    const isCrossed =
-      this.#bids.length > 0 &&
-      this.#asks.length > 0 &&
-      this.#bids.levels[0][0] >= this.#asks.levels[0][0]
+    const isCrossed = this.#bids.levels[0]?.[0] >= this.#asks.levels[0]?.[0]
     this.#crossed = isCrossed ? this.#crossed + 1 : 0
     return this.#crossed > CROSSED_AT_MOST ? 'gap' : 'in'
   }

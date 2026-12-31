@@ -9,9 +9,11 @@
  * account answers to `v2` only and a unified one to `v3` only.
  */
 
+import { above0 } from '../core/rows'
+import { query } from '../core/query'
 import { oneCode } from '../core/broker'
-import { decimal, writeDecimal } from '../core/decimal'
-import { base64, hmacSha256 } from '../core/hmac'
+import { plain } from '../core/decimal'
+import { base64, signSha256 } from '../core/hmac'
 import { fitId } from '../core/own-id'
 import type {
   AccountFile,
@@ -26,13 +28,7 @@ import type {
 } from '../format'
 import type { Key, Market, OrderState, Side } from '../types'
 
-/** Zeros at the end mean nothing. */
-export const plain = (value: string | number): string =>
-  writeDecimal(decimal(value))
-
-/** Null where it writes 0 or nothing for "there is none". */
-export const above0 = (value: string | number | null | undefined) =>
-  Number(value) > 0 ? Number(value) : null
+export { above0, plain }
 
 // What only its markets have to say
 
@@ -54,15 +50,10 @@ export const get = <T>(
   path: string,
   about: Fields,
   read: (data: any) => T,
-): Ask<T> => {
-  const said = Object.entries(about)
-    .filter(([, value]) => value !== undefined)
-    .map(([name, value]) => `${name}=${encodeURIComponent(String(value))}`)
-  return {
-    to: said.length > 0 ? `${path}?${said.join('&')}` : path,
-    read: ({ data }) => read(data),
-  }
-}
+): Ask<T> => ({
+  to: query(path, about),
+  read: ({ data }) => read(data),
+})
 
 export const signed = <T>(
   path: string,
@@ -80,13 +71,14 @@ export function pages<TRaw>(
 ): Ask<Array<TRaw>> {
   const wanted = { ...about, limit: PAGE }
   return {
-    ...signed(path, wanted, () => []),
+    to: query(path, wanted),
+    signed: true,
     read: (answers) => answers.flatMap(({ data }: any) => rowsOf(data)),
     next: ({ data }) => {
       const rows = rowsOf(data)
       const last = rows.at(-1)
       if (rows.length < PAGE || !last) return null
-      return get(path, { ...wanted, ...after(last, data) }, () => null).to
+      return query(path, { ...wanted, ...after(last, data) })
     },
   }
 }
@@ -98,7 +90,9 @@ export const act = <T>(
   about: Fields,
   read: (data: any) => T,
 ): Ask<T> => ({
-  ...signed(path, {}, read),
+  to: path,
+  read: ({ data }) => read(data),
+  signed: true,
   method: 'POST',
   urgent: true,
   body: JSON.stringify(about),
@@ -257,8 +251,7 @@ export function refusal(status: number, answer: any): Refusal | null {
 
 // Signatures
 
-const seal = (key: Key, words: string): string =>
-  base64(hmacSha256(key.secret, words))
+const seal = (key: Key, words: string): string => base64(signSha256(key, words))
 
 function sign(
   { to, method = 'GET', body = '' }: Ask<unknown>,

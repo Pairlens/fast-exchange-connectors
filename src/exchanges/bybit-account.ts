@@ -26,7 +26,7 @@
 
 import { oneCode } from '../core/broker'
 import { compare, decimal, minus, plus, writeDecimal } from '../core/decimal'
-import { hex, hmacSha256 } from '../core/hmac'
+import { hex, signSha256 } from '../core/hmac'
 import { fitId } from '../core/own-id'
 import {
   PING,
@@ -195,7 +195,7 @@ export const accountSocket = (category: Category): SocketRule => ({
   ping: PING,
   signIn: (key, at) => {
     const until = at + 10_000
-    const signature = hex(hmacSha256(key.secret, `GET/realtime${until}`))
+    const signature = hex(signSha256(key, `GET/realtime${until}`))
     return JSON.stringify({ op: 'auth', args: [key.apiKey, until, signature] })
   },
   join: spell('subscribe'),
@@ -238,7 +238,7 @@ function sign(
       'X-BAPI-TIMESTAMP': String(at),
       'X-BAPI-RECV-WINDOW': String(LATE_MS),
       'X-BAPI-SIGN': hex(
-        hmacSha256(key.secret, `${at}${key.apiKey}${LATE_MS}${said}`),
+        signSha256(key, `${at}${key.apiKey}${LATE_MS}${said}`),
       ),
       // No web page may set the other name it takes for this, which is Referer.
       ...(broker ? { 'X-Referer': broker.code } : {}),

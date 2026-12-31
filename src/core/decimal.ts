@@ -11,6 +11,8 @@ import type { PriceRule } from '../types'
 /** `digits` divided by ten to the power of `places`. */
 export type Decimal = { digits: bigint; places: number }
 
+export const ZERO: Decimal = { digits: 0n, places: 0 }
+
 const WRITTEN = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d{1,3}))?$/
 
 const power = (exponent: number): bigint => 10n ** BigInt(exponent)
@@ -45,6 +47,10 @@ export function writeDecimal({ digits, places }: Decimal): string {
   while (end > at && all[end - 1] === '0') end--
   return sign + all.slice(0, at) + (end === at ? '' : '.' + all.slice(at, end))
 }
+
+/** Spell an amount without an exponent or trailing fractional zeros. */
+export const plain = (value: string | number): string =>
+  writeDecimal(decimal(value))
 
 const width = (a: Decimal, b: Decimal): number => Math.max(a.places, b.places)
 

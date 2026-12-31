@@ -23,7 +23,7 @@
 
 import { oneCode } from '../core/broker'
 import { decimal, minus, writeDecimal } from '../core/decimal'
-import { hex, hmacSha256 } from '../core/hmac'
+import { hex, signSha256 } from '../core/hmac'
 import { fitId } from '../core/own-id'
 import { above0, plainly, refusal, socket, spell } from './cryptocom-shared'
 import type {
@@ -177,14 +177,14 @@ const flat = (fields: Fields): string =>
     .join('')
 
 function seal(method: string, params: Fields, key: Key, at: number) {
-  const { apiKey, secret } = key
+  const { apiKey } = key
   const said = `${method}${at}${apiKey}${flat(params)}${at}`
   return {
     id: at,
     method,
     api_key: apiKey,
     nonce: at,
-    sig: hex(hmacSha256(secret, said)),
+    sig: hex(signSha256(key, said)),
   }
 }
 

@@ -21,6 +21,7 @@
  *   outside of one.
  */
 
+import { spot, level } from '../core/rows'
 import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import { krakenAccount, krakenAccountSocket } from './kraken-account'
@@ -39,7 +40,7 @@ import {
 } from './kraken-shared'
 import { refusal } from './kraken-refusal'
 import type { ApiKey, Ask, ExchangeFile, PriceFile } from '../format'
-import type { Candle, Level, Market, Timeframe, Trade } from '../types'
+import type { Candle, Market, Timeframe, Trade } from '../types'
 
 const PRICES = 'wss://ws.kraken.com/v2'
 
@@ -137,11 +138,6 @@ const trade = ([price, size, seconds, side, , , id]: KrakenTrade): Trade => ({
   ts: Math.floor(seconds * 1_000),
 })
 
-const level = ([price, size]: KrakenLevel): Level => [
-  Number(price),
-  Number(size),
-]
-
 const placesOf = ({ own }: Market) =>
   own ? { price: Number(own.pricePlaces), size: Number(own.sizePlaces) } : null
 
@@ -179,16 +175,7 @@ export const krakenPrices: PriceFile = {
   guess: (base, quote, settle) =>
     settle
       ? null
-      : {
-          id: `${theirNameOf(base)}/${theirNameOf(quote)}`,
-          kind: 'spot',
-          base,
-          quote,
-          open: true,
-          price: {},
-          size: { step: '1' },
-          contractSize: 1,
-        },
+      : spot(`${theirNameOf(base)}/${theirNameOf(quote)}`, base, quote),
 
   timeframes: TIMEFRAMES,
   folds: FOLDS,

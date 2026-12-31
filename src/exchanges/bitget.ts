@@ -18,6 +18,7 @@
  * - Bitget EU is an exchange of its own, with other keys.
  */
 
+import { spot } from '../core/rows'
 import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import { bitgetAccount, bitgetAccountNews } from './bitget-account'
@@ -293,16 +294,7 @@ export const bitgetPrices: PriceFile = {
     // RAAPL is a share and RAY is a coin, and only the list knows.
     settle || base.startsWith('R')
       ? null
-      : {
-          id: `${base}${quote}`,
-          kind: 'spot',
-          base,
-          quote,
-          open: true,
-          price: {},
-          size: { step: '1' },
-          contractSize: 1,
-        },
+      : spot(`${base}${quote}`, base, quote),
 
   timeframes: TIMEFRAMES,
   folds: { '3m': '1m', '2h': '1h', '8h': '4h' },

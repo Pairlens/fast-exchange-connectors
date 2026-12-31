@@ -7,8 +7,10 @@
  * most things the same way. So each has a file, and this is not an exchange.
  */
 
-import { decimal, writeDecimal } from '../core/decimal'
-import { hex, hmacSha256 } from '../core/hmac'
+import { query } from '../core/query'
+import { above0, candle, level } from '../core/rows'
+import { plain } from '../core/decimal'
+import { hex, signSha256 } from '../core/hmac'
 import { fitId } from '../core/own-id'
 import type {
   AccountFile,
@@ -22,16 +24,7 @@ import type {
   SocketRule,
   Where,
 } from '../format'
-import type {
-  Broker,
-  Candle,
-  Key,
-  Level,
-  OrderState,
-  Side,
-  Ticker,
-  Trade,
-} from '../types'
+import type { Broker, Key, OrderState, Side, Ticker, Trade } from '../types'
 
 export type BinanceCandle = [
   opened: number,
@@ -100,21 +93,9 @@ export const get = <T>(
 export const named = (symbol: string): string =>
   `symbol=${encodeURIComponent(symbol)}`
 
-/** Zeros at the end mean nothing: 0.01000000 is 0.01. */
-export const plain = (text: string): string => writeDecimal(decimal(text))
+export { above0, plain }
 
-/** Nobody bids zero. It is how Binance says that nobody bids. */
-export const above0 = (text: string | undefined): number | null =>
-  Number(text) > 0 ? Number(text) : null
-
-export const candle = (raw: BinanceCandle): Candle => ({
-  ts: raw[0],
-  open: Number(raw[1]),
-  high: Number(raw[2]),
-  low: Number(raw[3]),
-  close: Number(raw[4]),
-  volume: Number(raw[5]),
-})
+export { candle }
 
 /**
  * What one order took from several others at one price is one trade here. Both
@@ -151,11 +132,6 @@ const dayNews = (raw: BinanceDayNews): Partial<Ticker> => ({
   quoteVolume24h: Number(raw.q),
   ts: raw.E,
 })
-
-const level = ([price, size]: [string, string]): Level => [
-  Number(price),
-  Number(size),
-]
 
 /**
  * Its stream tells of changes at any price, however far away. A book that was
@@ -286,7 +262,7 @@ export function signed(
   const [path, said = ''] = to.split('?')
   const all = `${said}${said && '&'}recvWindow=${LATE_MS}&timestamp=${at}`
   return {
-    to: `${path}?${all}&signature=${hex(hmacSha256(key.secret, all))}`,
+    to: `${path}?${all}&signature=${hex(signSha256(key, all))}`,
     headers: { ...headers, ...whoAsks(key) },
   }
 }
@@ -297,24 +273,15 @@ export const whoAsks = (key: Key): Record<string, string> => ({
 
 type Fields = Record<string, string | number | boolean | undefined>
 
-export const fields = (all: Fields): string =>
-  Object.entries(all)
-    .filter(([, value]) => value !== undefined)
-    .map(([name, value]) => `${name}=${encodeURIComponent(String(value))}`)
-    .join('&')
-
 export const own = <T>(
   path: string,
   about: Fields,
   weight: number,
   read: (answer: any) => T,
-): Ask<T> => {
-  const query = fields(about)
-  return {
-    ...get(query ? `${path}?${query}` : path, weight, read),
-    signed: true,
-  }
-}
+): Ask<T> => ({
+  ...get(query(path, about), weight, read),
+  signed: true,
+})
 
 /** Something that changes the account. */
 export const act = <T>(

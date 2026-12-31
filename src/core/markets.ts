@@ -4,18 +4,33 @@
 import type { Market } from '../types'
 import type { KeptMarkets, MarketName } from './exchange'
 
-/**
- * A replacement list, including one from another region, gets its own index.
- * Sharing it between prices and accounts must not keep an old list alive.
- */
+type Names = (market: Market) => Array<string>
 const ids = new WeakMap<Array<Market>, Map<string, Market>>()
+const named = new WeakMap<Names, typeof ids>()
 
-export function marketsById(list: Array<Market>): ReadonlyMap<string, Market> {
-  let found = ids.get(list)
+/**
+ * Share an index between accounts that use the same names. Only the exchange's
+ * own ids apply to public prices. A new list always gets a new index.
+ */
+export function marketsById(
+  list: Array<Market>,
+  aliases?: Names,
+): ReadonlyMap<string, Market> {
+  let index = aliases ? named.get(aliases) : ids
+  if (!index) {
+    index = new WeakMap()
+    named.set(aliases!, index)
+  }
+  let found = index.get(list)
   if (!found) {
     found = new Map()
+    if (aliases) {
+      for (const market of list)
+        for (const name of aliases(market)) found.set(name, market)
+    }
+    // An exchange's own name always wins over an alias.
     for (const market of list) found.set(market.id, market)
-    ids.set(list, found)
+    index.set(list, found)
   }
   return found
 }
@@ -28,6 +43,19 @@ export type Listing = Omit<KeptMarkets, 'from'> & {
 // Looking through a list a few times costs less than indexing every coin.
 // A price board or a trading app can justify the full index.
 const FEW = 8
+
+function matches(
+  market: Market,
+  base: string,
+  quote: string,
+  settle: string | undefined,
+): boolean {
+  return (
+    market.base === base &&
+    market.quote === quote &&
+    (settle === undefined || (market.settle ?? '') === settle)
+  )
+}
 
 /** The first exact match, or the first match ignoring case. */
 export function namedMarket(
@@ -52,10 +80,8 @@ export function namedMarket(
     if (recent.length < FEW) {
       for (const market of list) {
         if (
-          market.base === base &&
-          market.quote === quote &&
-          (!spot || market.kind === 'spot') &&
-          (settle === undefined || (market.settle ?? '') === settle)
+          matches(market, base, quote, settle) &&
+          (!spot || market.kind === 'spot')
         ) {
           recent.push({ market, settle, spot })
           return market
@@ -80,19 +106,14 @@ export function namedMarket(
   for (let i = first.get(upper) ?? -1; i >= 0; i = next[i]) {
     const each = list[i]
     if (spot && each.kind !== 'spot') continue
-    const inWhat = each.settle ?? ''
-    if (
-      each.base === base &&
-      each.quote === quote &&
-      (settle === undefined || inWhat === settle)
-    )
-      return each
+    if (matches(each, base, quote, settle)) return each
     // kPEPE is KPEPE to an app that writes everything large.
     if (
       !other &&
       each.base.toUpperCase() === upper &&
       each.quote.toUpperCase() === quote.toUpperCase() &&
-      (settle === undefined || inWhat.toUpperCase() === settle.toUpperCase())
+      (settle === undefined ||
+        (each.settle ?? '').toUpperCase() === settle.toUpperCase())
     )
       other = each
   }

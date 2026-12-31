@@ -19,7 +19,7 @@
  */
 
 import { decimal, divide, plus, writeDecimal } from '../core/decimal'
-import { hex, hmacSha256 } from '../core/hmac'
+import { hex, signSha256 } from '../core/hmac'
 import {
   above0,
   act,
@@ -237,7 +237,7 @@ export const accountSocket: SocketRule = {
     return request(SIGN_IN, 'userDataStream.subscribe.signature', {
       apiKey: key.apiKey,
       timestamp: at,
-      signature: hex(hmacSha256(key.secret, said)),
+      signature: hex(signSha256(key, said)),
     })
   },
   // Being let in is listening already. The answer to this says that it works.

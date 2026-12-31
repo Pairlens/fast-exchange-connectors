@@ -2,11 +2,9 @@
 // SPDX-License-Identifier: MIT
 /** What Bitvavo's prices and its accounts have in common. */
 
-import { decimal, writeDecimal } from '../core/decimal'
 import type { News, Refusal, SocketRule } from '../format'
 
-/** Zeros at the end mean nothing: 5.00 is 5. */
-export const plain = (text: string): string => writeDecimal(decimal(text))
+export { plain } from '../core/decimal'
 
 // Refusals
 

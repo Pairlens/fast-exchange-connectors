@@ -15,7 +15,8 @@
  * number is KuCoin's own.
  */
 
-import { decimal, writeDecimal } from '../core/decimal'
+import { above0 } from '../core/rows'
+import { query } from '../core/query'
 import type {
   Ask,
   BookNews,
@@ -61,12 +62,7 @@ export const HOST = 'https://api.kucoin.com'
 
 export type Fields = Record<string, string | number | boolean | undefined>
 
-export const query = (path: string, about: Fields): string => {
-  const said = Object.entries(about)
-    .filter(([, value]) => value !== undefined)
-    .map(([name, value]) => `${name}=${encodeURIComponent(String(value))}`)
-  return said.length > 0 ? `${path}?${said.join('&')}` : path
-}
+export { query }
 
 export const get = <T>(
   path: string,
@@ -89,12 +85,9 @@ export const getNew = <T>(
 
 // Reading
 
-/** Zeros at the end mean nothing. Futures come as numbers. */
-export const plain = (value: string | number): string =>
-  writeDecimal(decimal(value))
+export { plain } from '../core/decimal'
 
-export const above0 = (value: string | number | null | undefined) =>
-  Number(value) > 0 ? Number(value) : null
+export { above0 }
 
 export const sideOf = (side: string): Side =>
   side.toLowerCase() === 'buy' ? 'buy' : 'sell'

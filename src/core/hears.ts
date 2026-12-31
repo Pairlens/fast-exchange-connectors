@@ -12,12 +12,9 @@ import type { HearState, StreamState } from './watch'
  * uncaught error does, a moment later. It must not keep the next one from
  * hearing the news, and it must not stop a book half way through a change.
  */
-export function tell<T extends Array<unknown>>(
-  hear: ((...news: T) => void) | undefined,
-  ...news: T
-): void {
+export function tell<T>(hear: ((news: T) => void) | undefined, news: T): void {
   try {
-    hear?.(...news)
+    hear?.(news)
   } catch (error) {
     queueMicrotask(() => {
       throw error

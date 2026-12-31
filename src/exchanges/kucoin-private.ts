@@ -14,7 +14,7 @@
 
 import { decimal, divide, writeDecimal } from '../core/decimal'
 import { isEuropean } from '../core/europe'
-import { base64, hmacSha256 } from '../core/hmac'
+import { base64, signSha256 } from '../core/hmac'
 import { fitId } from '../core/own-id'
 import { kindOf } from '../core/trigger'
 import {
@@ -41,8 +41,7 @@ import type { Fields, OlderFrame } from './kucoin-shared'
 
 const HOST_EUROPE = 'https://api.kucoin.eu'
 
-const seal = (key: Key, words: string): string =>
-  base64(hmacSha256(key.secret, words))
+const seal = (key: Key, words: string): string => base64(signSha256(key, words))
 
 /** Who this is, for something that says `words` at that moment. */
 const badge = (key: Key, at: number, words: string) => ({

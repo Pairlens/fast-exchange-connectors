@@ -19,6 +19,7 @@
  * - A connection may be sent five frames a second. One more and it hangs up.
  */
 
+import { spot } from '../core/rows'
 import { withAccount } from '../core/connect'
 import { accountSocket, binanceAccount } from './binance-account'
 import {
@@ -129,18 +130,7 @@ export const binancePrices: PriceFile = {
       ),
     ),
   guess: (base, quote, settle) =>
-    settle
-      ? null
-      : {
-          id: `${base}${quote}`,
-          kind: 'spot',
-          base,
-          quote,
-          open: true,
-          price: {},
-          size: { step: '1' },
-          contractSize: 1,
-        },
+    settle ? null : spot(`${base}${quote}`, base, quote),
 
   timeframes: TIMEFRAMES,
   candlesPerAsk: 1_000,

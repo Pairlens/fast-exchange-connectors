@@ -13,37 +13,35 @@ import type { OrderNews } from '../format'
 
 const KEPT = 5_000
 
-export type OrderNames = {
-  sending: (ownId: string, given: string) => void
-  placed: (ownId: string, id: string) => void
-  /** What it was called, by either of its names. */
-  nameOf: (order: Pick<OrderNews, 'id' | 'ownId'>) => string | null
-  /** The exchange's number for one of ours. */
-  numberOf: (ownId: string) => string | null
+function keep(all: Map<string, string>, key: string, value: string): void {
+  all.set(key, value)
+  if (all.size > KEPT) forgetFirst(all)
 }
 
-export function keepNames(): OrderNames {
-  const given = new Map<string, string>()
-  const numbers = new Map<string, string>()
-  const ours = new Map<string, string>()
-  const keep = (all: Map<string, string>, key: string, value: string): void => {
-    all.set(key, value)
-    if (all.size > KEPT) forgetFirst(all)
+export class OrderNames {
+  #given?: Map<string, string>
+  #numbers?: Map<string, string>
+  #ours?: Map<string, string>
+
+  sending(ownId: string, name: string): void {
+    keep((this.#given ??= new Map()), ownId, name)
+    // The same id again is another order, whose number nobody knows yet.
+    this.#numbers?.delete(ownId)
   }
-  return {
-    sending: (ownId, name) => {
-      keep(given, ownId, name)
-      // The same id again is another order, whose number nobody knows yet.
-      numbers.delete(ownId)
-    },
-    placed: (ownId, id) => {
-      keep(numbers, ownId, id)
-      keep(ours, id, ownId)
-    },
-    nameOf: ({ id, ownId }) => {
-      const own = ownId ?? ours.get(id)
-      return own === undefined ? null : (given.get(own) ?? own)
-    },
-    numberOf: (ownId) => numbers.get(ownId) ?? null,
+
+  placed(ownId: string, id: string): void {
+    keep((this.#numbers ??= new Map()), ownId, id)
+    keep((this.#ours ??= new Map()), id, ownId)
+  }
+
+  /** What it was called, by either of its names. */
+  nameOf({ id, ownId }: Pick<OrderNews, 'id' | 'ownId'>): string | null {
+    const own = ownId ?? this.#ours?.get(id)
+    return own === undefined ? null : (this.#given?.get(own) ?? own)
+  }
+
+  /** The exchange's number for one of ours. */
+  numberOf(ownId: string): string | null {
+    return this.#numbers?.get(ownId) ?? null
   }
 }

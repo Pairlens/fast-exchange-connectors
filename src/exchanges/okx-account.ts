@@ -20,9 +20,9 @@
  *   it came true.
  */
 
-import { decimal, divide, minus, writeDecimal } from '../core/decimal'
+import { ZERO, decimal, divide, minus, writeDecimal } from '../core/decimal'
 import { isEuropean } from '../core/europe'
-import { base64, hmacSha256 } from '../core/hmac'
+import { base64, signSha256 } from '../core/hmac'
 import { fitId } from '../core/own-id'
 import type {
   AccountFile,
@@ -113,8 +113,9 @@ export type OkxCompany = 'eea' | 'us' | 'global'
 const AMERICA = new Set(['US', 'AU'])
 
 export function companyOf({ region }: Where): OkxCompany {
+  if (!region) return 'global'
   if (isEuropean(region)) return 'eea'
-  return AMERICA.has((region ?? '').toUpperCase()) ? 'us' : 'global'
+  return AMERICA.has(region.toUpperCase()) ? 'us' : 'global'
 }
 
 const HOME: Record<OkxCompany, string> = {
@@ -134,7 +135,8 @@ const CLOSED: Record<OkxCompany, string | null> = {
 export const number = (text: string | undefined): number | null =>
   text === undefined || text === '' ? null : Number(text)
 
-const plain = (text: string): string => writeDecimal(decimal(text || 0))
+const plain = (text: string): string =>
+  text ? writeDecimal(decimal(text)) : '0'
 
 const ask = <T>(
   path: string,
@@ -153,7 +155,10 @@ const act = <T>(
   body: object,
   read: (data: Array<any>) => T,
 ): Ask<T> => ({
-  ...ask(path, 1, read),
+  to: `/api/v5${path}`,
+  weight: 1,
+  signed: true,
+  read: ({ data }) => read(data),
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify(body),
@@ -174,7 +179,7 @@ const sign: AccountFile['sign'] = (
     headers: {
       ...headers,
       'OK-ACCESS-KEY': key.apiKey,
-      'OK-ACCESS-SIGN': base64(hmacSha256(key.secret, signed)),
+      'OK-ACCESS-SIGN': base64(signSha256(key, signed)),
       'OK-ACCESS-TIMESTAMP': moment,
       'OK-ACCESS-PASSPHRASE': key.passphrase,
     },
@@ -192,7 +197,7 @@ export function signIn(key: Key, at: number): string {
         apiKey: key.apiKey,
         passphrase: key.passphrase,
         timestamp,
-        sign: base64(hmacSha256(key.secret, signed)),
+        sign: base64(signSha256(key, signed)),
       },
     ],
   })
@@ -241,9 +246,13 @@ function order(raw: OkxOrder): OrderNews {
           : filled,
     filled,
     averagePrice: avgPx ? plain(avgPx) : null,
+    // OKX reports a charge as a negative amount and a rebate as positive.
     fee:
       Number(raw.fee) !== 0
-        ? { amount: writeDecimal(negative(raw.fee)), currency: raw.feeCcy }
+        ? {
+            amount: writeDecimal(minus(ZERO, decimal(raw.fee))),
+            currency: raw.feeCcy,
+          }
         : null,
     reduceOnly: raw.reduceOnly === 'true',
     wholePosition: false,
@@ -256,8 +265,6 @@ function order(raw: OkxOrder): OrderNews {
     updatedAt: Number(raw.uTime),
   }
 }
-
-const negative = (text: string) => minus(decimal(0), decimal(text))
 
 function waitingState(raw: OkxWaiting): Partial<OrderNews> {
   switch (raw.state) {
@@ -279,28 +286,29 @@ function waitingState(raw: OkxWaiting): Partial<OrderNews> {
 
 /** An order that waits for its price, or for the first of two. */
 function waiting(raw: OkxWaiting): OrderNews {
-  const half = (kind: TriggerKind, price: string, at: string) =>
-    price ? [{ trigger: { kind, price: plain(price) }, at }] : []
-  const halves = [
-    ...half('stop', raw.slTriggerPx, raw.slOrdPx),
-    ...half('target', raw.tpTriggerPx, raw.tpOrdPx),
-  ]
+  const stop = raw.slTriggerPx
+    ? { kind: 'stop' as const, price: plain(raw.slTriggerPx) }
+    : null
+  const target = raw.tpTriggerPx
+    ? { kind: 'target' as const, price: plain(raw.tpTriggerPx) }
+    : null
   // Once one of them went off, that is what the order was.
-  if (raw.actualSide === 'tp') halves.reverse()
-  const [first, second] = halves
-  const isMarket = !first || !(Number(first.at) > 0)
+  const stopFirst = stop && (!target || raw.actualSide !== 'tp')
+  const trigger = stopFirst ? stop : target
+  const at = stopFirst ? raw.slOrdPx : raw.tpOrdPx
+  const isMarket = !trigger || !(Number(at) > 0)
   return {
     id: raw.algoId,
     ownId: raw.algoClOrdId || undefined,
     marketId: raw.instId,
     side: raw.side,
     type: isMarket ? 'market' : 'limit',
-    price: isMarket ? null : plain(first.at),
-    trigger: first?.trigger ?? null,
-    otherTrigger: second?.trigger ?? null,
+    price: isMarket ? null : plain(at),
+    trigger,
+    otherTrigger: stopFirst ? target : stop,
     size:
       raw.tgtCcy === 'quote_ccy'
-        ? forMoney(raw.sz, first?.trigger.price ?? '')
+        ? forMoney(raw.sz, trigger?.price ?? '')
         : plain(raw.sz),
     reduceOnly: raw.reduceOnly === 'true',
     wholePosition: Number(raw.closeFraction) > 0,
@@ -311,22 +319,25 @@ function waiting(raw: OkxWaiting): OrderNews {
 }
 
 /** What it calls the lists of orders an account hears about. */
-const TOPICS = [
-  { name: 'orders', socket: 'private' },
-  { name: 'orders-algo', socket: 'business' },
-]
+const ORDERS = 'orders'
+const STOPS_TOPIC = 'orders-algo'
+const orderTopic = (name: string, socket: string) => ({
+  name,
+  ask: { channel: name, instType: 'ANY' },
+  socket,
+})
 
 /** What is told about an account. Nothing when it is about something else. */
 export function accountNews(channel: string, data: Array<any>): Array<News> {
-  if (channel === 'orders') return [{ on: channel, orders: data.map(order) }]
-  if (channel === 'orders-algo') {
-    return [{ on: channel, orders: data.filter(isStopOrTarget).map(waiting) }]
+  if (channel === ORDERS) return [{ on: channel, orders: orders(data) }]
+  if (channel === STOPS_TOPIC) {
+    return [{ on: channel, orders: stops(data.filter(isStopOrTarget)) }]
   }
   return []
 }
 
 export const isAccountTopic = (channel: string): boolean =>
-  TOPICS.some(({ name }) => name === channel)
+  channel === ORDERS || channel === STOPS_TOPIC
 
 /** Its other kinds wait for something else than a stop or a target price. */
 const isStopOrTarget = ({ slTriggerPx, tpTriggerPx }: OkxWaiting): boolean =>
@@ -340,17 +351,10 @@ const ABOUT_KEY = new Set(
     '50112 50113 50114 50119 50120 50121'
   ).split(' '),
 )
-const NOT_THERE = new Set([
-  '51400',
-  '51401',
-  '51402',
-  '51416',
-  '51503',
-  '51603',
-])
+const NOT_THERE = new Set('51400 51401 51402 51416 51503 51603'.split(' '))
 /** Too busy, down, or it gave up waiting for itself. It may have done it. */
-const IN_TROUBLE = new Set(['50001', '50004', '50013', '50026'])
-const TOO_OFTEN = new Set(['50011', '50040', '50061'])
+const IN_TROUBLE = new Set('50001 50004 50013 50026'.split(' '))
+const TOO_OFTEN = new Set('50011 50040 50061'.split(' '))
 /** What a sign-in is told when it is not taken. */
 const NOT_LET_IN = new Set(
   '60004 60005 60006 60007 60009 60024 60032'.split(' '),
@@ -361,15 +365,17 @@ export const isNotLetIn = (code: string | undefined): boolean =>
 
 export function refusal(_: number, answer: any): Refusal | null {
   if (typeof answer?.code !== 'string') return null
-  const [first] = Array.isArray(answer.data) ? answer.data : []
+  const first = Array.isArray(answer.data) ? answer.data[0] : undefined
   // An answer about a list says 1 or 2 and has the reason next to the order.
   const code: string = first?.sCode || answer.code
   if (code === '0') return null
   const said: string | undefined = first?.sMsg || answer.msg || undefined
   if (code === '51001') return { kind: 'unlisted', said }
-  if (NOT_THERE.has(code)) return { kind: 'gone', said }
   // One number for two things.
-  if (code === '51412' && /triggered/i.test(said ?? '')) {
+  if (
+    NOT_THERE.has(code) ||
+    (code === '51412' && /triggered/i.test(said ?? ''))
+  ) {
     return { kind: 'gone', said }
   }
   if (TOO_OFTEN.has(code)) return { kind: 'busy', said }
@@ -430,19 +436,58 @@ const position = (raw: OkxPosition): PositionNews => {
   }
 }
 
-const balance = ({ ccy, eq, availBal, availEq }: OkxMoney): Balance => ({
-  currency: ccy,
-  total: plain(eq),
-  // What its profits allow for on top, where it has futures.
-  available: plain(availEq || availBal),
-})
+function balances([details, dollar]: [
+  Array<OkxMoney>,
+  string?,
+]): Array<Balance> {
+  const found: Array<Balance> = []
+  for (const { ccy, eq, availEq, availBal } of details) {
+    if (!(Number(eq) > 0)) continue
+    const balance: Balance = {
+      currency: ccy,
+      total: plain(eq),
+      // What its profits allow for on top, where it has futures.
+      available: plain(availEq || availBal),
+    }
+    if (ccy === dollar && dollar !== 'USD') balance.settles = 'USD'
+    found.push(balance)
+  }
+  return found
+}
+
+/** OKX lists dollar contracts as futures. */
+export const PERPS = ['SWAP', 'FUTURES']
 
 const TYPES: Partial<Record<MarketKind, Array<string>>> = {
   // Orders in spot on borrowed money are in the same markets.
   spot: ['SPOT', 'MARGIN'],
-  // Those settled in dollars are filed as futures.
-  perp: ['SWAP', 'FUTURES'],
+  perp: PERPS,
 }
+
+type TriggerPrices = Partial<
+  Pick<OkxWaiting, 'slTriggerPx' | 'slOrdPx' | 'tpTriggerPx' | 'tpOrdPx'>
+>
+
+/** An attached exit always takes the market price when triggered. */
+function waitFor(
+  fields: TriggerPrices,
+  kind: TriggerKind,
+  at: string,
+  then: string | null = null,
+) {
+  if (kind === 'stop') {
+    fields.slTriggerPx = at
+    fields.slOrdPx = then ?? AT_MARKET
+  } else {
+    fields.tpTriggerPx = at
+    fields.tpOrdPx = then ?? AT_MARKET
+  }
+}
+
+const done = () => {}
+const orders = (data: Array<OkxOrder>) => data.map(order)
+const stops = (data: Array<OkxWaiting>) => data.map(waiting)
+const together = (lists: Array<Array<OrderNews>>) => lists.flat()
 
 const STOPS = 'ordType=conditional,oco'
 
@@ -476,62 +521,39 @@ export const okxAccount: AccountFile<ApiKey | 'passphrase', 'code'> = {
     const { trigger, otherTrigger } = out
     const isSpot = market.kind === 'spot'
     const isMarket = out.type === 'market'
-    const common = {
+    const fields: TriggerPrices & Record<string, unknown> = {
       instId: market.id,
       tdMode: isSpot ? 'cash' : 'cross',
       side,
       sz: size,
-      // Said every time, because a buy and a sale start out differently. Only a
-      // sale that waits has nothing to say: that is always in coins.
-      ...(isSpot && isMarket && !(trigger && side === 'sell')
-        ? { tgtCcy: isMoney ? 'quote_ccy' : 'base_ccy' }
-        : {}),
-      ...(out.reduceOnly ? { reduceOnly: true } : {}),
-      ...(broker ? { tag: broker.code } : {}),
     }
-    const wait = (kind: TriggerKind, at: string, then: string | null) =>
-      kind === 'stop'
-        ? { slTriggerPx: at, slOrdPx: then ?? AT_MARKET }
-        : { tpTriggerPx: at, tpOrdPx: then ?? AT_MARKET }
+    // A buy and a sale start out differently. A sale that waits always counts coins.
+    if (isSpot && isMarket && !(trigger && side === 'sell'))
+      fields.tgtCcy = isMoney ? 'quote_ccy' : 'base_ccy'
+    if (out.reduceOnly) fields.reduceOnly = true
+    if (broker) fields.tag = broker.code
     if (trigger) {
-      return act(
-        '/trade/order-algo',
-        {
-          ...common,
-          ordType: otherTrigger ? 'oco' : 'conditional',
-          algoClOrdId: id,
-          ...wait(trigger.kind, trigger.price, price),
-          ...(otherTrigger
-            ? wait(otherTrigger.kind, otherTrigger.price, null)
-            : {}),
-        },
-        ([{ algoId }]) => ({ id: algoId }),
-      )
+      fields.ordType = otherTrigger ? 'oco' : 'conditional'
+      fields.algoClOrdId = id
+      waitFor(fields, trigger.kind, trigger.price, price)
+      if (otherTrigger) waitFor(fields, otherTrigger.kind, otherTrigger.price)
+      return act('/trade/order-algo', fields, ([{ algoId }]) => ({
+        id: algoId,
+      }))
     }
-    return act(
-      '/trade/order',
-      {
-        ...common,
-        ordType: isMarket ? 'market' : out.postOnly ? 'post_only' : 'limit',
-        clOrdId: id,
-        ...(isMarket ? {} : { px: price }),
-        ...(exits.length > 0
-          ? {
-              attachAlgoOrds: [
-                Object.assign(
-                  {},
-                  ...exits.map((exit) => wait(exit.kind, exit.trigger, null)),
-                ),
-              ],
-            }
-          : {}),
-      },
-      ([{ ordId }]) => ({ id: ordId }),
-    )
+    fields.ordType = isMarket ? 'market' : out.postOnly ? 'post_only' : 'limit'
+    fields.clOrdId = id
+    if (!isMarket) fields.px = price
+    if (exits.length) {
+      const attached: TriggerPrices = {}
+      for (const exit of exits) waitFor(attached, exit.kind, exit.trigger)
+      fields.attachAlgoOrds = [attached]
+    }
+    return act('/trade/order', fields, ([{ ordId }]) => ({ id: ordId }))
   },
   cancel: ({ id: instId }, id) => [
-    act('/trade/cancel-order', { instId, ordId: id }, () => {}),
-    act('/trade/cancel-algos', [{ instId, algoId: id }], () => {}),
+    act('/trade/cancel-order', { instId, ordId: id }, done),
+    act('/trade/cancel-algos', [{ instId, algoId: id }], done),
   ],
   order: ({ id: instId }, which) => {
     const [plainly, waitingFor] =
@@ -549,12 +571,10 @@ export const okxAccount: AccountFile<ApiKey | 'passphrase', 'code'> = {
   },
   openOrders: () => ({
     asks: [
-      ask('/trade/orders-pending', 1, (data) => data.map(order)),
-      ask(`/trade/orders-algo-pending?${STOPS}`, 2, (data) =>
-        data.map(waiting),
-      ),
+      ask('/trade/orders-pending', 1, orders),
+      ask(`/trade/orders-algo-pending?${STOPS}`, 2, stops),
     ],
-    read: (lists: Array<Array<OrderNews>>) => lists.flat(),
+    read: together,
   }),
   // The last seven days. One that waited and went off is told by what it became.
   pastOrders: (_, kinds) => ({
@@ -562,24 +582,18 @@ export const okxAccount: AccountFile<ApiKey | 'passphrase', 'code'> = {
       ...kinds
         .flatMap((kind) => TYPES[kind] ?? [])
         .map((type) =>
-          ask(`/trade/orders-history?instType=${type}`, 1, (data) =>
-            data.map(order),
-          ),
+          ask(`/trade/orders-history?instType=${type}`, 1, orders),
         ),
       ...['canceled', 'order_failed'].map((state) =>
-        ask(`/trade/orders-algo-history?${STOPS}&state=${state}`, 2, (data) =>
-          data.map(waiting),
-        ),
+        ask(`/trade/orders-algo-history?${STOPS}&state=${state}`, 2, stops),
       ),
     ],
-    read: (lists: Array<Array<OrderNews>>) => lists.flat(),
+    read: together,
   }),
-  watch: () =>
-    TOPICS.map(({ name, socket }) => ({
-      name,
-      ask: { channel: name, instType: 'ANY' },
-      socket,
-    })),
+  watch: () => [
+    orderTopic(ORDERS, 'private'),
+    orderTopic(STOPS_TOPIC, 'business'),
+  ],
 
   balances: (_, kinds) => ({
     asks: [
@@ -588,19 +602,14 @@ export const okxAccount: AccountFile<ApiKey | 'passphrase', 'code'> = {
         ? [ask('/account/config', 8, ([account]) => account?.settleCcy)]
         : []),
     ],
-    read: ([details, dollar]: [Array<OkxMoney>, string?]) =>
-      details
-        .filter(({ eq }) => Number(eq) > 0)
-        .map((raw) => ({
-          ...balance(raw),
-          ...(raw.ccy === dollar && dollar !== 'USD' ? { settles: 'USD' } : {}),
-        })),
+    read: balances,
   }),
   positions: () =>
     ask('/account/positions', 4, (data: Array<OkxPosition>) =>
       data
-        .filter(({ instType }) => TYPES.perp?.includes(instType))
-        .filter(({ pos }) => Number(pos) !== 0)
+        .filter(
+          ({ instType, pos }) => PERPS.includes(instType) && Number(pos) !== 0,
+        )
         .map(position),
     ),
   // Whether a position has money of its own is said by each order there.
@@ -615,7 +624,7 @@ export const okxAccount: AccountFile<ApiKey | 'passphrase', 'code'> = {
     act(
       '/account/set-leverage',
       { instId: id, lever: String(times), mgnMode: 'cross' },
-      () => {},
+      done,
     ),
   ],
 }

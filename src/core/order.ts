@@ -7,6 +7,7 @@
  */
 
 import {
+  ZERO,
   compare,
   decimal,
   divide,
@@ -30,24 +31,14 @@ import type {
 import type { Book, Market, Order, Side, StopAndTarget } from '../types'
 import type { Decimal } from './decimal'
 
-const ZERO = decimal(0)
 const ONE = decimal(1)
 
-const KNOWN = new Set([
-  'clientOrderId',
-  'mode',
-  'market',
-  'side',
-  'type',
-  'size',
-  'price',
-  'worstPrice',
-  'postOnly',
-  'reduceOnly',
-  'trigger',
-  'exits',
-  'leverage',
-])
+const KNOWN = new Set(
+  (
+    'clientOrderId mode market side type size price worstPrice postOnly ' +
+    'reduceOnly trigger exits leverage'
+  ).split(' '),
+)
 
 export class UnclearOrder extends Error {}
 
@@ -73,8 +64,7 @@ function priceOf(text: unknown, what: string, market: Market): string {
       )
     }
     const near = fitPrice(price, market.price, 'near')
-    const fits =
-      compare(near, ZERO) > 0 ? near : fitPrice(price, market.price, 'up')
+    const fits = near.digits > 0n ? near : fitPrice(price, market.price, 'up')
     no(
       `${what} of ${text} does not fit ${market.id}, ${writeDecimal(fits)} would`,
     )
@@ -82,17 +72,11 @@ function priceOf(text: unknown, what: string, market: Market): string {
   return writeDecimal(price)
 }
 
-function sizeOf(
-  size: Order['size'],
-  market: Market,
-): { size: string; isMoney: boolean } {
+function sizeOf(size: Order['size'], market: Market): string {
   const units = Object.keys(size ?? {})
   if (units.length !== 1) no('An order says its size in one unit')
   if ('money' in size) {
-    return {
-      size: writeDecimal(above0(size.money, 'The size')),
-      isMoney: true,
-    }
+    return writeDecimal(above0(size.money, 'The size'))
   }
   const step = decimal(market.size.step)
   const inCoins = 'coins' in size
@@ -106,11 +90,8 @@ function sizeOf(
       `${market.id} takes sizes in steps of ${writeDecimal(smallest)}, and ${writeDecimal(asked)} is none`,
     )
   }
-  return {
-    // A multiple of the step needs at most as many places as the step itself.
-    size: writeDecimal(per ? divide(asked, per, step.places) : asked),
-    isMoney: false,
-  }
+  // A multiple of the step needs at most as many places as the step itself.
+  return writeDecimal(per ? divide(asked, per, step.places) : asked)
 }
 
 /** What is in one of these, and nothing that nobody would see was ignored. */
@@ -194,15 +175,15 @@ export function readOrder(
   if (order.side !== 'buy' && order.side !== 'sell') {
     no('An order buys or sells')
   }
-  const { side, type, trigger, exits } = order
-  const { reduceOnly = false } = order
+  const { side, type, trigger, exits, reduceOnly = false, size } = order
   const out: OrderOut = {
     id: ownId(order.clientOrderId),
     at: Date.now(),
     market,
     side,
     type,
-    ...sizeOf(order.size, market),
+    size: sizeOf(size, market),
+    isMoney: 'money' in size,
     price: null,
     worth: null,
     gets: null,
@@ -377,13 +358,13 @@ export function walk(
   }
   if (!end) return nobody(`at ${price} or better`)
   const fits =
-    compare(last, ZERO) > 0
+    last.digits > 0n
       ? fitPrice(last, market.price, isBuy ? 'down' : 'up')
       : ZERO
   return {
     // Past the end of what a price can be, the last one it needs will do.
     price: writeDecimal(
-      compare(fits, ZERO) > 0 && isPrice(fits, market.price) ? fits : end,
+      fits.digits > 0n && isPrice(fits, market.price) ? fits : end,
     ),
     worth: isBuy ? writeDecimal(worth) : null,
     gets: isBuy ? writeDecimal(gets) : null,

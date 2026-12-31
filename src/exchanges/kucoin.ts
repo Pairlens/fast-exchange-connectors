@@ -16,6 +16,7 @@
  * - No web page may read what it answers.
  */
 
+import { spot } from '../core/rows'
 import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import { kucoinAccount, kucoinAccountSocket } from './kucoin-account'
@@ -126,18 +127,7 @@ export const kucoinPrices: PriceFile = {
     ),
   ],
   guess: (base, quote, settle) =>
-    settle
-      ? null
-      : {
-          id: `${base}-${quote}`,
-          kind: 'spot',
-          base,
-          quote,
-          open: true,
-          price: {},
-          size: { step: '1' },
-          contractSize: 1,
-        },
+    settle ? null : spot(`${base}-${quote}`, base, quote),
 
   timeframes: TIMEFRAMES,
   candlesPerAsk: CANDLES,

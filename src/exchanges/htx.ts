@@ -160,20 +160,23 @@ const oldMarket = (raw: HtxOldMarket): Market =>
     state: raw.state === 'online' ? 'live' : raw.state,
   })
 
-const changeOf = (last: string | number, before: string | number) =>
-  Number(before) > 0 ? (Number(last) / Number(before) - 1) * 100 : null
+const changeOf = (last: number, before: number) =>
+  before > 0 ? (last / before - 1) * 100 : null
 
-const ticker = (raw: HtxTicker): Partial<Ticker> => ({
-  last: Number(raw.last),
-  bid: above0(raw.bidPx),
-  ask: above0(raw.askPx),
-  high24h: above0(raw.high24h),
-  low24h: above0(raw.low24h),
-  change24h: changeOf(raw.last, raw.open24h),
-  volume24h: Number(raw.vol24h),
-  quoteVolume24h: Number(raw.volCcy24h),
-  ts: momentOf(raw.ts),
-})
+function ticker(raw: HtxTicker): Partial<Ticker> {
+  const last = Number(raw.last)
+  return {
+    last,
+    bid: above0(raw.bidPx),
+    ask: above0(raw.askPx),
+    high24h: above0(raw.high24h),
+    low24h: above0(raw.low24h),
+    change24h: changeOf(last, Number(raw.open24h)),
+    volume24h: Number(raw.vol24h),
+    quoteVolume24h: Number(raw.volCcy24h),
+    ts: momentOf(raw.ts),
+  }
+}
 
 const day = (raw: HtxDay, bid: number, ask: number): Partial<Ticker> => ({
   last: raw.close,

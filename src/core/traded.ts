@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Juan Ignacio Molina Estrada
 // SPDX-License-Identifier: MIT
 /**
- * Candles for an exchange that streams none: made of its trades, on top of what
- * its history says.
+ * A chart begins with history. After that some exchanges stream candles, some
+ * only stream trades or prices, and some need to be asked for each candle.
  *
  * History always has the last word. A trade can get lost on its way, and one
  * that comes in while history is being asked for may be in the answer or not.
@@ -16,20 +16,20 @@
 
 import { isExchangeError, isTemporary } from '../errors'
 import { TIMEFRAME_MS } from '../format'
-import { CandleBuffer } from './candle-buffer'
+import { poll } from './asked'
+import { CandleBuffer, sortCandlesAscending } from './candle-buffer'
 import {
   HISTORY,
   KEPT_CANDLES,
   addVolume,
-  clock,
-  fuller,
+  scaleCandles,
   keepAsking,
   listen,
   quietBetween,
   readTrades,
   startOf,
 } from './watch'
-import type { News, PriceTick } from '../format'
+import type { PriceTick } from '../format'
 import type { Candle, CandleNews, Market, Timeframe, Trade } from '../types'
 import type { Deps, Source } from './watch'
 
@@ -80,35 +80,80 @@ export function after(
   return trades.slice(first)
 }
 
-const same = (a: Candle, b: Candle): boolean =>
+const same = (a: Candle | undefined, b: Candle): boolean =>
+  a !== undefined &&
   a.open === b.open &&
   a.high === b.high &&
   a.low === b.low &&
   a.close === b.close &&
   a.volume === b.volume
 
-export function tradedSource(
+/** Two views of one candle: a candle only ever grows, so the fuller is newer. */
+function fuller(a: Candle, b: Candle): Candle {
+  return b.volume >= a.volume ? b : a
+}
+
+/** Both history and live updates arrive oldest first. */
+function joined(a: Array<Candle>, b: Array<Candle>): Array<Candle> {
+  if (!b.length) return a
+  const all: Array<Candle> = []
+  let i = 0
+  let j = 0
+  while (i < a.length || j < b.length) {
+    const next =
+      j === b.length || (i < a.length && a[i].ts <= b[j].ts) ? a[i++] : b[j++]
+    const last = all.length - 1
+    if (last >= 0 && all[last].ts === next.ts)
+      all[last] = fuller(all[last], next)
+    else all.push(next)
+  }
+  return all
+}
+
+/** Copy history and fill its gaps from the earlier view in one pass. */
+function backfill(
+  earlier: Array<Candle>,
+  history: Array<Candle>,
+): Array<Candle> {
+  if (!history.length) return earlier
+  const all: Array<Candle> = []
+  let at = 0
+  for (const bar of history) {
+    while (at < earlier.length && earlier[at].ts < bar.ts)
+      all.push(earlier[at++])
+    while (earlier[at]?.ts === bar.ts) at++
+    all.push(bar)
+  }
+  return all
+}
+
+export function candleSource(
   deps: Deps,
   market: Market,
   timeframe: Timeframe,
   history: (limit: number) => Promise<Array<Candle>>,
   wanted = HISTORY,
 ): Source<CandleNews> {
-  const { watchPrices, watchTrades } = deps.file
-  const stream = (watchPrices ?? watchTrades)?.(market)
-  const tradesIn = (news: Exclude<News, string>): Array<Trade> | null => {
-    if (watchPrices) return 'prices' in news ? news.prices.map(asTrade) : null
-    return 'trades' in news ? readTrades(news.trades, market) : null
-  }
-  const most = Math.max(KEPT_CANDLES, wanted)
-  const buffer = new CandleBuffer(most)
+  const { asksEveryMs, watchCandles, watchPrices, watchTrades, writesQuiet } =
+    deps.file
+  const direct = !asksEveryMs && watchCandles
+  const stream = asksEveryMs
+    ? undefined
+    : direct
+      ? direct(market, timeframe)
+      : (watchPrices ?? watchTrades)?.(market)
+  const fill =
+    direct &&
+    (typeof writesQuiet === 'function' ? writesQuiet(market) : writesQuiet)
+  const buffer = new CandleBuffer(
+    direct ? KEPT_CANDLES : Math.max(KEPT_CANDLES, wanted),
+  )
   const span = TIMEFRAME_MS[timeframe]
-  /** History is in, so what is here is whole. */
   let whole = false
-  /** The trades that came in while history was on its way. */
-  let held: Array<Trade> | null = []
-  /** The last candle that history had when it was over. */
-  let settled = 0
+
+  /** The last two candles and any that may have gone by in the meantime. */
+  const missing = (ts: number, extra = 1) =>
+    Math.min(wanted, Math.max(2, Math.ceil((Date.now() - ts) / span) + extra))
 
   /** The candles these trades change. One from before the last is too late. */
   const count = (trades: Array<Trade>): Array<Candle> => {
@@ -147,132 +192,214 @@ export function tradedSource(
   return {
     now: () => (whole ? { whole: true, candles: buffer.snapshot() } : null),
     start(out) {
-      const timers = clock()
-      let stopAsking: () => void = () => {}
+      function show() {
+        whole = true
+        out.say({ whole: true, candles: buffer.snapshot() })
+      }
+      function change(candles: Array<Candle>) {
+        if (candles.length) out.say({ whole: false, candles })
+      }
 
-      const load = (limit: number, since: number | null): void => {
-        stopAsking()
-        held ??= []
-        stopAsking = keepAsking(() => history(limit), {
-          got: (candles) => {
-            const last = candles.at(-1)
-            const live = buffer.last()
-            const before = since === null || !whole ? [] : buffer.snapshot()
-            const told = new Set(candles.map(({ ts }) => ts))
-            // It may be a few candles behind, and then ours stand until it is not.
-            const all = [
-              ...before.filter(
-                ({ ts }) => !told.has(ts) && ts < (last?.ts ?? Infinity),
-              ),
-              ...candles,
-            ].sort((a, b) => a.ts - b.ts)
-            // Nothing was held any more, so the one that is not over yet went on
-            // without this answer.
-            if (last && live && !held) {
-              if (live.ts === last.ts) {
-                const newer = watchPrices ? together : fuller
-                all.splice(-1, 1, newer(last, live))
-              } else if (live.ts > last.ts) all.push(live)
-            }
-            buffer.load(all)
-            const waited = held ?? []
-            held = null
-            count(last ? after(last, waited, timeframe) : waited)
-            settled = candles.at(-2)?.ts ?? settled
-            out.state({ is: 'live' })
-            const now = buffer.snapshot()
-            if (whole && since !== null) {
-              const news = now.filter(({ ts }) => ts >= since)
-              if (news.length > 0) out.say({ whole: false, candles: news })
-              return
-            }
-            whole = true
-            out.say({ whole: true, candles: now })
+      /** A poll reports just the changes. A correction to a finished candle
+       * also repeats the candles since it, including the live one. */
+      function revise(candles: Array<Candle>) {
+        if (!whole) {
+          buffer.load(candles)
+          return show()
+        }
+        if (!candles.length) return
+        const all = buffer.snapshot()
+        const last = buffer.last()?.ts ?? 0
+        const news: Array<Candle> = []
+        // Both lists are oldest first. Usually only the last two bars overlap.
+        let at = all.length
+        while (at && all[at - 1].ts >= candles[0].ts) at--
+        for (const bar of candles) {
+          while (at < all.length && all[at].ts < bar.ts) at++
+          const there = all[at]?.ts === bar.ts ? all[at] : undefined
+          // Keep the gaps of markets that omit quiet minutes.
+          if (asksEveryMs && !there && bar.ts <= last) continue
+          const next =
+            !asksEveryMs && watchPrices && there
+              ? { ...together(bar, there), close: bar.close }
+              : bar
+          if (same(there, next)) continue
+          news.push(next)
+          if (there) all[at] = next
+          else all.splice(at, 0, next)
+        }
+        if (!news.length) return
+        buffer.load(all)
+        change(asksEveryMs ? news : all.filter((bar) => bar.ts >= news[0].ts))
+      }
+
+      if (asksEveryMs)
+        return poll(
+          deps,
+          market,
+          'candles',
+          () => {
+            const last = buffer.last()
+            return history(last ? missing(last.ts) : wanted)
           },
-          failed: (error) => {
+          revise,
+          out,
+        )
+
+      const timers = new Set<ReturnType<typeof setTimeout>>()
+      let stopAsking: () => void = () => {}
+      let stopped = false
+      let fresh = false
+      let settled = 0
+      // Only one kind of update can arrive while a history request is pending.
+      let waiting = true
+      let bars: Array<Candle> = []
+      let trades: Array<Trade> = []
+
+      function load(limit: number, since: number | null) {
+        stopAsking()
+        waiting = true
+        stopAsking = keepAsking(() => history(limit), {
+          got(candles) {
+            let from = since
+            const last = candles.at(-1)
+            let all: Array<Candle>
+            if (direct) {
+              // If the request did not reach back to our last candle, what we
+              // have is a fresh start. A failed attempt let live updates through.
+              if (!candles.length || (from !== null && candles[0].ts > from))
+                from = null
+              const live = waiting ? bars : buffer.snapshot()
+              if (live.length && live[0].ts <= (last?.ts ?? 0) + span)
+                fresh = false
+              all = joined(
+                joined(from === null ? [] : buffer.snapshot(), candles),
+                live,
+              )
+              buffer.load(all)
+              bars = []
+            } else {
+              // History takes precedence over our own count. Keep any gaps in
+              // its coverage, and the current candle if we already released it.
+              const live = buffer.last()
+              all =
+                from !== null && whole
+                  ? backfill(buffer.snapshot(), candles)
+                  : candles
+              if (last && live && !waiting) {
+                all = all.slice()
+                if (live.ts === last.ts)
+                  all[all.length - 1] = (watchPrices ? together : fuller)(
+                    last,
+                    live,
+                  )
+                else if (live.ts > last.ts) all.push(live)
+              }
+              buffer.load(all)
+              count(last ? after(last, trades, timeframe) : trades)
+              trades = []
+              settled = candles.at(-2)?.ts ?? settled
+              all = buffer.snapshot()
+            }
+            waiting = false
+            out.state()
+            if (whole && from !== null)
+              change(all.filter((bar) => bar.ts >= from))
+            else show()
+          },
+          failed(error) {
             if (!isTemporary(error) && isExchangeError(error)) {
               stop()
               out.state({ is: 'refused', error })
               return
             }
-            // Better the candle of this minute than nothing. History goes on
-            // being asked for, and says so once it is here.
-            const candles = count(held ?? [])
-            held = null
-            if (candles.length > 0) out.say({ whole: false, candles })
+            // Let through the live data while history is retried.
+            waiting = false
+            for (const candle of bars) buffer.push(candle)
+            change(direct ? bars : count(trades))
+            bars = []
+            trades = []
           },
         })
       }
 
-      /** Everything since the last candle that history had when it was over. */
-      const missing = (): number => {
-        const past = Math.ceil((Date.now() - (settled || Date.now())) / span)
-        return Math.min(wanted, Math.max(2, past + 1))
-      }
-
-      /** Has history say what the candles that are over by now came to. */
-      const settle = (): void => {
-        history(missing()).then(
+      /** Ask history for the final numbers after a candle closes. */
+      function settle() {
+        history(missing(settled || Date.now())).then(
           (candles) => {
             const last = buffer.last()
-            if (stopped || held || !last) return
-            // The last of its prices is one of right now, which is no candle.
+            if (stopped || waiting || !last) return
+            // The very last price is a sample from right now, not a candle.
             const over = (watchPrices ? candles.slice(0, -1) : candles).filter(
               ({ ts }) => ts < last.ts,
             )
-            const mine = new Map(
-              buffer.snapshot().map((candle) => [candle.ts, candle]),
-            )
-            const news = over.flatMap((candle) => {
-              const there = mine.get(candle.ts)
-              if (candle.ts <= settled) return []
-              const now =
-                there && watchPrices ? together(candle, there) : candle
-              const told = { ...now, close: candle.close }
-              return there && same(there, told) ? [] : told
-            })
+            revise(over.filter(({ ts }) => ts > settled))
             settled = over.at(-1)?.ts ?? settled
-            if (news.length === 0) return
-            for (const candle of news) mine.set(candle.ts, candle)
-            const all = [...mine.values()].sort((a, b) => a.ts - b.ts)
-            buffer.load(all)
-            out.say({
-              whole: false,
-              candles: all.filter(({ ts }) => ts >= news[0].ts),
-            })
           },
           // The next one that ends asks for this one too.
           () => {},
         )
       }
 
-      let stopped = false
-      const leave = listen(deps, stream?.topics ?? [], out, {
-        asked: () => {
-          // What traded until now is in no message, so history has to say it.
-          if (whole) load(missing(), buffer.last()?.ts ?? null)
+      const leave = listen(deps, { topics: stream?.topics ?? [] }, out, {
+        asked() {
+          if (direct) fresh = true
+          else if (whole)
+            load(missing(settled || Date.now()), buffer.last()?.ts ?? null)
         },
-        news: (news) => {
-          const trades = tradesIn(news)
-          if (!trades) return
-          if (held) {
-            held.push(...trades)
-            return
-          }
+        news(news) {
           const last = buffer.last()
-          const candles = count(trades)
-          if (candles.length === 0) return
-          out.state({ is: 'live' })
-          out.say({ whole: false, candles })
-          if (last && whole && candles[candles.length - 1].ts > last.ts) {
-            timers.after(SETTLE_MS, settle)
+          let candles: Array<Candle>
+          if (direct) {
+            if (!('candles' in news) || !news.candles.length) return
+            candles = sortCandlesAscending(scaleCandles(news.candles, market))
+            if (waiting) {
+              bars = joined(bars, candles)
+              return
+            }
+            if (fresh && whole && last && candles[0].ts > last.ts) {
+              bars = candles
+              fresh = false
+              return load(missing(last.ts, 2), last.ts)
+            }
+            fresh = false
+            if (fill && last && last.ts + span < candles[0].ts)
+              candles = quietBetween(last, candles[0], span).concat(candles)
+            for (const bar of candles) buffer.push(bar)
+          } else {
+            const batch = watchPrices
+              ? 'prices' in news && news.prices.map(asTrade)
+              : 'trades' in news && readTrades(news.trades, market)
+            if (!batch) return
+            if (waiting) {
+              trades.push(...batch)
+              return
+            }
+            candles = count(batch)
+            if (!candles.length) return
+          }
+          out.state()
+          change(candles)
+          if (
+            !direct &&
+            !stopped &&
+            last &&
+            whole &&
+            candles[candles.length - 1].ts > last.ts
+          ) {
+            const timer = setTimeout(() => {
+              timers.delete(timer)
+              settle()
+            }, SETTLE_MS)
+            timers.add(timer)
           }
         },
       })
-      const stop = () => {
+      function stop() {
         stopped = true
         stopAsking()
-        timers.stop()
+        for (const timer of timers) clearTimeout(timer)
+        timers.clear()
         leave()
       }
       load(wanted, null)

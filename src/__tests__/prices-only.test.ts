@@ -15,7 +15,7 @@ const src = join(import.meta.dir, '..')
 
 /** What an account needs, and nobody else. */
 const FOR_ACCOUNTS =
-  /core\/(account|connect|later|order|order-keeper)\.ts$|@noble\//
+  /core\/(account|connect|hmac|later|names|order|order-keeper)\.ts$|@noble\//
 
 const names = EVERY.map(({ file }) => ({
   id: file.id,
@@ -106,7 +106,7 @@ describe('A page that makes requests only', () => {
       files.filter(
         (path) =>
           FOR_ACCOUNTS.test(path) ||
-          /core\/(session|pool|wake|traded|asked)\.ts$/.test(path),
+          /core\/(session|socket|pool|wake|traded|asked)\.ts$/.test(path),
       ),
     ).toEqual([])
   })

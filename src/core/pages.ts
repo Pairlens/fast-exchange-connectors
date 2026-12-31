@@ -97,15 +97,7 @@ export async function pagesBack<T extends { ts: number }>({
     const isGuess = !areTime && page.before !== before
     if (isGuess) pages++
     const rows = await page.answer
-    const end = before
-    const older =
-      end === null ? rows.slice() : rows.filter(({ ts }) => ts < end)
-    for (let i = 1; i < older.length; i++) {
-      if (older[i - 1].ts > older[i].ts) {
-        older.sort((a, b) => a.ts - b.ts)
-        break
-      }
-    }
+    const older = chronological(rows.slice(), before)
     // The last ones have the one of right now among them, which began before.
     const begins = areTime
       ? page.before === null
@@ -136,4 +128,24 @@ export async function pagesBack<T extends { ts: number }>({
     for (let i = part.length - 1; i >= 0 && at > 0; i--) all[--at] = part[i]
   }
   return all
+}
+
+/** Remove any overlap while checking the order of the copy. Keep ties in place. */
+export function chronological<T extends { ts: number }>(
+  rows: Array<T>,
+  before: number | null = null,
+): Array<T> {
+  let last = -Infinity
+  let ordered = true
+  let count = 0
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]
+    if (before !== null && !(row.ts < before)) continue
+    if (row.ts < last) ordered = false
+    last = row.ts
+    if (count !== i) rows[count] = row
+    count++
+  }
+  if (count < rows.length) rows.length = count
+  return ordered ? rows : rows.sort((a, b) => a.ts - b.ts)
 }

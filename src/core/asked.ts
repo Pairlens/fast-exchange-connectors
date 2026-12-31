@@ -6,28 +6,38 @@
  * what comes out looks the same as from a stream.
  */
 
-import { isExchangeError, isTemporary } from '../errors'
-import { TIMEFRAME_MS } from '../format'
-import { CandleBuffer } from './candle-buffer'
-import {
-  HISTORY,
-  KEPT_CANDLES,
-  clock,
-  fullBook,
-  fullTicker,
-  keepTrades,
-} from './watch'
+import { isTemporary } from '../errors'
 import type { ExchangeFile } from '../format'
-import type {
-  Book,
-  Candle,
-  CandleNews,
-  Market,
-  Ticker,
-  Timeframe,
-  Trade,
-} from '../types'
-import type { Deps, Out, Source } from './watch'
+import type { Market } from '../types'
+import type { Deps, Out } from './watch'
+
+/** One request or timer at a time. Stop even if a callback releases its own watch. */
+export function repeat<T>(
+  ask: () => Promise<T>,
+  got: (answer: T) => number | void,
+  failed: (error: unknown) => number | void,
+): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let stopped = false
+  function again(ms: number | void) {
+    if (!stopped && ms !== undefined) timer = setTimeout(attempt, ms)
+  }
+  function attempt() {
+    ask().then(
+      (answer) => {
+        if (!stopped) again(got(answer))
+      },
+      (error: unknown) => {
+        if (!stopped) again(failed(error))
+      },
+    )
+  }
+  attempt()
+  return () => {
+    stopped = true
+    clearTimeout(timer)
+  }
+}
 
 /** The longest pause between two tries at an exchange that does not answer. */
 const MOST_MS = 60_000
@@ -43,177 +53,41 @@ const isOver = ({ outcome }: Market): boolean =>
  * time, and one miss alone is no news to whoever has something on screen. An
  * exchange that is busy did answer, and said for how long.
  */
-function askOver<T>(
+export function poll<T>(
   deps: Deps,
-  { what, market }: { what: keyof Pace; market: Market },
+  market: Market,
+  what: keyof Pace,
   ask: () => Promise<T>,
   got: (answer: T) => void,
   out: Out<never>,
 ): () => void {
   const pause = deps.file.asksEveryMs?.[what] ?? MOST_MS
   const once = isOver(market)
-  const timers = clock()
-  let stopped = false
   let misses = 0
   let since = 0
-  const attempt = (): void => {
-    ask().then(
-      (answer) => {
-        if (stopped) return
-        misses = 0
-        since = Date.now()
-        got(answer)
-        out.state({ is: 'live' })
-        if (!once) timers.after(pause, attempt)
-      },
-      (error: unknown) => {
-        if (stopped) return
-        if (isExchangeError(error) && !isTemporary(error)) {
-          out.state({ is: 'refused', error })
-          return
-        }
-        const busy = isExchangeError(error) && error.kind === 'busy'
-        const longer = busy ? pause : pause * 2 ** misses
-        misses += 1
-        const retryInMs = Math.max(
-          (isExchangeError(error) && error.retryAfterMs) || 0,
-          Math.min(longer, MOST_MS),
-        )
-        if (misses > 1 || since === 0) {
-          const why = deps.broken(error)
-          out.state({ is: 'waiting', retryInMs, error: why, since })
-        }
-        timers.after(retryInMs, attempt)
-      },
-    )
-  }
-  attempt()
-  return () => {
-    stopped = true
-    timers.stop()
-  }
-}
-
-const same = (a: Candle | undefined, b: Candle): boolean =>
-  a !== undefined &&
-  a.open === b.open &&
-  a.high === b.high &&
-  a.low === b.low &&
-  a.close === b.close &&
-  a.volume === b.volume
-
-export function askedCandles(
-  deps: Deps,
-  market: Market,
-  timeframe: Timeframe,
-  history: (limit: number) => Promise<Array<Candle>>,
-  wanted = HISTORY,
-): Source<CandleNews> {
-  const buffer = new CandleBuffer(Math.max(KEPT_CANDLES, wanted))
-  const span = TIMEFRAME_MS[timeframe]
-  /** History is in, so what is here is whole. */
-  let whole = false
-
-  /** The one that is not over yet, the one before it, and all that were missed. */
-  const missing = (): number => {
-    const last = buffer.last()
-    if (!whole || !last) return wanted
-    const past = Math.ceil((Date.now() - last.ts) / span)
-    return Math.min(wanted, Math.max(2, past + 1))
-  }
-
-  return {
-    now: () => (whole ? { whole: true, candles: buffer.snapshot() } : null),
-    start: (out) =>
-      askOver(
-        deps,
-        { what: 'candles', market },
-        () => history(missing()),
-        (candles) => {
-          if (!whole) {
-            whole = true
-            buffer.load(candles)
-            out.say({ whole: true, candles: buffer.snapshot() })
-            return
-          }
-          const there = new Map(buffer.snapshot().map((bar) => [bar.ts, bar]))
-          const last = buffer.last()?.ts ?? 0
-          // What was left out of the history as a quiet minute stays out.
-          const news = candles.filter(
-            (bar) =>
-              (bar.ts > last || there.has(bar.ts)) &&
-              !same(there.get(bar.ts), bar),
-          )
-          if (news.length === 0) return
-          for (const bar of news) there.set(bar.ts, bar)
-          buffer.load([...there.values()].sort((a, b) => a.ts - b.ts))
-          out.say({ whole: false, candles: news })
-        },
-        out,
-      ),
-  }
-}
-
-export function askedTicker(deps: Deps, market: Market): Source<Ticker> {
-  let last: Ticker | null = null
-  return {
-    now: () => last,
-    start(out) {
-      const question = deps.file.ticker?.(market)
-      if (!question) return () => {}
-      return askOver(
-        deps,
-        { what: 'ticker', market },
-        () => deps.ask(question),
-        (said) => {
-          last = fullTicker(deps.file, said, market)
-          if (last) out.say(last)
-        },
-        out,
-      )
+  return repeat(
+    ask,
+    (answer) => {
+      misses = 0
+      since = Date.now()
+      got(answer)
+      out.state()
+      if (!once) return pause
     },
-  }
-}
-
-export function askedTrades(deps: Deps, market: Market): Source<Array<Trade>> {
-  const kept = keepTrades(market)
-  return {
-    now: kept.now,
-    start(out) {
-      const question = deps.file.trades?.(market)
-      if (!question) return () => {}
-      return askOver(
-        deps,
-        { what: 'trades', market },
-        () => deps.ask(question),
-        (all) => {
-          const news = kept.add(all)
-          if (news.length > 0) out.say(news)
-        },
-        out,
+    (cause: unknown) => {
+      const error = deps.broken(cause)
+      if (!isTemporary(error)) {
+        out.state({ is: 'refused', error })
+        return
+      }
+      const longer = error.kind === 'busy' ? pause : pause * 2 ** misses
+      const retryInMs = Math.max(
+        error.retryAfterMs ?? 0,
+        Math.min(longer, MOST_MS),
       )
+      if (++misses > 1 || since === 0)
+        out.state({ is: 'waiting', retryInMs, error, since })
+      return retryInMs
     },
-  }
-}
-
-export function askedBook(
-  deps: Deps,
-  market: Market,
-  levels: number,
-): Source<Book> {
-  let shown: Book | null = null
-  return {
-    now: () => shown,
-    start: (out) =>
-      askOver(
-        deps,
-        { what: 'book', market },
-        () => deps.ask(deps.file.book(market)),
-        (news) => {
-          shown = fullBook(news, market, levels)
-          out.say(shown)
-        },
-        out,
-      ),
-  }
+  )
 }

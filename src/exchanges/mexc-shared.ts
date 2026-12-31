@@ -5,8 +5,8 @@
  * and signed, how a no is spelled, and how its connections talk.
  */
 
-import { decimal, writeDecimal } from '../core/decimal'
-import { hex, hmacSha256 } from '../core/hmac'
+import { query } from '../core/query'
+import { hex, signSha256 } from '../core/hmac'
 import { fitId } from '../core/own-id'
 import { Packed } from '../core/protobuf'
 import type {
@@ -31,12 +31,9 @@ export const get = <T>(
 export const named = (symbol: string): string =>
   `symbol=${encodeURIComponent(symbol)}`
 
-/** Zeros at the end mean nothing: 0.0100 is 0.01. */
-export const plain = (text: string): string => writeDecimal(decimal(text))
+export { plain } from '../core/decimal'
 
-/** A price or a size of nothing is how it says that there is none. */
-export const above0 = (text: string | null | undefined): number | null =>
-  Number(text) > 0 ? Number(text) : null
+export { above0 } from '../core/rows'
 
 /** What it calls STEPN is GMT everywhere else. Held by price, 30 December 2026. */
 export const coinOf = (theirs: string): string =>
@@ -87,7 +84,7 @@ export function signed(
   const [path, said = ''] = to.split('?')
   const all = `${said}${said && '&'}recvWindow=${LATE_MS}&timestamp=${at}`
   return {
-    to: `${path}?${all}&signature=${hex(hmacSha256(key.secret, all))}`,
+    to: `${path}?${all}&signature=${hex(signSha256(key, all))}`,
     headers: {
       ...headers,
       'X-MEXC-APIKEY': key.apiKey,
@@ -105,16 +102,10 @@ export const own = <T>(
   about: Fields,
   weight: number,
   read: (answer: any) => T,
-): Ask<T> => {
-  const query = Object.entries(about)
-    .filter(([, value]) => value !== undefined)
-    .map(([name, value]) => `${name}=${encodeURIComponent(String(value))}`)
-    .join('&')
-  return {
-    ...get(query ? `${path}?${query}` : path, weight, read),
-    signed: true,
-  }
-}
+): Ask<T> => ({
+  ...get(query(path, about), weight, read),
+  signed: true,
+})
 
 /** Something that changes the account. */
 export const act = <T>(

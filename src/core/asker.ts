@@ -5,13 +5,14 @@
  * and with one kind of answer when it says no.
  */
 
+import { wait } from './time'
 import { ExchangeError, isExchangeError, isTemporary } from '../errors'
 import { readJson } from './json'
 import { createRequestLimiter } from './limiter'
 import type { RequestLimiter } from './limiter'
 import type { Ask, Asks, ExchangeFile, Signature, Where } from '../format'
 import type { RequestNetwork } from '../network'
-import type { ErrorKind } from '../errors'
+import type { ErrorKind, Trouble } from '../errors'
 
 const TIMEOUT_MS = 15_000
 /** How long to stay away after a "too many requests" that did not say. */
@@ -24,9 +25,6 @@ const SOON_MS = 3_000
 const WAITS = 3
 /** How long before what was sent back unread is sent again, each time. */
 const SEND_AGAIN_MS = [20, 100, 400]
-
-const wait = (ms: number) =>
-  new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 /** With `leaves` it says where to only when its turn has come. */
 type Leaving = Ask<unknown> & { leaves?: () => string }
@@ -72,12 +70,14 @@ const FITS_HEADER = /^[\t\x20-\x7e\x80-\xff]*$/
 export type AskerOptions = {
   file: ExchangeFile
   network: RequestNetwork
-  where: () => Where
+  where: Where
+  trouble: (kind: ErrorKind, message: string, more?: Trouble) => ExchangeError
+  unreadable: (cause?: unknown) => ExchangeError
   timeoutMs?: number
 }
 
 export function createAsker(options: AskerOptions): Asker {
-  const { file, network, where } = options
+  const { file, network, where, trouble, unreadable } = options
   const budgets = new Map<string, RequestLimiter>()
   const budgetOf = (to: string): RequestLimiter => {
     const { weight, perMs, eachPath, refills } = file.budget
@@ -95,14 +95,8 @@ export function createAsker(options: AskerOptions): Asker {
   /** What is on its way, so the same question asked twice goes out once. */
   const underway = new Map<string, Promise<unknown>>()
 
-  const trouble = (
-    kind: ErrorKind,
-    message: string,
-    more?: ConstructorParameters<typeof ExchangeError>[3],
-  ) => new ExchangeError(kind, file.id, message, more)
-
   const home = (): string => {
-    const found = file.rest(where())
+    const found = file.rest(where)
     if (found !== null) return found
     throw trouble('refused', `${file.name} has no test network`)
   }
@@ -125,7 +119,7 @@ export function createAsker(options: AskerOptions): Asker {
     const { headers, body } = sent
     const to = !sign && ask.leaves ? ask.leaves() : sent.to
     const url = to.startsWith('/') ? from + to : to
-    const all = { ...file.headers?.(where()), ...headers }
+    const all = { ...file.headers?.(where), ...headers }
     if (sign && !Object.values(all).every((value) => FITS_HEADER.test(value))) {
       // Such as "…", or a quote that a chat has made a nicer one of.
       throw trouble(
@@ -204,13 +198,6 @@ export function createAsker(options: AskerOptions): Asker {
       retryAfterMs,
     })
   }
-
-  const unreadable = (cause?: unknown) =>
-    trouble(
-      'unreadable',
-      `${file.name} answered in a way this version does not know`,
-      { cause },
-    )
 
   /** All of a list, or nothing: half of it would look like all of it. */
   const fetchPages = async (
@@ -299,21 +286,16 @@ export function createAsker(options: AskerOptions): Asker {
     }
   }
 
-  return async <T>(first: Ask<T>, sign?: Signer): Promise<T> => {
-    let ask = first
-    for (;;) {
-      try {
-        return await askOnce(ask, sign)
-      } catch (error) {
-        const other =
-          isExchangeError(error) && error.said !== null && !isTemporary(error)
-            ? ask.orElse?.(error.said)
-            : null
-        if (!other) throw error
-        if ('answer' in other) return other.answer
-        ask = other
-      }
-    }
+  return function ask<T>(question: Ask<T>, sign?: Signer): Promise<T> {
+    const answer = askOnce(question, sign)
+    if (!question.orElse) return answer
+    return answer.catch((error: unknown) => {
+      if (!isExchangeError(error) || error.said === null || isTemporary(error))
+        throw error
+      const other = question.orElse?.(error.said)
+      if (!other) throw error
+      return 'answer' in other ? other.answer : ask(other, sign)
+    })
   }
 }
 
@@ -335,23 +317,17 @@ function kindOf(status: number): ErrorKind {
   return 'refused'
 }
 
+const reasons: Partial<Record<ErrorKind, string>> = {
+  busy: 'was asked too often and wants a break',
+  region: 'does not serve this region',
+  key: 'did not accept the key',
+  network: 'has trouble of its own right now',
+  unlisted: 'does not have this market',
+  gone: 'has no such open order',
+}
+
 export function sentence(name: string, kind: ErrorKind): string {
-  switch (kind) {
-    case 'busy':
-      return `${name} was asked too often and wants a break`
-    case 'region':
-      return `${name} does not serve this region`
-    case 'key':
-      return `${name} did not accept the key`
-    case 'network':
-      return `${name} has trouble of its own right now`
-    case 'unlisted':
-      return `${name} does not have this market`
-    case 'gone':
-      return `${name} has no such open order`
-    default:
-      return `${name} said no`
-  }
+  return `${name} ${reasons[kind] ?? 'said no'}`
 }
 
 /** A `Retry-After` header: seconds, or a moment. */

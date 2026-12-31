@@ -8,7 +8,6 @@
  */
 
 import { crc32 } from '../core/crc32'
-import { decimal, writeDecimal } from '../core/decimal'
 import { troubleWith } from './kraken-refusal'
 import type { BookStream, News, SocketRule, Stream, Topic } from '../format'
 import type {
@@ -95,8 +94,7 @@ export type KrakenFrame = {
   req_id?: number
 }
 
-export const plain = (value: number | string): string =>
-  writeDecimal(decimal(value))
+export { plain } from '../core/decimal'
 
 /** Zero is how it says that there is none. */
 export const above0 = (value: number | undefined): number | null =>

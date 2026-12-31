@@ -12,6 +12,7 @@
 import { isExchangeError } from '../errors'
 import { createAccount } from './account'
 import { askAll, inTurn } from './asker'
+import { forgetKey } from './hmac'
 import { createLater } from './later'
 import { fullBook } from './watch'
 import type { ErrorKind, ExchangeError, Trouble } from '../errors'
@@ -132,6 +133,7 @@ export const openAccount: OpenAccount = (
   const asks = rules.inTurn ? inTurn(askWithKey) : askWithKey
   const mode = where.paper ? 'paper' : 'live'
   const end = (): void => {
+    forgetKey(key)
     onClose()
     for (const each of own.values()) {
       each.close()
@@ -155,6 +157,7 @@ export const openAccount: OpenAccount = (
       sign,
       trouble,
       broken,
+      unreadable,
       named: host.named,
       isAskedEach: file.outcomes !== undefined,
       find: host.find,
@@ -192,6 +195,7 @@ export const openAccount: OpenAccount = (
         ? askAll(one, question, unreadable)
         : one(question))
       if (typeof said === 'string') throw trouble('no-account', said)
+      forgetKey(key)
       key = { ...key, ...said }
     }
   }

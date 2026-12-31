@@ -9,6 +9,7 @@
  * and it is in no message, no error and no address.
  */
 
+import { wait } from './time'
 import { isExchangeError, isTemporary } from '../errors'
 import { askAll, sentence } from './asker'
 import {
@@ -32,7 +33,7 @@ import {
   worstShareOf,
 } from './order'
 import { orComplain, tell, turnOf } from './hears'
-import { keepNames } from './names'
+import { OrderNames } from './names'
 import { marketsById } from './markets'
 import { keepAsking } from './watch'
 import type {
@@ -61,7 +62,6 @@ import type {
   Position,
 } from '../types'
 import type { Asker, Signer } from './asker'
-import type { OrderNames } from './names'
 import type { MarketLike, Stop } from './exchange'
 import type { LineState, TopicPool } from './pool'
 import type { Hear, HearState, StreamState } from './watch'
@@ -160,6 +160,7 @@ export type AccountDeps = {
   ask: Asker
   sign: Signer
   trouble: (kind: ErrorKind, message: string, more?: Trouble) => ExchangeError
+  unreadable: (cause: unknown) => ExchangeError
   /** Anything that was thrown while asking, as an error of ours. */
   broken: (error: unknown) => ExchangeError
   /**
@@ -198,27 +199,15 @@ const MOST_MISSES = 4
 /** After something was done, for an exchange that has to be asked about it. */
 const LIST_AFTER_MS = 300
 
-type Fills = NonNullable<AccountFile['fills']>
-type FillsOf = NonNullable<AccountFile['fillsOf']>
 type Places<T> = Array<Question<T> | Questions<T> | Look<T>>
 
-const wait = (ms: number) =>
-  new Promise<void>((resolve) => setTimeout(resolve, ms))
-
 export function createAccount(deps: AccountDeps): Account {
-  const { file, key, name, trouble, where } = deps
+  const { file, key, name, trouble, where, unreadable } = deps
   const ownId = (id: string): string => file.ownId(id, where.broker)
-  const names = keepNames()
+  const names = new OrderNames()
   /** What stands for `place` when nothing may be placed. */
   const tryOut = deps.mode === 'paper' ? file.tryOut : undefined
   let closed = false
-
-  const unreadable = (cause: unknown) =>
-    trouble(
-      'unreadable',
-      `${name} answered in a way this version does not know`,
-      { cause },
-    )
 
   const say = async <T>(what: Say<T>): Promise<T> => {
     const { socket, frame, orElse, read } = what
@@ -237,53 +226,55 @@ export function createAccount(deps: AccountDeps): Account {
     }
   }
 
-  const lookUntil = <T>({ topic, read }: Look<T>): Promise<T> =>
-    new Promise<T>((resolve, reject) => {
-      const over = (then: () => void) => {
-        clearTimeout(timer)
-        // The first word may come before we know how to leave.
-        queueMicrotask(() => leave())
-        then()
-      }
-      const fail = (error: ExchangeError) => over(() => reject(error))
-      const timer = setTimeout(
-        () => fail(trouble('network', `${name} did not answer in time`)),
-        ANSWER_MS,
-      )
-      const leave = deps.pool(topic).listen(topic, {
-        hear: (news) => {
-          if ('refused' in news) {
-            const { kind = 'refused', refused: said } = news
-            fail(trouble(kind, sentence(name, kind), { said }))
-            return
-          }
-          try {
-            const found = read(news)
-            if (found !== undefined) over(() => resolve(found))
-          } catch (cause) {
-            fail(unreadable(cause))
-          }
-        },
-        line: (state) => {
-          if (state.is === 'asked') return
-          fail(state.error)
-        },
+  const lookUntil = async <T>({ topic, read }: Look<T>): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let leave: Stop | undefined
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        timer = setTimeout(
+          () => reject(trouble('network', `${name} did not answer in time`)),
+          ANSWER_MS,
+        )
+        leave = deps.pool(topic).listen(topic, {
+          hear: (news) => {
+            if ('refused' in news) {
+              const { kind = 'refused', refused: said } = news
+              return reject(trouble(kind, sentence(name, kind), { said }))
+            }
+            try {
+              const found = read(news)
+              if (found !== undefined) resolve(found)
+            } catch (cause) {
+              reject(unreadable(cause))
+            }
+          },
+          line: (state) => {
+            if (state.is === 'waiting') reject(state.error)
+          },
+        })
       })
-    })
+    } finally {
+      // Also runs when the reply arrived inside listen or the pool was closed.
+      clearTimeout(timer)
+      leave?.()
+    }
+  }
 
   /** The last look at each topic. The next one asks for it anew. */
-  const looks = new Map<string, Promise<void>>()
+  let looks: Map<string, Promise<void>> | undefined
 
   const look = <T>(what: Look<T>): Promise<T> => {
     const { name: on } = what.topic
-    const before = looks.get(on) ?? Promise.resolve()
-    const mine = before.then(() => lookUntil(what))
+    const queue = (looks ??= new Map())
+    const mine = (queue.get(on) ?? Promise.resolve()).then(() =>
+      lookUntil(what),
+    )
     // Keep only the queue while it is in use, never its last answer.
     const done = () => {
-      if (looks.get(on) === tail) looks.delete(on)
+      if (queue.get(on) === tail) queue.delete(on)
     }
     const tail = mine.then(done, done)
-    looks.set(on, tail)
+    queue.set(on, tail)
     return mine
   }
 
@@ -316,7 +307,10 @@ export function createAccount(deps: AccountDeps): Account {
     isExchangeError(error) && error.kind === 'gone'
 
   /** Asks one place after the other, until one knows what this is about. */
-  const askPlaces = async <T>(places: Places<T>): Promise<T> => {
+  const askPlaces = async <T>(
+    places: Places<T>,
+    required = true,
+  ): Promise<T | null> => {
     let gone: unknown = null
     for (const place of places) {
       try {
@@ -327,18 +321,8 @@ export function createAccount(deps: AccountDeps): Account {
         gone ??= error
       }
     }
-    throw gone ?? trouble('gone', `${name} has no such order`)
-  }
-
-  const orNothing = async (
-    places: Places<OrderNews | null>,
-  ): Promise<OrderNews | null> => {
-    try {
-      return await askPlaces(places)
-    } catch (error) {
-      if (isGone(error)) return null
-      throw error
-    }
+    if (required) throw gone ?? trouble('gone', `${name} has no such order`)
+    return null
   }
 
   /** For an exchange that does not say the new number with the order. */
@@ -346,7 +330,7 @@ export function createAccount(deps: AccountDeps): Account {
     market: Market,
     before: OrderNews,
   ): Promise<OrderNews | null> => {
-    const now = await orNothing(file.became?.(before, key) ?? [])
+    const now = await askPlaces(file.became?.(before, key) ?? [], false)
     if (!now || now.state !== undefined || now.id === before.id) return now
     // That was only its number. The order may be younger than any list.
     const found = await findOrder(market, { id: now.id })
@@ -357,7 +341,7 @@ export function createAccount(deps: AccountDeps): Account {
     market: Market,
     which: { id: string } | { ownId: string },
   ): Promise<OrderNews | null> => {
-    const found = await orNothing(file.order(market, which, key))
+    const found = await askPlaces(file.order(market, which, key), false)
     if (!found || found.state !== undefined) return found
     // Its trigger went off, and it goes on under another number.
     const { nowId } = found
@@ -375,17 +359,7 @@ export function createAccount(deps: AccountDeps): Account {
     isMissing = false,
   ): Promise<ReadonlyMap<string, Market>> => {
     const markets = await deps.named(ids, isMissing)
-    const { marketNames } = file
-    let found: ReadonlyMap<string, Market>
-    if (marketNames) {
-      const all = new Map<string, Market>()
-      for (const each of markets) {
-        for (const other of marketNames(each)) all.set(other, each)
-      }
-      // Its own name wins.
-      for (const each of markets) all.set(each.id, each)
-      found = all
-    } else found = marketsById(markets)
+    const found = marketsById(markets, file.marketNames)
     // It may be too new for an old list, and what is not listed is not told.
     const isWhole = deps.isAskedEach || ids.every((id) => found.has(id))
     return isMissing || isWhole ? found : byId(ids, true)
@@ -397,21 +371,22 @@ export function createAccount(deps: AccountDeps): Account {
   ): Promise<Array<AccountOrder>> => {
     const listed = await byId(news.map(({ marketId }) => marketId))
     const known = news.filter(({ marketId }) => listed.has(marketId))
-    const needsFills = known.some(
-      ({ filled = '0', averagePrice, fee, quoteFee }) =>
-        Number(filled) > 0 &&
-        // What it cost is left out where only the trades say it.
-        (!averagePrice || (fee === undefined && quoteFee === undefined)),
-    )
-    const tradesOf = fillsOf(
-      file.fills && needsFills ? await ask(file.fills(key)) : [],
-    )
+    const needsFills =
+      file.fills &&
+      known.some(
+        ({ filled = '0', averagePrice, fee, quoteFee }) =>
+          Number(filled) > 0 &&
+          // What it cost is left out where only the trades say it.
+          (!averagePrice || (fee === undefined && quoteFee === undefined)),
+      )
+    const tradesOf =
+      file.fills && needsFills ? fillsOf(await ask(file.fills(key))) : null
     return known
       .map((each) =>
         wholeOrder(
           each,
           listed.get(each.marketId) as Market,
-          sumOf(tradesOf(each)),
+          tradesOf ? sumOf(tradesOf(each)) : null,
           names.nameOf(each),
         ),
       )
@@ -448,8 +423,9 @@ export function createAccount(deps: AccountDeps): Account {
       const book = await deps.book(market, Infinity)
       return Object.assign(out, walk(book, out, file.walksBook))
     }
-    const worst = worstShareOf(file, shapeOf(out))
-    if (out.type === 'market' && out.price === null && worst) {
+    if (out.type === 'market' && out.price === null && file.worstPrice) {
+      const worst = worstShareOf(file, shapeOf(out))
+      if (!worst) return out
       const share = worst.market
       out.price = worstFromBook(
         await deps.book(market),
@@ -489,7 +465,7 @@ export function createAccount(deps: AccountDeps): Account {
           }
         }
         names.placed(out.id, found.id)
-        feed.sent(found.id, out)
+        feed?.sent(found.id, out)
         const [order] = await whole([found]).catch(() => [])
         return {
           state: 'accepted',
@@ -522,11 +498,11 @@ export function createAccount(deps: AccountDeps): Account {
       return { state: 'refused', error: asTrouble(error) }
     }
     names.sending(out.id, order.clientOrderId)
-    feed.sending(out)
+    feed?.sending(out)
     try {
       const placed = await ask(question)
       names.placed(out.id, placed.id)
-      feed.sent(placed.id, out)
+      feed?.sent(placed.id, out)
       return {
         state: 'accepted',
         id: placed.id,
@@ -543,7 +519,7 @@ export function createAccount(deps: AccountDeps): Account {
   }
 
   const cancelled = (): CancelAnswer => {
-    feed.cancelled()
+    feed?.cancelled()
     return { state: 'cancelled' }
   }
 
@@ -679,11 +655,9 @@ export function createAccount(deps: AccountDeps): Account {
         `Isolated or cross is a setting of the whole account on ${name}, so it is changed there`,
       )
     }
-    if (now?.times === times && now.isolated === to.isolated) {
+    // Practice orders must never change a real account setting.
+    if (tryOut || (now?.times === times && now.isolated === to.isolated))
       return { to, isSet: true }
-    }
-    // It is a setting of the real account.
-    if (tryOut) return { to, isSet: true }
     const steps = file.setLeverage(market, to, now)
     for (const step of steps) await ask(step)
     return { to, isSet: steps.length > 0 }
@@ -698,24 +672,27 @@ export function createAccount(deps: AccountDeps): Account {
     )
   }
 
-  const feed = createFeed({
-    ...deps,
-    balances,
-    byId,
-    nameOf: names.nameOf,
-    findOrder,
-    topics: tryOut ? [] : file.watch(key),
-    ...(file.streamsOpenOrders || tryOut
-      ? {}
-      : { openOrders: () => all(file.openOrders(key)) }),
-    ...(file.fills ? { fills: () => ask((file.fills as Fills)(key)) } : {}),
-    ...(file.fillsOf
-      ? {
-          fillsOf: (market: Market, id: string) =>
-            ask((file.fillsOf as FillsOf)(market, id, key)),
-        }
-      : {}),
-  })
+  // Opening the feed is optional. Only allocate its listeners and connections
+  // when the account is first watched.
+  const topics = tryOut ? [] : file.watch(key)
+  let feed: ReturnType<typeof createFeed> | undefined
+  function listen() {
+    return (feed ??= createFeed({
+      ...deps,
+      balances,
+      byId,
+      nameOf: (news) => names.nameOf(news),
+      findOrder,
+      topics,
+      openOrders:
+        file.streamsOpenOrders || tryOut
+          ? undefined
+          : () => all(file.openOrders(key)),
+      fills: file.fills && (() => ask(file.fills!(key))),
+      fillsOf:
+        file.fillsOf && ((market, id) => ask(file.fillsOf!(market, id, key))),
+    }))
+  }
 
   return {
     mode: deps.mode,
@@ -757,12 +734,12 @@ export function createAccount(deps: AccountDeps): Account {
     },
     leverage,
     setLeverage,
-    watchOrders: feed.watchOrders,
-    watchBalances: feed.watchBalances,
+    watchOrders: (hear, onState) => listen().watchOrders(hear, onState),
+    watchBalances: (hear, onState) => listen().watchBalances(hear, onState),
     close: () => {
       if (closed) return
       closed = true
-      feed.close()
+      feed?.close()
       deps.onClose()
     },
   }
@@ -830,8 +807,8 @@ function createFeed(deps: FeedDeps) {
       market: (id) => known(id) ?? null,
       nameOf: deps.nameOf,
       order: (market, id) => deps.findOrder(market, { id }),
-      ...(fills ? { fills } : {}),
-      ...(fillsOf ? { fillsOf } : {}),
+      fills,
+      fillsOf,
       linksLater: file.linksLater,
       follows: file.became !== undefined,
       forgets: file.forgets !== undefined,
@@ -848,23 +825,16 @@ function createFeed(deps: FeedDeps) {
       if (asking && askingAt <= at) return
       if (asking) clearTimeout(asking)
       askingAt = at
-      asking = setTimeout(() => {
+      asking = setTimeout(async () => {
         asking = null
-        if (money.size === 0) return
-        deps
-          .balances()
-          .then(
-            (all) => {
-              if (stopped) return
-              for (const hear of money) tell(hear, all)
-            },
-            (error) => {
-              if (isExchangeError(error)) tell(deps.onError, error)
-            },
-          )
-          .finally(() => {
-            if (!asking) askForMoney(MONEY_EVERY_MS)
-          })
+        if (!money.size) return
+        try {
+          const all = await deps.balances()
+          if (!stopped) for (const hear of money) tell(hear, all)
+        } catch (error) {
+          if (isExchangeError(error)) tell(deps.onError, error)
+        }
+        if (!asking) askForMoney(MONEY_EVERY_MS)
       }, after)
     }
 
@@ -904,32 +874,27 @@ function createFeed(deps: FeedDeps) {
 
     /** What is open now, for what no message said. */
     const askForList = (after: number): void => {
-      if (!deps.openOrders || stopped) return
+      const { openOrders } = deps
+      if (!openOrders || stopped) return
       if (listing) clearTimeout(listing)
-      const mine = setTimeout(() => {
-        const ask = async (): Promise<Array<OrderNews>> => {
-          const open = (await deps.openOrders?.()) ?? []
+      const mine = setTimeout(async () => {
+        let open: Array<OrderNews>
+        try {
+          open = await openOrders()
           await learn(open)
-          return open
+        } catch (error) {
+          if (listing !== mine || stopped) return
+          if (isAsked) missed(error)
+          if (listing === mine) askForList(listEveryMs * 2 ** misses)
+          return
         }
-        ask()
-          .then(
-            (open) => {
-              if (listing !== mine) return
-              misses = 0
-              // Nobody tells of one that is over, so it is looked up at once.
-              if (isAsked) keeper.back()
-              keeper.takeList(open)
-              if (isAsked) turn({ is: 'live' })
-            },
-            // Where it is told as well, it says so there.
-            (error) => {
-              if (listing === mine && isAsked) missed(error)
-            },
-          )
-          .finally(() => {
-            if (listing === mine) askForList(listEveryMs * 2 ** misses)
-          })
+        if (listing !== mine || stopped) return
+        misses = 0
+        // Nobody tells of one that is over, so it is looked up at once.
+        if (isAsked) keeper.back()
+        keeper.takeList(open)
+        if (isAsked) turn({ is: 'live' })
+        if (listing === mine) askForList(listEveryMs)
       }, after)
       listing = mine
     }
@@ -991,12 +956,11 @@ function createFeed(deps: FeedDeps) {
             },
             line: (line) => {
               if (stopped) return
+              joined.delete(topic.name)
               if (line.is === 'asked') {
-                joined.delete(topic.name)
                 keeper.back()
                 return
               }
-              joined.delete(topic.name)
               // One connection carries several of them and breaks once.
               if (line === broken) return
               broken = line

@@ -11,7 +11,7 @@
  */
 
 import { decimal, writeDecimal } from '../core/decimal'
-import { base64, hmacSha256 } from '../core/hmac'
+import { base64, signSha256 } from '../core/hmac'
 import { unzip } from '../core/inflate'
 import type {
   AccountFile,
@@ -28,9 +28,7 @@ import type { Key, Market } from '../types'
 export const plain = (value: string | number | null | undefined): string =>
   writeDecimal(decimal(value || 0))
 
-/** Null where it writes 0 or nothing for "there is none". */
-export const above0 = (value: string | number | null | undefined) =>
-  Number(value) > 0 ? Number(value) : null
+export { above0 } from '../core/rows'
 
 /** The newest generation counts moments in millionths of a second. */
 export const momentOf = (micros: string): number =>
@@ -104,7 +102,7 @@ const seal = (
   path: string,
   said: string,
 ): string =>
-  base64(hmacSha256(key.secret, [method, hostOf(where), path, said].join('\n')))
+  base64(signSha256(key, [method, hostOf(where), path, said].join('\n')))
 
 export function sign(
   { to, method = 'GET', body }: Ask<unknown>,

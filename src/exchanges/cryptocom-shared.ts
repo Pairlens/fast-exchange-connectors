@@ -15,9 +15,7 @@ const hostOf = ({ paper }: Where) =>
 export const homeOf = (where: Where): string =>
   `https://${hostOf(where).rest}/exchange/v1`
 
-/** Null where it writes nothing, or 0, for "there is none". */
-export const above0 = (value: string | null | undefined): number | null =>
-  Number(value) > 0 ? Number(value) : null
+export { above0 } from '../core/rows'
 
 // Refusals
 

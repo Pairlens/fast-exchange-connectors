@@ -10,9 +10,10 @@
 
 import { isExchangeError, isTemporary } from '../errors'
 import { TIMEFRAME_MS } from '../format'
-import { BookKeeper, snapshot, times } from './book'
+import { BookKeeper, significant, snapshot, times } from './book'
+import { poll, repeat } from './asked'
+import { chronological } from './pages'
 import { tell } from './hears'
-import { CandleBuffer, sortCandlesAscending } from './candle-buffer'
 import type {
   BookNews,
   BookStream,
@@ -48,7 +49,8 @@ export type StreamState =
 
 export type Out<T> = {
   say: (news: T) => void
-  state: (state: StreamState) => void
+  /** A frame without an explicit state means the stream is live. */
+  state: (state?: StreamState) => void
 }
 
 export type Source<T> = {
@@ -88,83 +90,66 @@ type Listening<T> = {
   isIn: boolean
 }
 
-export class Shared<T> {
-  readonly #all = new Set<Listening<T>>()
-  #stop: (() => void) | null = null
-  #last: StreamState = { is: 'starting' }
-
-  readonly #source: Source<T>
-  readonly #onEmpty: () => void
-
-  constructor(source: Source<T>, onEmpty: () => void) {
-    this.#source = source
-    this.#onEmpty = onEmpty
-  }
-
-  /**
-   * Nobody is told anything before they have the way to stop it in their hands:
-   * `const stop = watch(…, () => stop())` works.
-   */
-  add(hear: Hear<T>, onState?: HearState): () => void {
-    const isFirst = this.#all.size === 0
-    const mine: Listening<T> = { hear, onState, isIn: false }
-    this.#all.add(mine)
-    if (isFirst) {
-      this.#stop = this.#source.start({
-        say: (news) => {
-          if (this.#last.is === 'refused') return
-          // Whoever leaves while it goes round is not in here any more.
-          for (const each of this.#all) if (each.isIn) tell(each.hear, news)
-        },
-        state: (state) => {
-          if (state.is === 'live' && this.#last.is === 'live') return
-          // One no is enough, and nothing is left running behind it.
-          if (this.#last.is === 'refused') return
-          this.#last = state
-          if (state.is === 'refused') queueMicrotask(() => this.#halt())
-          for (const each of this.#all) if (each.isIn) tell(each.onState, state)
-        },
-      })
-    }
-    queueMicrotask(() => {
-      if (!this.#all.has(mine)) return
-      mine.isIn = true
-      tell(onState, this.#last)
-      const now = this.#all.has(mine) ? this.#source.now() : null
-      if (now !== null) tell(hear, now)
-    })
-    return () => {
-      if (!this.#all.delete(mine) || this.#all.size > 0) return
-      this.end()
-      this.#onEmpty()
-    }
-  }
-
-  end(): void {
-    this.#all.clear()
-    this.#halt()
-  }
-
-  #halt(): void {
-    this.#stop?.()
-    this.#stop = null
-  }
+export type Shared<T> = {
+  add: (hear: Hear<T>, onState?: HearState) => () => void
+  end: () => void
 }
 
-/** Timers of one source, all gone when it stops. */
-export function clock() {
-  const timers = new Set<ReturnType<typeof setTimeout>>()
+export function share<T>(source: Source<T>, onEmpty: () => void): Shared<T> {
+  const all = new Set<Listening<T>>()
+  let stop: (() => void) | undefined
+  let last: StreamState = { is: 'starting' }
+
+  function halt() {
+    stop?.()
+    stop = undefined
+  }
+
+  function end() {
+    all.clear()
+    halt()
+  }
+
   return {
-    after(ms: number, run: () => void): void {
-      const timer = setTimeout(() => {
-        timers.delete(timer)
-        run()
-      }, ms)
-      timers.add(timer)
-    },
-    stop(): void {
-      for (const timer of timers) clearTimeout(timer)
-      timers.clear()
+    end,
+    /**
+     * Nobody is told anything before they have the way to stop it in their hands:
+     * `const stop = watch(…, () => stop())` works.
+     */
+    add(hear: Hear<T>, onState?: HearState): () => void {
+      const isFirst = all.size === 0
+      const mine: Listening<T> = { hear, onState, isIn: false }
+      all.add(mine)
+      if (isFirst) {
+        stop = source.start({
+          say: (news) => {
+            if (last.is === 'refused') return
+            // Whoever leaves while it goes round is not in here any more.
+            for (const each of all) if (each.isIn) tell(each.hear, news)
+          },
+          state: (state) => {
+            if (last.is === 'live' && (!state || state.is === 'live')) return
+            state ??= { is: 'live' }
+            // One no is enough, and nothing is left running behind it.
+            if (last.is === 'refused') return
+            last = state
+            if (state.is === 'refused') queueMicrotask(halt)
+            for (const each of all) if (each.isIn) tell(each.onState, state)
+          },
+        })
+      }
+      queueMicrotask(() => {
+        if (!all.has(mine)) return
+        mine.isIn = true
+        tell(onState, last)
+        const now = all.has(mine) ? source.now() : null
+        if (now !== null) tell(hear, now)
+      })
+      return () => {
+        if (!all.delete(mine) || all.size > 0) return
+        end()
+        onEmpty()
+      }
     },
   }
 }
@@ -184,38 +169,30 @@ export function keepAsking<T>(
     failed: (error: unknown, retryInMs: number) => void
   },
 ): () => void {
-  const timers = clock()
-  let stopped = false
-  const attempt = (n: number): void => {
-    ask().then(
-      (answer) => {
-        if (!stopped) then.got(answer)
-      },
-      (error: unknown) => {
-        if (stopped) return
-        const asked = isExchangeError(error) ? (error.retryAfterMs ?? 0) : 0
-        const wait = Math.max(asked, stepOf(RETRY_MS, n))
-        then.failed(error, wait)
-        if (!stopped && isTemporary(error)) {
-          timers.after(wait, () => attempt(n + 1))
-        }
-      },
-    )
-  }
-  attempt(0)
-  return () => {
-    stopped = true
-    timers.stop()
-  }
+  let tries = 0
+  return repeat(
+    ask,
+    (answer) => {
+      then.got(answer)
+    },
+    (error) => {
+      const asked = isExchangeError(error) ? (error.retryAfterMs ?? 0) : 0
+      const wait = Math.max(asked, stepOf(RETRY_MS, tries++))
+      then.failed(error, wait)
+      if (isTemporary(error)) return wait
+    },
+  )
 }
 
 /** Joins every topic of a stream, and tells its state. */
-export function listen(
+export function listen<T>(
   deps: Deps,
-  topics: Array<Topic>,
+  { topics, first }: Stream<T>,
   out: Out<never>,
   on: {
     news: Listener['hear']
+    /** A head start while the stream has nothing to say. */
+    first?: (answer: T) => void
     /** Everything has been asked for anew on a fresh connection. */
     asked?: () => void
   },
@@ -226,6 +203,14 @@ export function listen(
     stopped = true
     for (const each of leave) each()
     leave.length = 0
+  }
+  if (first && on.first) {
+    deps.ask(first).then(
+      (answer) => {
+        if (!stopped) on.first?.(answer)
+      },
+      () => {},
+    )
   }
   for (const topic of topics) {
     if (stopped) break
@@ -253,28 +238,6 @@ export function listen(
 }
 
 // Candles
-
-/** Two views of one candle: a candle only ever grows, so the fuller is newer. */
-export function fuller(a: Candle, b: Candle): Candle {
-  return b.volume >= a.volume ? b : a
-}
-
-/** Both history and live updates arrive oldest first. */
-function joined(a: Array<Candle>, b: Array<Candle>): Array<Candle> {
-  if (!b.length) return a
-  const all: Array<Candle> = []
-  let i = 0
-  let j = 0
-  while (i < a.length || j < b.length) {
-    const next =
-      j === b.length || (i < a.length && a[i].ts <= b[j].ts) ? a[i++] : b[j++]
-    const last = all.length - 1
-    if (last >= 0 && all[last].ts === next.ts)
-      all[last] = fuller(all[last], next)
-    else all.push(next)
-  }
-  return all
-}
 
 export function scaleCandles(
   candles: Array<Candle>,
@@ -312,10 +275,7 @@ export function startOf(
 
 /** A sum in 14 significant digits. Whole amounts that already fit need no rounding. */
 export function addVolume(a: number, b: number): number {
-  const sum = a + b
-  return Number.isInteger(sum) && Math.abs(sum) < 1e14
-    ? sum
-    : Number(sum.toPrecision(14))
+  return significant(a + b)
 }
 
 /**
@@ -367,125 +327,6 @@ export function quietBetween(
     })
   }
   return candles
-}
-
-export function candleSource(
-  deps: Deps,
-  market: Market,
-  timeframe: Timeframe,
-  history: (limit: number) => Promise<Array<Candle>>,
-  wanted = HISTORY,
-): Source<CandleNews> {
-  const buffer = new CandleBuffer(KEPT_CANDLES)
-  const span = TIMEFRAME_MS[timeframe]
-  const { writesQuiet } = deps.file
-  const isFilledIn =
-    typeof writesQuiet === 'function' ? writesQuiet(market) : writesQuiet
-  /** History is in, so what is here is whole. */
-  let whole = false
-  /** What the stream said while history was on its way. */
-  let held: Array<Candle> | null = []
-  /** The stream was asked for anew, so there may be a hole before its next word. */
-  let fresh = false
-
-  return {
-    now: () => (whole ? { whole: true, candles: buffer.snapshot() } : null),
-    start(out) {
-      let stopAsking: () => void = () => {}
-
-      /** Lets go of what was held, after history came or failed to. */
-      const release = (): Array<Candle> => {
-        const candles = held ?? []
-        held = null
-        return candles
-      }
-
-      const load = (limit: number, since: number | null): void => {
-        stopAsking()
-        stopAsking = keepAsking(() => history(limit), {
-          got: (candles) => {
-            const reaches =
-              since !== null && candles.length > 0 && candles[0].ts <= since
-            // A failed attempt let through what was held already.
-            const live = held === null ? buffer.snapshot() : release()
-            const lastBefore = candles.at(-1)?.ts ?? 0
-            if (live.length > 0 && live[0].ts <= lastBefore + span) {
-              fresh = false
-            }
-            const all = joined(
-              joined(reaches ? buffer.snapshot() : [], candles),
-              live,
-            )
-            buffer.load(all)
-            out.state({ is: 'live' })
-            if (reaches && whole) {
-              const news = all.filter((candle) => candle.ts >= since)
-              out.say({ whole: false, candles: news })
-              return
-            }
-            whole = true
-            out.say({ whole: true, candles: buffer.snapshot() })
-          },
-          failed: (error) => {
-            if (!isTemporary(error) && isExchangeError(error)) {
-              stop()
-              out.state({ is: 'refused', error })
-              return
-            }
-            // Better the candle of this minute than nothing. History goes on
-            // being asked for, and says so once it is here.
-            const candles = release()
-            for (const candle of candles) buffer.push(candle)
-            if (candles.length > 0) out.say({ whole: false, candles })
-          },
-        })
-      }
-
-      const leave = listen(
-        deps,
-        deps.file.watchCandles?.(market, timeframe).topics ?? [],
-        out,
-        {
-          asked: () => {
-            fresh = true
-          },
-          news: (news) => {
-            if (!('candles' in news) || news.candles.length === 0) return
-            const candles = sortCandlesAscending(
-              scaleCandles(news.candles, market),
-            )
-            if (held) {
-              held = joined(held, candles)
-              return
-            }
-            const last = buffer.last()
-            if (fresh && whole && last && candles[0].ts > last.ts) {
-              // Bars may have come and gone while nobody was listening.
-              held = candles
-              fresh = false
-              const missed = Math.ceil((Date.now() - last.ts) / span) + 2
-              load(Math.min(wanted, Math.max(2, missed)), last.ts)
-              return
-            }
-            fresh = false
-            const all =
-              isFilledIn && last && last.ts + span < candles[0].ts
-                ? [...quietBetween(last, candles[0], span), ...candles]
-                : candles
-            for (const candle of all) buffer.push(candle)
-            out.state({ is: 'live' })
-            out.say({ whole: false, candles: all })
-          },
-        },
-      )
-      const stop = () => {
-        stopAsking()
-        leave()
-      }
-      load(wanted, null)
-      return stop
-    },
-  }
 }
 
 /** Candles an exchange does not have, made of shorter ones that it does. */
@@ -570,7 +411,8 @@ export function fullTicker(
  * price has moved on from there, and nobody knows where to yet.
  */
 function over(before: TickerNews, now: TickerNews): TickerNews {
-  const both = { ...before, ...now }
+  // Only the accumulator is ours. A shared REST answer may have other readers.
+  const both = Object.assign(before, now)
   const { bid, ask } = both
   if (!bid || !ask || bid < ask) return both
   if (!('bid' in now)) both.bid = null
@@ -579,37 +421,41 @@ function over(before: TickerNews, now: TickerNews): TickerNews {
 }
 
 export function tickerSource(deps: Deps, market: Market): Source<Ticker> {
+  const { file } = deps
   let said: TickerNews = {}
+  let price: Ticker | null = null
   return {
-    now: () => fullTicker(deps.file, said, market),
+    now: () => (file.asksEveryMs ? price : fullTicker(file, said, market)),
     start(out) {
-      const stream = deps.file.watchTicker?.(market) ?? { topics: [] }
-      let live = false
-      const tell = (now: TickerNews): void => {
+      function tell(now: TickerNews) {
         said = now
-        const ticker = fullTicker(deps.file, said, market)
-        if (ticker) out.say(ticker)
+        price = fullTicker(file, now, market)
+        if (price) out.say(price)
       }
-      const unseed = seed(deps, stream, (news) => {
-        // What the stream has said already is newer, and may be only a part.
-        if (!live) tell(over(said, news))
-        else if (Object.keys(news).some((what) => !(what in said))) {
-          tell(over(news, said))
-        }
-      })
-      const leave = listen(deps, stream.topics, out, {
+      if (file.asksEveryMs) {
+        const question = file.ticker?.(market)
+        return question
+          ? poll(deps, market, 'ticker', () => deps.ask(question), tell, out)
+          : () => {}
+      }
+      const stream = file.watchTicker?.(market) ?? { topics: [] }
+      let live = false
+      return listen(deps, stream, out, {
+        first: (news) => {
+          // What the stream has said already is newer, and may be only a part.
+          if (!live) tell(over(said, news))
+          else if (Object.keys(news).some((what) => !(what in said))) {
+            tell(over({ ...news }, said))
+          }
+        },
         news: (news) => {
           if (!('ticker' in news)) return
           live = true
-          out.state({ is: 'live' })
+          out.state()
           said.ts = news.ticker.ts ?? Date.now()
           tell(over(said, news.ticker))
         },
       })
-      return () => {
-        unseed()
-        leave()
-      }
     },
   }
 }
@@ -627,15 +473,16 @@ export function hearPrices(
     const found = new Map<string, Ticker>()
     const waiting = new Set(markets.map(({ id }) => id))
     const leave: Array<() => void> = []
-    let quiet: ReturnType<typeof setTimeout> | null = null
-    const over = (then: () => void): void => {
+    let quiet: ReturnType<typeof setTimeout> | undefined
+    const over = (error?: ExchangeError): void => {
       clearTimeout(late)
-      if (quiet) clearTimeout(quiet)
+      clearTimeout(quiet)
       for (const each of leave) each()
       leave.length = 0
-      then()
+      if (error) reject(error)
+      else resolve(found)
     }
-    const enough = () => over(() => resolve(found))
+    const enough = () => over()
     const late = setTimeout(enough, PRICES_MS)
     const done = (id: string): void => {
       if (!waiting.delete(id)) return
@@ -643,21 +490,21 @@ export function hearPrices(
         enough()
         return
       }
-      if (quiet) clearTimeout(quiet)
+      clearTimeout(quiet)
       quiet = setTimeout(enough, NO_MORE_MS)
     }
     for (const market of markets) {
-      let said: TickerNews = {}
+      const said: TickerNews = {}
       const hear: Listener['hear'] = (news) => {
         if ('refused' in news) done(market.id)
         if (!('ticker' in news)) return
-        said = { ...said, ...news.ticker }
+        Object.assign(said, news.ticker)
         const ticker = fullTicker(deps.file, said, market)
         if (ticker) found.set(market.id, ticker)
         done(market.id)
       }
       const line: Listener['line'] = (state) => {
-        if (state.is === 'waiting') over(() => reject(state.error))
+        if (state.is === 'waiting') over(state.error)
       }
       for (const topic of deps.file.watchTicker?.(market).topics ?? []) {
         leave.push(deps.pool(topic).listen(topic, { hear, line }))
@@ -665,27 +512,6 @@ export function hearPrices(
     }
     if (markets.length === 0) enough()
   })
-}
-
-/** Shows something by request while the stream has nothing to say yet. */
-function seed<T>(
-  deps: Deps,
-  stream: Stream<T>,
-  show: (answer: T) => void,
-): () => void {
-  let stopped = false
-  if (stream.first) {
-    deps.ask(stream.first).then(
-      (answer) => {
-        if (!stopped) show(answer)
-      },
-      // Only a head start. The stream is what counts.
-      () => {},
-    )
-  }
-  return () => {
-    stopped = true
-  }
 }
 
 // Trades
@@ -702,14 +528,9 @@ export function readTrades(
   const ordered = known
     ? trades.filter(({ id }) => !known.has(id))
     : trades.slice()
-  if (ordered.length > 1 && ordered[0].ts > ordered[ordered.length - 1].ts) {
-    ordered.reverse()
-  }
-  for (let i = 1; i < ordered.length; i++) {
-    if (ordered[i - 1].ts > ordered[i].ts) {
-      ordered.sort((a, b) => a.ts - b.ts)
-      break
-    }
+  if (ordered.length > 1) {
+    if (ordered[0].ts > ordered[ordered.length - 1].ts) ordered.reverse()
+    chronological(ordered)
   }
   return contractSize === 1
     ? ordered
@@ -750,7 +571,7 @@ export function keepTrades(market: Market) {
 export function tradeSource(
   deps: Deps,
   market: Market,
-  stream: Stream<Array<Trade>>,
+  stream?: Stream<Array<Trade>>,
 ): Source<Array<Trade>> {
   const kept = keepTrades(market)
   return {
@@ -760,22 +581,24 @@ export function tradeSource(
         const trades = kept.add(news)
         if (trades.length > 0) out.say(trades)
       }
+      if (!stream) {
+        const question = deps.file.trades?.(market)
+        return question
+          ? poll(deps, market, 'trades', () => deps.ask(question), add, out)
+          : () => {}
+      }
       let live = false
-      const unseed = seed(deps, stream, (trades) => {
-        if (!live) add(trades)
-      })
-      const leave = listen(deps, stream.topics, out, {
+      return listen(deps, stream, out, {
+        first: (trades) => {
+          if (!live) add(trades)
+        },
         news: (news) => {
           if (!('trades' in news)) return
           live = true
-          out.state({ is: 'live' })
+          out.state()
           add(news.trades)
         },
       })
-      return () => {
-        unseed()
-        leave()
-      }
     },
   }
 }
@@ -792,18 +615,30 @@ export function bookSource(
   market: Market,
   levels: number,
 ): Source<Book> {
-  const stream: BookStream = deps.file.watchBook?.(market) ?? { topics: [] }
-  const keeper = new BookKeeper(stream, market.contractSize)
+  const stream: BookStream | null = deps.file.asksEveryMs
+    ? null
+    : (deps.file.watchBook?.(market) ?? { topics: [] })
   /** The last one told, which stays on screen while a hole is mended. */
   let shown: Book | null = null
 
   return {
     now: () => shown,
     start(out) {
-      const timers = clock()
-      let stopAsking: () => void = () => {}
-      let asking = false
-      let mending = false
+      if (!stream)
+        return poll(
+          deps,
+          market,
+          'book',
+          () => deps.ask(deps.file.book(market)),
+          (news) => {
+            shown = fullBook(news, market, levels)
+            out.say(shown)
+          },
+          out,
+        )
+      const keeper = new BookKeeper(stream, market.contractSize)
+      let stopAsking: (() => void) | undefined
+      let mending: ReturnType<typeof setTimeout> | undefined
       let holes = 0
       let lastHole = 0
       /** Changes that came before the whole book did. */
@@ -811,26 +646,21 @@ export function bookSource(
 
       const show = (): void => {
         shown = keeper.top(levels)
-        out.state({ is: 'live' })
+        out.state()
         out.say(shown)
       }
 
       const askForWhole = (): void => {
-        if (!stream.whole || asking) return
+        if (!stream.whole || stopAsking) return
         const { whole } = stream
-        asking = true
         stopAsking = keepAsking(() => deps.ask(whole), {
           got: (news) => {
-            asking = false
+            stopAsking = undefined
             const waited = early
             early = []
-            keeper.take({ ...news, whole: true })
-            for (const each of waited) {
-              if (keeper.take(each) === 'gap') {
-                mend()
-                return
-              }
-            }
+            if (keeper.take({ ...news, whole: true }) === 'gap') return mend()
+            for (const each of waited)
+              if (keeper.take(each) === 'gap') return mend()
             show()
           },
           failed: (error) => {
@@ -843,29 +673,40 @@ export function bookSource(
 
       /** Throws the book away and asks for it again, slower each time. */
       const mend = (): void => {
-        if (mending) return
-        mending = true
         keeper.reset()
         early = []
         const now = Date.now()
         if (now - lastHole > BOOK_STEADY_MS) holes = 0
         lastHole = now
-        timers.after(stepOf(BOOK_RETRY_MS, holes++), () => {
-          mending = false
-          if (stream.whole) askForWhole()
-          else for (const topic of stream.topics) deps.pool(topic).again(topic)
-        })
+        mending = setTimeout(
+          () => {
+            mending = undefined
+            if (stream.whole) askForWhole()
+            else
+              for (const topic of stream.topics) deps.pool(topic).again(topic)
+          },
+          stepOf(BOOK_RETRY_MS, holes++),
+        )
       }
 
-      const leave = listen(deps, stream.topics, out, {
+      const leave = listen(deps, stream, out, {
+        first: (news) => {
+          if (keeper.ready || shown) return
+          shown = fullBook(news, market, levels)
+          out.say(shown)
+        },
         asked: () => {
+          // A new connection supplies its own snapshot. An older repair
+          // timer must neither hide that snapshot nor subscribe us twice.
+          clearTimeout(mending)
+          mending = undefined
           keeper.reset()
           early = []
-          stopAsking()
-          asking = false
+          stopAsking?.()
+          stopAsking = undefined
         },
         news: (news) => {
-          if (!('book' in news) || mending) return
+          if (!('book' in news) || mending !== undefined) return
           const taken = keeper.take(news.book)
           if (taken === 'gap') mend()
           else if (taken === 'in') show()
@@ -875,15 +716,9 @@ export function bookSource(
           }
         },
       })
-      const unseed = seed(deps, stream, (news) => {
-        if (keeper.ready || shown) return
-        shown = fullBook(news, market, levels)
-        out.say(shown)
-      })
       const stop = () => {
-        timers.stop()
-        stopAsking()
-        unseed()
+        clearTimeout(mending)
+        stopAsking?.()
         leave()
       }
       return stop

@@ -18,6 +18,7 @@
  * - It answers no address in the US, whoever asks.
  */
 
+import { spot } from '../core/rows'
 import { withAccount } from '../core/connect'
 import { accountSocket, bybitAccount } from './bybit-account'
 import { get, plain, priceSocket, reads } from './bybit-shared'
@@ -70,18 +71,7 @@ export const bybitPrices: PriceFile = {
     ),
   ],
   guess: (base, quote, settle) =>
-    settle
-      ? null
-      : {
-          id: `${base}${quote}`,
-          kind: 'spot',
-          base,
-          quote,
-          open: true,
-          price: {},
-          size: { step: '1' },
-          contractSize: 1,
-        },
+    settle ? null : spot(`${base}${quote}`, base, quote),
 }
 
 export const bybit: ExchangeFile<ApiKey, 'code'> = /* @__PURE__ */ withAccount(

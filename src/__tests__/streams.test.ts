@@ -548,6 +548,21 @@ describe('a book', () => {
     expect(heard).toHaveLength(3)
   })
 
+  it('accepts a fresh connection while a second repair is still waiting', async () => {
+    const { net, exchange, connected, again } = start()
+    const heard = watch(exchange)
+    await connected()
+    says(net, whole(10), next(12))
+    await until(() => net.socket.asked.length === 3)
+    says(net, whole(20), next(22))
+    net.socket.drops()
+    // A second market brings the reconnect forward, ahead of the repair timer.
+    exchange.watchBook(market('B'), () => {})
+    await again()
+    says(net, whole(30))
+    expect(heard.map((book) => book.bids[0][1])).toEqual([1, 2, 3])
+  })
+
   it('is whole again for somebody who comes back in the same moment', async () => {
     const { net, exchange, connected } = start()
     const stop = exchange.watchBook(market('A'), () => {})
@@ -617,5 +632,26 @@ describe('a book', () => {
     await until(() => heard.length > 0)
     expect(net.asked).toHaveLength(2)
     expect(heard[0].bids).toEqual([[10, 5]])
+  })
+
+  it('asks again before showing a snapshot whose checksum failed', async () => {
+    const { net, exchange, connected } = start({
+      watchBook: (of) => ({
+        topics: [topic(`book:${of.id}`)],
+        whole: { to: '/whole', read: (answer) => answer },
+        checksum: ({ bids }) => bids[0][1],
+      }),
+    })
+    net.answer(
+      '/whole',
+      { ...whole(20), checksum: 999 },
+      { ...whole(50), checksum: 50 },
+    )
+    const heard = watch(exchange)
+    await connected()
+    says(net, next(21))
+    await until(() => heard.length > 0)
+    expect(net.asked).toHaveLength(2)
+    expect(heard.map((book) => book.bids[0][1])).toEqual([5])
   })
 })

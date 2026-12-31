@@ -19,6 +19,7 @@
  * - Whoever asks too often is not answered for 15 minutes.
  */
 
+import { above0, spot, level, candle } from '../core/rows'
 import { withAccount } from '../core/connect'
 import { bitvavoAccount, bitvavoAccountSocket } from './bitvavo-account'
 import { plain, refusal, says, socket } from './bitvavo-shared'
@@ -31,7 +32,7 @@ import type {
   News,
   SocketRule,
 } from '../format'
-import type { Candle, Level, Market, Ticker, Timeframe, Trade } from '../types'
+import type { Market, Ticker, Timeframe, Trade } from '../types'
 import type { Frame } from './bitvavo-shared'
 
 type Listed = {
@@ -101,9 +102,6 @@ const market = (raw: Listed): Market => ({
   contractSize: 1,
 })
 
-const above0 = (value: string | null): number | null =>
-  Number(value) > 0 ? Number(value) : null
-
 function sinceYesterday(raw: Day): Partial<Ticker> {
   const last = above0(raw.last)
   const open = above0(raw.open)
@@ -134,20 +132,6 @@ const trade = (raw: RawTrade): Trade => ({
   side: raw.side,
   ts: raw.timestamp,
 })
-
-const candle = (raw: RawCandle): Candle => ({
-  ts: raw[0],
-  open: Number(raw[1]),
-  high: Number(raw[2]),
-  low: Number(raw[3]),
-  close: Number(raw[4]),
-  volume: Number(raw[5]),
-})
-
-const level = ([price, size]: [string, string]): Level => [
-  Number(price),
-  Number(size),
-]
 
 const book = (raw: RawBook): BookNews => ({
   bids: raw.bids.map(level),
@@ -301,18 +285,7 @@ export const bitvavoPrices: PriceFile = {
 
   markets: () => [get('/markets', (all: Array<Listed>) => all.map(market))],
   guess: (base, quote, settle) =>
-    settle
-      ? null
-      : {
-          id: `${base}-${quote}`,
-          kind: 'spot',
-          base,
-          quote,
-          open: true,
-          price: {},
-          size: { step: '1' },
-          contractSize: 1,
-        },
+    settle ? null : spot(`${base}-${quote}`, base, quote),
 
   timeframes: TIMEFRAMES,
   folds: { '3m': '1m', '3d': '1d', '1w': '1d', '1M': '1d' },

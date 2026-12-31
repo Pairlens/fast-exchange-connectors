@@ -19,6 +19,7 @@
  * - A web page may read all of this, and nothing that needs a key.
  */
 
+import { spot } from '../core/rows'
 import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import { gateAccount, gateAccountNews } from './gate-account'
@@ -300,16 +301,7 @@ export const gatePrices: PriceFile = {
   guess: (base, quote, settle) => {
     const names = [theirNameOf(base), theirNameOf(quote)]
     if (settle || names.includes(null)) return null
-    return {
-      id: names.join('_'),
-      kind: 'spot',
-      base,
-      quote,
-      open: true,
-      price: {},
-      size: { step: '1' },
-      contractSize: 1,
-    }
+    return spot(names.join('_'), base, quote)
   },
 
   timeframes: TIMEFRAMES,

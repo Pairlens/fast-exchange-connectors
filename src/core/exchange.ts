@@ -4,12 +4,11 @@
  * An exchange somebody can use: a file that describes one, brought to life.
  */
 
-import { ExchangeError, asExchangeError, isExchangeError } from '../errors'
+import { ExchangeError, asExchangeError } from '../errors'
 import { TIMEFRAME_MS } from '../format'
 import { webNetwork, webRequests } from '../network'
 import { askAll, createAsker } from './asker'
-import { askedBook, askedCandles, askedTicker, askedTrades } from './asked'
-import { TopicPool } from './pool'
+import { createPool, type TopicPool } from './pool'
 import { times } from './book'
 import { brokerTrouble } from './broker'
 import { orComplain, starting, tell, turnOf } from './hears'
@@ -17,11 +16,11 @@ import { marketsById, namedMarket } from './markets'
 import type { Listing } from './markets'
 import { createOutcomes } from './outcomes'
 import { pagesBack } from './pages'
-import { tradedSource } from './traded'
+import { candleSource } from './traded'
 import {
-  Shared,
+  share,
+  type Shared,
   bookSource,
-  candleSource,
   foldCandles,
   foldedSource,
   fullBook,
@@ -365,7 +364,14 @@ function open(
   const broken = (error: unknown): ExchangeError =>
     asExchangeError(error, file.id, `${file.name} could not be reached`)
 
-  const request = createAsker({ file, network, where: () => where })
+  const unreadable = (cause: unknown) =>
+    trouble(
+      'unreadable',
+      `${file.name} answered in a way this version does not know`,
+      { cause },
+    )
+
+  const request = createAsker({ file, network, where, trouble, unreadable })
   const ask: Asker = (question, sign) =>
     closed
       ? Promise.reject(trouble('closed', `${file.name} was closed`))
@@ -379,13 +385,6 @@ function open(
     const why = brokerTrouble(file.name, file.account?.broker, where.broker)
     if (why) throw trouble('refused', why)
   }
-
-  const unreadable = (cause: unknown) =>
-    trouble(
-      'unreadable',
-      `${file.name} answered in a way this version does not know`,
-      { cause },
-    )
 
   // Markets
 
@@ -431,7 +430,7 @@ function open(
 
   /** The list, and a new one first when it is older than this. */
   const marketsWithin = async (ms: number): Promise<Array<Market>> => {
-    await keeping
+    if (keeping) await keeping
     const here = listed()
     const age = Date.now() - (here?.at ?? 0)
     if (here && age <= HOUR_MS) return here.list
@@ -460,7 +459,7 @@ function open(
   const nameOf = (name: MarketName | OutcomeName) => {
     if ('outcome' in name) return name.outcome
     const { base, quote, settle } = name
-    return settle ? `${base}/${quote}:${settle}` : `${base}/${quote}`
+    return `${base}/${quote}${settle ? ':' + settle : ''}`
   }
 
   const unlisted = (name: MarketName | OutcomeName) => {
@@ -501,9 +500,13 @@ function open(
       if (here) return here
       throw unlisted(name)
     }
-    if (!listed()) await keeping
-    const here = known(name)
-    const age = Date.now() - (listed()?.at ?? 0)
+    let list = listed()
+    if (!list && keeping) {
+      await keeping
+      list = listed()
+    }
+    const here = namedMarket(list, name, isOfCoins(name))
+    const age = Date.now() - (list?.at ?? 0)
     if (here) {
       // Fresh prices do not wait for a fresh list.
       if (age > HOUR_MS) void markets().catch(() => {})
@@ -526,8 +529,8 @@ function open(
     return isMissing ? marketsWithin(HOUR_MS) : markets()
   }
 
-  const find = async (which: MarketLike): Promise<Market> =>
-    'id' in which ? which : market(which)
+  const find = (which: MarketLike): Promise<Market> =>
+    'id' in which ? Promise.resolve(which) : market(which)
 
   /**
    * Good enough to look at: a chart does not wait for the list. The list is on
@@ -543,7 +546,7 @@ function open(
 
   const findToRead = async (which: MarketLike): Promise<Market> => {
     if ('id' in which) return which
-    if (!listed()) await keeping
+    if (keeping && !listed()) await keeping
     return guess(which) ?? market(which)
   }
 
@@ -756,21 +759,14 @@ function open(
   }
 
   async function ticker(which: MarketLike): Promise<Ticker> {
-    if (file.hearsTickers) {
-      if (!streams) throw cannot('price without a stream')
-      const of = await findToRead(which)
-      const heard = (await streams.hear([of])).get(of.id)
-      if (heard) return heard
-      throw trouble('unlisted', `${file.name} has no price for ${of.id}`)
-    }
+    if (file.hearsTickers && !streams) throw cannot('price without a stream')
     const of = await findToRead(which)
-    if (!file.ticker) {
-      const inAll = (await tickers()).get(of.id)
-      if (inAll) return inAll
-      throw trouble('unlisted', `${file.name} has no price for ${of.id}`)
-    }
-    const ticker = fullTicker(file, await ask(file.ticker(of)), of)
-    if (ticker) return ticker
+    const price = file.hearsTickers
+      ? (await streams!.hear([of])).get(of.id)
+      : file.ticker
+        ? fullTicker(file, await ask(file.ticker(of)), of)
+        : (await tickers()).get(of.id)
+    if (price) return price
     throw trouble('unlisted', `${file.name} has no price for ${of.id}`)
   }
 
@@ -811,17 +807,17 @@ type LiveOptions = Omit<Host, 'poolIn' | 'forget' | 'network' | 'onError'> & {
 
 /** Keeping the live methods together lets a bundler leave them all out. */
 function startLive(
-  {
+  context: LiveOptions,
+  options: ExchangeOptions,
+  network: Network,
+) {
+  const {
     file,
     where,
-    kinds,
     bookLevels,
     ask,
     trouble,
     broken,
-    unreadable,
-    named: byIds,
-    find,
     market,
     known,
     guess,
@@ -829,10 +825,7 @@ function startLive(
     candlePages,
     cannot,
     closed,
-  }: LiveOptions,
-  options: ExchangeOptions,
-  network: Network,
-) {
+  } = context
   const pools = new Map<string, TopicPool>()
   /** All of them, those of accounts too, and what tells where each one is. */
   const everyPool = new Map<TopicPool, () => string>()
@@ -850,7 +843,7 @@ function startLive(
       if (there) return there
       const rule = file.sockets[name]
       const { ask: asks = ask, sign, signIn } = own
-      const made = new TopicPool({
+      const made = createPool({
         exchange: file.id,
         rule,
         network,
@@ -889,10 +882,10 @@ function startLive(
 
   /** Connections for prices that somebody asks for once. */
   let listening: typeof deps | undefined
-  let heard: Promise<unknown> | undefined
+  let heard: Promise<unknown> = Promise.resolve()
   /** One after the other: who is there already does not hear the first word. */
   const hear = (list: Array<Market>): Promise<Map<string, Ticker>> => {
-    const mine = (heard ?? Promise.resolve()).then(() => {
+    const mine = heard.then(() => {
       if (closed()) throw trouble('closed', `${file.name} was closed`)
       listening ??= { ...deps, pool: poolIn(new Map()) }
       return hearPrices(listening, list)
@@ -902,10 +895,7 @@ function startLive(
       () => {},
     )
     return mine.catch((error: unknown) => {
-      if (isExchangeError(error)) throw error
-      throw trouble('network', `${file.name} could not be reached`, {
-        cause: error,
-      })
+      throw broken(error)
     })
   }
 
@@ -929,7 +919,7 @@ function startLive(
       let shared = watches.get(key) as Shared<T> | undefined
       if (!shared) {
         try {
-          shared = new Shared<T>(source(of), () => watches.delete(key))
+          shared = share<T>(source(of), () => watches.delete(key))
         } catch (error) {
           refuse(error)
           return
@@ -975,17 +965,9 @@ function startLive(
   // Accounts
 
   const host: Host = {
-    file,
+    ...context,
     network,
-    where,
-    kinds,
     onError: options.onError,
-    ask,
-    trouble,
-    broken,
-    unreadable,
-    named: byIds,
-    find,
     poolIn,
     forget: (pool) => everyPool.delete(pool),
   }
@@ -1013,35 +995,23 @@ function startLive(
           // No page more than needed: a chart of a young coin is not worth
           // another request each time somebody looks at it.
           const past = (limit: number) => candlePages(of, source, limit)
-          const bars = file.asksEveryMs
-            ? askedCandles
-            : file.watchCandles
-              ? candleSource
-              : tradedSource
           return source === timeframe
-            ? bars(deps, of, timeframe, past)
+            ? candleSource(deps, of, timeframe, past)
             : foldedSource(
                 { timeframe, source, daysBegin: file.daysBegin },
-                (wanted) => bars(deps, of, source, past, wanted),
+                (wanted) => candleSource(deps, of, source, past, wanted),
               )
         },
         hear,
         onState,
       ),
     watchTicker: (which, hear, onState) =>
-      watch(
-        which,
-        'ticker',
-        (of) =>
-          file.asksEveryMs ? askedTicker(deps, of) : tickerSource(deps, of),
-        hear,
-        onState,
-      ),
+      watch(which, 'ticker', (of) => tickerSource(deps, of), hear, onState),
     watchTrades: (which, hear, onState) => {
       const { asksEveryMs, trades, watchTrades } = file
       const source = (of: Market) => {
         if (watchTrades) return tradeSource(deps, of, watchTrades(of))
-        if (asksEveryMs && trades) return askedTrades(deps, of)
+        if (asksEveryMs && trades) return tradeSource(deps, of)
         throw cannot('trades')
       }
       return watch(which, 'trades', source, hear, onState)
@@ -1050,10 +1020,7 @@ function startLive(
       watch(
         which,
         'book',
-        (of) =>
-          file.asksEveryMs
-            ? askedBook(deps, of, bookLevels)
-            : bookSource(deps, of, bookLevels),
+        (of) => bookSource(deps, of, bookLevels),
         hear,
         onState,
       ),

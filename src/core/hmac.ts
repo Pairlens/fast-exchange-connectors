@@ -4,11 +4,41 @@
 
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256, sha384, sha512 } from '@noble/hashes/sha2.js'
+import type { Key } from '../types'
 
 export { bytesToHex as hex } from '@noble/hashes/utils.js'
 
 const encoder = /* @__PURE__ */ new TextEncoder()
 export const bytesOf = (text: string): Uint8Array => encoder.encode(text)
+
+// Index by the caller's key object. Nothing here keeps an account alive.
+// Closing an account or changing its secret retires the prepared state.
+const keys = new WeakMap<
+  Key,
+  { secret: string; base: ReturnType<typeof hmac.create> }
+>()
+
+export function forgetKey(key: Key): void {
+  keys.get(key)?.base.destroy()
+  keys.delete(key)
+}
+
+/** Prepare the key once. Each request signs its own message on a fresh clone. */
+export function signSha256(key: Key, text: string): Uint8Array {
+  const { secret } = key
+  let saved = keys.get(key)
+  if (!saved || saved.secret !== secret) {
+    if (saved) forgetKey(key)
+    const bytes = bytesOf(secret)
+    try {
+      saved = { secret, base: hmac.create(sha256, bytes) }
+      keys.set(key, saved)
+    } finally {
+      bytes.fill(0)
+    }
+  }
+  return saved.base.clone().update(bytesOf(text)).digest()
+}
 
 export const hmacSha256 = (
   secret: string | Uint8Array,

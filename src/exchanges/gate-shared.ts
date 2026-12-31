@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 /** How Gate spells what goes both ways: requests, topics and refusals. */
 
-import { decimal, writeDecimal } from '../core/decimal'
 import { bytesOf, hex, hmacSha512 } from '../core/hmac'
 import type { Ask, Refusal } from '../format'
 import type { Key } from '../types'
@@ -28,12 +27,9 @@ export type GateTopic = {
 
 // Values
 
-export const plain = (value: string | number): string =>
-  writeDecimal(decimal(value))
+export { plain } from '../core/decimal'
 
-/** Null where it writes 0 or nothing for "there is none". */
-export const above0 = (value: string | number | null | undefined) =>
-  Number(value) > 0 ? Number(value) : null
+export { above0 } from '../core/rows'
 
 /** Milliseconds, that may come with a fraction. */
 export const momentOf = (ms: string | number): number => Math.floor(Number(ms))

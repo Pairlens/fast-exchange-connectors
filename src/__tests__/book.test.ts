@@ -230,6 +230,14 @@ describe('a book', () => {
     expect(keeper.take(bid(95, 1, { after: 4, seq: 5 }))).toBe('gap')
   })
 
+  it('does not apply an update with an unreadable sequence or range start', () => {
+    const keeper = new BookKeeper()
+    keeper.take(whole(10))
+    expect(keeper.take(bid(100, 3, { seq: Number.NaN }))).toBe('gap')
+    expect(keeper.take(bid(100, 4, { seq: 11, from: Number.NaN }))).toBe('gap')
+    expect(keeper.top(1).bids).toEqual([[100, 2]])
+  })
+
   it('joins a stream to a book by request (Binance, KuCoin, MEXC)', () => {
     const keeper = new BookKeeper({ whole: { to: '/', read: () => whole() } })
     keeper.take(whole(100))

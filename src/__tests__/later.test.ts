@@ -137,6 +137,21 @@ describe('an account of one of two kinds', () => {
     stop()
   })
 
+  it('stops forwarding requests after an opened account was closed', async () => {
+    const { net, connect } = start()
+    net.answer('/kind', { is: true })
+    const account = connect()
+    await account.balances()
+    account.close()
+    const sent = net.asked.length
+    await expect(account.balances()).rejects.toThrow('closed')
+    expect(await account.placeOrder(order())).toMatchObject({
+      state: 'refused',
+      error: { kind: 'closed' },
+    })
+    expect(net.asked).toHaveLength(sent)
+  })
+
   it('answers nothing after it was closed', async () => {
     const { net, connect } = start()
     net.answer('/kind', { is: true })
