@@ -563,3 +563,31 @@ it('keeps a signature intact if hex encoding signs another order', () => {
     forgetKey(key)
   }
 })
+
+it('clears both short and streaming digests when hex encoding throws', () => {
+  const key = { secret: 'example' }
+  const target = Uint8Array.prototype
+  const original = Object.getOwnPropertyDescriptor(target, 'toHex')
+  const captured: Uint8Array[] = []
+  Object.defineProperty(target, 'toHex', {
+    configurable: true,
+    value(this: Uint8Array) {
+      captured.push(new Uint8Array(this.buffer))
+      throw new Error('Hex encoding stopped')
+    },
+  })
+  try {
+    for (const text of ['cancel', 'long request'.repeat(100)]) {
+      expect(() => signHex(key, text)).toThrow('Hex encoding stopped')
+    }
+    expect(captured).toHaveLength(2)
+    for (const bytes of captured)
+      expect(bytes.every((byte) => byte === 0)).toBe(true)
+  } finally {
+    if (original) Object.defineProperty(target, 'toHex', original)
+    else Reflect.deleteProperty(target, 'toHex')
+    forgetKey(key)
+  }
+  expect(signHex(key, 'retry')).toBe(expectedTag(key.secret, 'retry'))
+  forgetKey(key)
+})

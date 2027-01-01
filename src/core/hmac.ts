@@ -61,6 +61,7 @@ function buffers() {
   return {
     bytes,
     data: new DataView(bytes.buffer),
+    digest: bytes.subarray(0, 32),
     inner: new RequestHash(),
     outer: new RequestHash(),
   }
@@ -69,7 +70,9 @@ function buffers() {
 let spare: ReturnType<typeof buffers> | null | undefined
 
 /** Prepare the key once. Each request signs its own message on a fresh clone. */
-function signInto(key: Key, text: string, tag: Uint8Array): Uint8Array {
+function sign(key: Key, text: string, asHex: true): string
+function sign(key: Key, text: string, asHex: false): Uint8Array
+function sign(key: Key, text: string, asHex: boolean): string | Uint8Array {
   const { secret } = key
   let saved = keys.get(key)
   if (!saved || saved.secret !== secret || saved.by) {
@@ -87,8 +90,13 @@ function signInto(key: Key, text: string, tag: Uint8Array): Uint8Array {
   if (spare === null || text.length * 3 + 9 > 1024 || !encoder.encodeInto) {
     const copy = saved.base.clone()
     try {
-      copy.update(bytesOf(text)).digestInto(tag)
-      return tag
+      const tag = copy.update(bytesOf(text)).digest()
+      if (!asHex) return tag
+      try {
+        return hex(tag)
+      } finally {
+        tag.fill(0)
+      }
     } finally {
       copy.destroy()
     }
@@ -100,10 +108,11 @@ function signInto(key: Key, text: string, tag: Uint8Array): Uint8Array {
     saved.base.iHash._cloneInto(inner)
     saved.base.oHash._cloneInto(outer)
     inner.finish(data, encoder.encodeInto(text, bytes).written)
+    // Clear the message before the digest is passed to the hex encoder.
     bytes.fill(0, 32)
     outer.finish(data, 32)
-    tag.set(bytes.subarray(0, 32))
-    return tag
+    // The caller must own the result before we clear and release the buffer.
+    return asHex ? hex(work.digest) : work.digest.slice()
   } finally {
     inner.clear()
     outer.destroy()
@@ -112,21 +121,8 @@ function signInto(key: Key, text: string, tag: Uint8Array): Uint8Array {
   }
 }
 
-export const signSha256 = (key: Key, text: string) =>
-  signInto(key, text, new Uint8Array(32))
-
-// A nested call cannot borrow this tag until the string owns its contents.
-let free: Uint8Array | undefined
-export const signHex = (key: Key, text: string) => {
-  const tag = free ?? new Uint8Array(32)
-  free = undefined
-  try {
-    return hex(signInto(key, text, tag))
-  } finally {
-    tag.fill(0)
-    free = tag
-  }
-}
+export const signSha256 = (key: Key, text: string) => sign(key, text, false)
+export const signHex = (key: Key, text: string) => sign(key, text, true)
 
 // The signer identifies both the hash and the spelling of the secret.
 // These keys often sign only once. A null entry means the first signature

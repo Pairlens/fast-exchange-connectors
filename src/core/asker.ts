@@ -106,17 +106,33 @@ export function createAsker(options: AskerOptions): Asker {
     throw trouble('refused', `${file.name} has no test network`)
   }
 
-  const fetchAnswer = (
+  function fetchAnswer<T>(
+    ask: Ask<T>,
+    from: string,
+    sign: Signer,
+    direct: true,
+  ): Promise<T>
+  function fetchAnswer(
     ask: Leaving,
     from: string,
     sign?: Signer,
+    direct?: boolean,
+    sentBack?: number,
+  ): Promise<unknown>
+  function fetchAnswer(
+    ask: Leaving,
+    from: string,
+    sign?: Signer,
+    direct = false,
     sentBack = 0,
-  ): Promise<unknown> => {
+  ): Promise<unknown> {
     let budget: RequestLimiter
     try {
       if ((ask.needsApp || file.needsApp) && network.isWebPage) {
-        if (typeof ask.needsApp === 'object')
-          return Promise.resolve(ask.needsApp.answers)
+        if (typeof ask.needsApp === 'object') {
+          const answer = Promise.resolve(ask.needsApp.answers)
+          return direct ? answer.then((said) => read(ask, said)) : answer
+        }
         throw trouble('needs-app', `${file.name} lets no web page read this`)
       }
       budget = budgetOf(ask.to)
@@ -204,10 +220,10 @@ export function createAsker(options: AskerOptions): Asker {
       }
 
       const no = file.refusal?.(response.status, answer) ?? null
-      if (!no && response.ok) return answer
+      if (!no && response.ok) return direct ? read(ask, answer) : answer
       if (no?.again && sign && sentBack < SEND_AGAIN_MS.length) {
         return wait(SEND_AGAIN_MS[sentBack]).then(() =>
-          fetchAnswer(ask, from, sign, sentBack + 1),
+          fetchAnswer(ask, from, sign, direct, sentBack + 1),
         )
       }
       const kind = no?.kind ?? kindOf(response.status)
@@ -221,7 +237,7 @@ export function createAsker(options: AskerOptions): Asker {
         // Only where its file knows how long that is. Anything else is a guess.
         const isSoon = (no?.retryAfterMs ?? Infinity) <= SOON_MS
         if (isQuestion && isSoon && sentBack < WAITS) {
-          return fetchAnswer(ask, from, sign, sentBack + 1)
+          return fetchAnswer(ask, from, sign, direct, sentBack + 1)
         }
       }
       throw trouble(kind, sentence(file.name, kind), {
@@ -334,13 +350,16 @@ export function createAsker(options: AskerOptions): Asker {
     let answer: Promise<T>
     try {
       const from = question.to.startsWith('/') ? home() : ''
-      // A signed question always gets its own request and receipt.
-      const one = !sign
-        ? shared(question, from)
-        : question.next
-          ? fetchPages(question, question.next, from, sign)
-          : fetchAnswer(question, from, sign)
-      answer = one.then((said) => read(question, said))
+      // Only a signed, single-page request has a single reader. Read its
+      // reply at the transport boundary without an extra promise per order.
+      const next = sign && question.next
+      if (sign && !next) answer = fetchAnswer(question, from, sign, true)
+      else {
+        const one = next
+          ? fetchPages(question, next, from, sign)
+          : shared(question, from)
+        answer = one.then((said) => read(question, said))
+      }
     } catch (error) {
       answer = Promise.reject(error)
     }

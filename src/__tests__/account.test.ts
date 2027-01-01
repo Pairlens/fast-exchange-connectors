@@ -713,6 +713,59 @@ describe('an answer that got lost', () => {
 })
 
 describe('a cancel', () => {
+  it('signs again after a returned request and reads only the final reply', async () => {
+    const seen: Array<string> = []
+    const net = new FakeNet().answer('/cancel', { again: true }, { id: '77' })
+    const file = pretend({
+      refusal: (_, reply) =>
+        reply.again ? { kind: 'key', again: true } : null,
+      account: pretendAccount({
+        cancel: () => [
+          {
+            to: '/cancel',
+            method: 'DELETE',
+            urgent: true,
+            signed: true,
+            read: ({ id }) => {
+              seen.push(id)
+            },
+          },
+        ],
+      }),
+    })
+    open = createExchange(file, { network: net.network })
+    const account = open.connect({ key: { word: 'secret' } })
+    expect(await account.cancelOrder(A, { id: '77' })).toEqual({
+      state: 'cancelled',
+    })
+    expect(seen).toEqual(['77'])
+    expect(net.sent).toHaveLength(2)
+    expect(net.sent[0].headers.Signed).not.toBe(net.sent[1].headers.Signed)
+  })
+
+  it('gives the reader of a signed request the complete list of pages', async () => {
+    const reads: unknown[] = []
+    const { account, net } = start({
+      cancel: () => [
+        {
+          to: '/cancel',
+          signed: true,
+          next: (answer) => answer.next ?? null,
+          read: (pages) => {
+            reads.push(pages)
+          },
+        },
+      ],
+    })
+    net.answer('/cancel', { next: '/end' }).answer('/end', { id: '77' })
+    expect(await account.cancelOrder(A, { id: '77' })).toEqual({
+      state: 'cancelled',
+    })
+    expect(reads).toEqual([[{ next: '/end' }, { id: '77' }]])
+    expect(net.sent).toHaveLength(2)
+    expect(net.sent[0].headers.Signed).not.toBe(net.sent[1].headers.Signed)
+  })
+
   it('tries another destination only when the first one cannot find the order', async () => {
     const { net, account } = start({
       cancel: () =>
@@ -893,6 +946,36 @@ describe('a key', () => {
     ])
     expect(net.sent).toHaveLength(2)
     expect(net.sent[0].headers.Signed).not.toBe(net.sent[1].headers.Signed)
+  })
+
+  it('reads a signed web substitute once without sending the request', async () => {
+    const net = new FakeNet()
+    const seen: unknown[] = []
+    const file = pretend({
+      account: pretendAccount({
+        balances: () => ({
+          asks: [
+            {
+              to: '/private',
+              signed: true,
+              needsApp: { answers: Promise.resolve({ free: 3 }) },
+              read: (reply) => {
+                seen.push(reply)
+                return []
+              },
+            },
+          ],
+          read: ([reply]: Array<Balance[]>) => reply,
+        }),
+      }),
+    })
+    open = createExchange(file, {
+      network: { ...net.network, isWebPage: true },
+    })
+    const account = open.connect({ key: { word: 'secret' } })
+    expect(await account.balances()).toEqual([])
+    expect(seen).toEqual([{ free: 3 }])
+    expect(net.sent).toHaveLength(0)
   })
 
   it('takes one snapshot of the exchange headers for each request', async () => {

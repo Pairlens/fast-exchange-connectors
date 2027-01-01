@@ -270,11 +270,12 @@ export function signed(
   const tag = requestHex(key, full.slice(start || to.length + 1), urgent)
   // Capture the matching API key before a browser signature can yield.
   const all = whoAsks(key, headers)
-  const finish = (signature: string) => ({
+  if (typeof tag === 'string')
+    return { to: full + '&signature=' + tag, headers: all }
+  return tag.then((signature) => ({
     to: full + '&signature=' + signature,
     headers: all,
-  })
-  return typeof tag === 'string' ? finish(tag) : tag.then(finish)
+  }))
 }
 
 export const whoAsks = (
