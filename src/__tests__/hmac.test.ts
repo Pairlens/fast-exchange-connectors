@@ -12,6 +12,7 @@ import {
   forgetKey,
   hex,
   hmacSha256,
+  signHex,
   signSha256,
   signSha256Url,
   signSha384,
@@ -65,6 +66,23 @@ it('signs each message exactly as a fresh key would, including after a change of
   expect(signSha256(second, message)).toEqual(
     hmacSha256(second.secret, message),
   )
+})
+
+it('signs the complete UTF-8 message on both sides of the short buffer limit', () => {
+  const key = { secret: 'example' }
+  for (const text of [
+    '密'.repeat(341),
+    '密'.repeat(342),
+    'a'.repeat(1025),
+    '🙂'.repeat(170) + '\ud800',
+    'a',
+    '',
+  ]) {
+    const expected = createHmac('sha256', key.secret).update(text).digest('hex')
+    expect(hex(signSha256(key, text))).toBe(expected)
+    expect(signHex(key, text)).toBe(expected)
+  }
+  forgetKey(key)
 })
 
 it('keeps each signature intact when many accounts sign in turn', () => {
@@ -157,6 +175,56 @@ it('retires a key even if a pending request signs after the account closes', asy
     forgetKey(key)
   }
 })
+
+it.each([true, false])(
+  'retires a key when an async signer finishes after close (success %s)',
+  async (success) => {
+    const started = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const key = { secret: 'example' }
+    const net = new FakeNet().answer('/money', [])
+    const account = pretendAccount({
+      keyFields: ['secret'],
+      balances: () => ({
+        asks: [{ to: '/money', signed: true, read: (answer) => answer }],
+        read: ([answer]: [Array<Balance>]) => answer,
+      }),
+      sign: async ({ to }, key) => {
+        started.resolve()
+        await resume.promise
+        const Signed = signHex(key, to)
+        if (!success) throw new Error('Rejected ' + key.secret)
+        return { to, headers: { Signed } }
+      },
+    })
+    const exchange = createExchange(pretend({ account }), {
+      network: net.network,
+    })
+    const prepare = spyOn(hmac, 'create')
+    try {
+      const mine = exchange.connect({ key })
+      const pending = mine.balances()
+      await started.promise
+      mine.close()
+      resume.resolve()
+      if (success) expect(await pending).toEqual([])
+      else
+        await expect(pending).rejects.toMatchObject({
+          kind: 'key',
+          unsent: true,
+        })
+      expect(net.sent).toHaveLength(success ? 1 : 0)
+      expect(prepare).toHaveBeenCalledTimes(1)
+      signHex(key, 'a separate account')
+      expect(prepare).toHaveBeenCalledTimes(2)
+    } finally {
+      prepare.mockRestore()
+      exchange.close()
+      forgetKey(key)
+    }
+  },
+)
+
 it('retires prepared keys on a change of signer, secret or owner', () => {
   const key = { secret: 'example' }
   const prepare = spyOn(hmac, 'create')

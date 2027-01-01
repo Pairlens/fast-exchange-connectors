@@ -78,9 +78,12 @@ class Channel extends Set<Listener> {
   }
 }
 
-type Say = (
-  frame: (number: number, badge: Badge) => string,
-  withinMs: number,
+type Request = (
+  exchange: string,
+  number: number,
+  pending: Map<number, Said>,
+  socket: Socket,
+  badge: () => Badge,
 ) => Promise<unknown>
 
 type Said = {
@@ -92,7 +95,7 @@ type Said = {
 export type TopicPool = {
   listen: (topic: Topic, listener: Listener) => () => void
   /** One request, sent once. A lost answer never causes a second send. */
-  say: Say
+  request: (send: Request) => Promise<unknown>
   /** Ask again after a gap in a book. */
   again: (topic: Topic) => void
   restart: () => void
@@ -407,59 +410,8 @@ export function createPool(opts: PoolOptions): TopicPool {
           socket.idle()
         }
       },
-      say(frame, withinMs) {
-        const number = nextNumber++
-        return new Promise((resolve, reject) => {
-          let sent = false
-          const over = () => {
-            clearTimeout(timer)
-            pending.delete(number)
-            socket.idle()
-          }
-          const call: Said = {
-            send() {
-              if (sent || !socket.ready) return
-              try {
-                const text = frame(number, badge)
-                // A custom transport may reply or drop inline. Once send is
-                // called the outcome is uncertain even if that call throws.
-                sent = true
-                socket.send(text)
-              } catch {
-                call.fail(
-                  new ExchangeError(
-                    'network',
-                    exchange,
-                    'The request could not be sent',
-                  ),
-                )
-              }
-            },
-            answer(value) {
-              if (!sent) return
-              over()
-              resolve(value)
-            },
-            fail(error) {
-              over()
-              reject(sent ? error : unsent(error))
-            },
-          }
-          const timer = setTimeout(
-            () =>
-              call.fail(
-                new ExchangeError(
-                  'network',
-                  exchange,
-                  'The exchange did not answer in time',
-                ),
-              ),
-            withinMs,
-          )
-          pending.set(number, call)
-          if (socket.ready) call.send()
-          else void socket.start()
-        })
+      request(send) {
+        return send(exchange, nextNumber++, pending, socket, () => badge)
       },
       again(topic) {
         if (!socket.ready) return
@@ -493,9 +445,9 @@ export function createPool(opts: PoolOptions): TopicPool {
         open()
       return wire.listen(topic, listener)
     },
-    say(frame, withinMs) {
+    request(send) {
       if (closed) return Promise.reject(isClosed())
-      return (wires[0] ?? open()).say(frame, withinMs)
+      return (wires[0] ?? open()).request(send)
     },
     again(topic) {
       homes.get(topic.name)?.again(topic)
@@ -514,6 +466,69 @@ export function createPool(opts: PoolOptions): TopicPool {
 
 const isAboutKey = (error: unknown): error is ExchangeError =>
   isExchangeError(error) && (error.kind === 'key' || error.kind === 'needs-app')
+
+/** Only an account that asks on its socket needs a pending request.
+ * Its badge is the one in effect at send time, after login. */
+export function sayOn(
+  pool: TopicPool,
+  frame: (number: number, badge: Badge) => string,
+  withinMs: number,
+): Promise<unknown> {
+  return pool.request(
+    (exchange, number, pending, socket, badge) =>
+      new Promise((resolve, reject) => {
+        let sent = false
+        const over = () => {
+          clearTimeout(timer)
+          pending.delete(number)
+          socket.idle()
+        }
+        const call: Said = {
+          send() {
+            if (sent || !socket.ready) return
+            try {
+              const text = frame(number, badge())
+              // A custom transport may reply or drop inline. Once send is
+              // called the outcome is uncertain even if that call throws.
+              sent = true
+              socket.send(text)
+            } catch {
+              call.fail(
+                new ExchangeError(
+                  'network',
+                  exchange,
+                  'The request could not be sent',
+                ),
+              )
+            }
+          },
+          answer(value) {
+            if (!sent) return
+            over()
+            resolve(value)
+          },
+          fail(error) {
+            over()
+            reject(sent ? error : unsent(error))
+          },
+        }
+        const timer = setTimeout(
+          () =>
+            call.fail(
+              new ExchangeError(
+                'network',
+                exchange,
+                'The exchange did not answer in time',
+              ),
+            ),
+          withinMs,
+        )
+        pending.set(number, call)
+        if (socket.ready) call.send()
+        else void socket.start()
+      }),
+  )
+}
 
 const unsent = (error: ExchangeError): ExchangeError =>
   new ExchangeError(error.kind, error.exchange, error.message, {

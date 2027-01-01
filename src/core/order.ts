@@ -53,11 +53,34 @@ function above0(text: unknown, what: string): Decimal {
   return read
 }
 
+// A canonical amount at a decimal tick already fits if it has no
+// more fractional places than the tick. Other rules need exact arithmetic.
+const TICK = /^0\.0*1$/
+const WHOLE = /^[1-9]\d*$/
+const FRACTION = /^(?:0|[1-9]\d*)\.\d*[1-9]$/
+function fitsTick(text: unknown, tick: string): text is string {
+  return (
+    typeof text === 'string' &&
+    TICK.test(tick) &&
+    (WHOLE.test(text) ||
+      (FRACTION.test(text) && text.length - text.indexOf('.') < tick.length))
+  )
+}
+
 function priceOf(text: unknown, what: string, market: Market): string {
+  const { step, ladder, decimals, figures, below } = market.price
+  if (
+    step &&
+    !ladder &&
+    decimals === undefined &&
+    figures === undefined &&
+    below === undefined &&
+    fitsTick(text, step)
+  )
+    return text
   const price = above0(text, what)
   if (!isPrice(price, market.price)) {
     const message = `${what} of ${text} does not fit ${market.id}, `
-    const { below } = market.price
     if (below !== undefined && compare(price, decimal(below)) >= 0) {
       no(message + `where every price is below ${below}`)
     }
@@ -74,12 +97,15 @@ function sizeOf(size: Order['size'], market: Market): string {
   if ('money' in size) {
     return writeDecimal(above0(size.money, 'The size'))
   }
-  const step = decimal(market.size.step)
+  const tick = market.size.step
   const inCoins = 'coins' in size
   if (!inCoins && !('contracts' in size)) no(`No size comes in ${units[0]}`)
-  const asked = above0(inCoins ? size.coins : size.contracts, 'The size')
-  const per =
-    inCoins && market.contractSize !== 1 ? decimal(market.contractSize) : null
+  const text = inCoins ? size.coins : size.contracts
+  const convert = inCoins && market.contractSize !== 1
+  if (!convert && fitsTick(text, tick)) return text
+  const step = decimal(tick)
+  const asked = above0(text, 'The size')
+  const per = convert ? decimal(market.contractSize) : null
   const smallest = per ? multiply(step, per) : step
   if (!isMultiple(asked, smallest)) {
     no(

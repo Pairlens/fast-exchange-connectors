@@ -18,6 +18,7 @@
  *   thousand candles, is refused.
  */
 
+import { worstFromBook, notPassed } from '../core/order'
 import { withAccount } from '../core/connect'
 import { level } from '../core/rows'
 import { TIMEFRAME_MS } from '../format'
@@ -165,16 +166,16 @@ const changeOf = (last: number, before: number) =>
   before > 0 ? (last / before - 1) * 100 : null
 
 function ticker(raw: HtxTicker): Partial<Ticker> {
-  const last = Number(raw.last)
+  const last = +raw.last
   return {
     last,
     bid: above0(raw.bidPx),
     ask: above0(raw.askPx),
     high24h: above0(raw.high24h),
     low24h: above0(raw.low24h),
-    change24h: changeOf(last, Number(raw.open24h)),
-    volume24h: Number(raw.vol24h),
-    quoteVolume24h: Number(raw.volCcy24h),
+    change24h: changeOf(last, +raw.open24h),
+    volume24h: +raw.vol24h,
+    quoteVolume24h: +raw.volCcy24h,
     ts: momentOf(raw.ts),
   }
 }
@@ -192,8 +193,8 @@ const day = (raw: HtxDay, bid: number, ask: number): Partial<Ticker> => ({
 
 const trade = (raw: HtxTrade): Trade => ({
   id: raw.tradeId,
-  price: Number(raw.px),
-  size: Number(raw.sz),
+  price: +raw.px,
+  size: +raw.sz,
   side: raw.side,
   ts: momentOf(raw.ts),
 })
@@ -207,12 +208,12 @@ const oldTrade = (raw: HtxOldTrade): Trade => ({
 })
 
 const row = ([start, open, high, low, close, , volume]: HtxRow): Candle => ({
-  ts: Number(start) * 1_000,
-  open: Number(open),
-  high: Number(high),
-  low: Number(low),
-  close: Number(close),
-  volume: Number(volume),
+  ts: +start * 1_000,
+  open: +open,
+  high: +high,
+  low: +low,
+  close: +close,
+  volume: +volume,
 })
 
 const bar = (raw: HtxBar): Candle => ({
@@ -437,4 +438,5 @@ export const htx: ExchangeFile<ApiKey, never> = /* @__PURE__ */ withAccount(
       unified: newOwnSocket('private/business', htxUnifiedNews),
     },
   }),
+  { worstFromBook, notPassed },
 )

@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Juan Ignacio Molina Estrada
 // SPDX-License-Identifier: MIT
-// Builds `dist`: JavaScript modules and their declarations, one file for each
-// source file. So a bundler takes the exchanges an app uses and no others, and
-// every one of them shares one copy of the core.
+// Builds `dist`: one JavaScript module for each source file, and every
+// declaration reachable from the public entry points. A bundler picks just
+// the exchanges an app uses. They all share one copy of the core.
 
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -77,11 +77,14 @@ const IMPORTS = [
  */
 function completeImports() {
   const lost = []
+  const types = new Map()
   const files = fs
     .readdirSync(DIST, { recursive: true, encoding: 'utf8' })
     .filter((name) => /\.(js|d\.ts)$/.test(name))
     .map((name) => path.join(DIST, name))
   for (const file of files) {
+    const imports = []
+    if (file.endsWith('.d.ts')) types.set(path.resolve(file), imports)
     let code = fs.readFileSync(file, 'utf8')
     for (const pattern of IMPORTS) {
       code = code.replace(pattern, (_, keyword, gap, quote, spec) => {
@@ -90,7 +93,9 @@ function completeImports() {
           // A file with nothing but types has declarations only.
           return fs.existsSync(`${base}.js`) || fs.existsSync(`${base}.d.ts`)
         })
-        if (at === undefined) lost.push(`${file} -> ${spec}`)
+        if (at !== undefined)
+          imports.push(path.resolve(path.dirname(file), at + '.d.ts'))
+        else lost.push(`${file} -> ${spec}`)
         return `${keyword}${gap}${quote}${at ?? spec}.js${quote}`
       })
     }
@@ -125,7 +130,22 @@ function completeImports() {
     log(`imports that lead nowhere:\n  ${lost.join('\n  ')}`)
     process.exit(1)
   }
-  log(`${files.length} files in ${DIST}`)
+  // A private implementation often has no types in the public API.
+  // Follow declaration imports, including re-exports and import() types.
+  // The set also handles cycles. Leave all runtime modules in place.
+  const needed = new Set()
+  for (const entry of Object.values(require('../package.json').exports)) {
+    if (entry.types) needed.add(path.resolve(entry.types))
+  }
+  for (const file of needed) {
+    const imports = types.get(file)
+    if (!imports) throw Error('Missing declaration for ' + file)
+    for (const dependency of imports) needed.add(dependency)
+  }
+  for (const file of types.keys()) {
+    if (!needed.has(file)) fs.unlinkSync(file)
+  }
+  log(`${files.length - types.size + needed.size} files in ${DIST}`)
 }
 
 fs.rmSync(DIST, { recursive: true, force: true })

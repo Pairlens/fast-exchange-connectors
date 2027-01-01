@@ -20,6 +20,7 @@
  */
 
 import { level, spot } from '../core/rows'
+import { worstFromBook } from '../core/order'
 import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import { gateAccount, gateAccountNews } from './gate-account'
@@ -356,4 +357,5 @@ export const gatePrices: PriceFile = {
 export const gate: ExchangeFile<ApiKey, 'code'> = /* @__PURE__ */ withAccount(
   gatePrices,
   () => ({ account: gateAccount, sockets: { all: socket(gateAccountNews) } }),
+  { worstFromBook },
 )

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, describe, expect, it } from 'bun:test'
-import { createPool } from '../core/pool'
+import { createPool, sayOn } from '../core/pool'
 import { FakeNet, plainSocket, until, wait } from './pretend'
 import type { PoolOptions, TopicPool } from '../core/pool'
 
@@ -35,7 +35,7 @@ describe('requests over a shared socket', () => {
         net.sockets.every((socket) => socket.sent.length),
     )
     const [first, second] = net.sockets
-    const reply = pool.say(request, 2000)
+    const reply = sayOn(pool, request, 2000)
     const answers = Number(first.sent.at(-1))
     expect(answers).toBeGreaterThan(0)
     second.says({ answers, said: 'wrong' })
@@ -47,11 +47,11 @@ describe('requests over a shared socket', () => {
 
   it('does not send a lost request twice or fail one placed after the disconnect', async () => {
     const { net, pool } = start()
-    const first = pool.say(request, 3000).catch((error) => error)
+    const first = sayOn(pool, request, 3000).catch((error) => error)
     await until(() => net.sockets[0]?.sent.length === 1)
     const old = net.socket
     old.drops()
-    const fresh = pool.say(request, 3000).catch((error) => error)
+    const fresh = sayOn(pool, request, 3000).catch((error) => error)
     expect(await first).toMatchObject({ kind: 'network', unsent: false })
     await until(() => net.sockets[1]?.sent.length === 1)
     expect(net.socket.sent).toHaveLength(1)
@@ -61,7 +61,7 @@ describe('requests over a shared socket', () => {
     net.socket.says({ answers, said: 'new' })
     expect(await fresh).toBe('new')
     // Dropping again before the first retry was due still reports the loss.
-    const next = pool.say(request, 3000).catch((error) => error)
+    const next = sayOn(pool, request, 3000).catch((error) => error)
     net.socket.drops()
     await wait(0)
     expect(
@@ -85,8 +85,8 @@ describe('requests over a shared socket', () => {
         }),
       },
     })
-    expect(await pool.say(request, 2000)).toBe(sent[0])
-    expect(await pool.say(request, 2000)).toBe(sent[1])
+    expect(await sayOn(pool, request, 2000)).toBe(sent[0])
+    expect(await sayOn(pool, request, 2000)).toBe(sent[1])
     expect(sent).toHaveLength(2)
   })
 
@@ -104,8 +104,8 @@ describe('requests over a shared socket', () => {
         }),
       },
     })
-    const first = pool.say(request, 2000).catch((error) => error)
-    const second = pool.say(request, 2000).catch((error) => error)
+    const first = sayOn(pool, request, 2000).catch((error) => error)
+    const second = sayOn(pool, request, 2000).catch((error) => error)
     expect(await first).toMatchObject({ kind: 'network', unsent: false })
     expect(await second).toMatchObject({ kind: 'network', unsent: true })
     expect(sent).toHaveLength(1)
@@ -129,7 +129,7 @@ describe('requests over a shared socket', () => {
         },
       },
     })
-    expect(await pool.say(request, 300)).toBe('ok')
+    expect(await sayOn(pool, request, 300)).toBe('ok')
   })
 
   it('never counts an early welcome as an answer to a later login', async () => {
@@ -156,7 +156,7 @@ describe('requests over a shared socket', () => {
         },
       },
     })
-    const reply = pool.say(request, 2000)
+    const reply = sayOn(pool, request, 2000)
     await until(() => sent.length > 0)
     expect(sent).toEqual(['login'])
     ready()
@@ -165,11 +165,11 @@ describe('requests over a shared socket', () => {
 
   it('cannot be answered before login or after its timeout', async () => {
     const { net, pool } = start({ signIn: () => 'login' })
-    const prompt = pool.say(request, 40).catch((error) => error)
+    const prompt = sayOn(pool, request, 40).catch((error) => error)
     await until(() => net.sockets[0]?.sent.length === 1)
     net.socket.says({ answers: 1001, said: 'early' })
     expect(await prompt).toMatchObject({ kind: 'network', unsent: true })
-    const after = pool.say(request, 2000)
+    const after = sayOn(pool, request, 2000)
     net.socket.says('ready')
     await until(() => net.socket.sent.length > 1)
     expect(net.socket.sent).toEqual(['login', '1002'])
@@ -192,14 +192,16 @@ describe('requests over a shared socket', () => {
         }),
       },
     })
-    const build = await pool
-      .say(() => {
+    const build = await sayOn(
+      pool,
+      () => {
         throw Error('private data')
-      }, 2000)
-      .catch((error) => error)
+      },
+      2000,
+    ).catch((error) => error)
     expect(build).toMatchObject({ unsent: true })
     expect(String(build)).not.toContain('private data')
-    const send = await pool.say(request, 2000).catch((error) => error)
+    const send = await sayOn(pool, request, 2000).catch((error) => error)
     expect(send).toMatchObject({ kind: 'network', unsent: false })
     expect(String(send)).not.toContain('private data')
   })

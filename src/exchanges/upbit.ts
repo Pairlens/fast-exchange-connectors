@@ -19,6 +19,7 @@
  *   whole question for a currency that this one of its exchanges does not have.
  */
 
+import { worstFromBook } from '../core/order'
 import { withAccount } from '../core/connect'
 import { upbitAccount } from './upbit-account'
 import { upbitHost } from './upbit-hosts'
@@ -354,4 +355,5 @@ export const upbitPrices: PriceFile = {
 export const upbit: ExchangeFile<ApiKey, never> = /* @__PURE__ */ withAccount(
   upbitPrices,
   () => ({ account: upbitAccount }),
+  { worstFromBook },
 )

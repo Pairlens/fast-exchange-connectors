@@ -6,7 +6,7 @@
  * happened and not like some exchange's manual.
  */
 
-import { withAccount } from '../core/connect'
+import { withAccount } from '../index'
 import type {
   AccountFile,
   Asks,

@@ -173,8 +173,8 @@ const candle = ([at, low, high, open, close, volume]: RawCandle): Candle => ({
 
 const trade = (raw: RawTrade): Trade => ({
   id: String(raw.trade_id),
-  price: Number(raw.price),
-  size: Number(raw.size),
+  price: +raw.price,
+  size: +raw.size,
   side: raw.side === 'buy' ? 'sell' : 'buy',
   ts: Date.parse(raw.time),
 })
@@ -185,11 +185,11 @@ const change = (last: number, open: number): number | null =>
 /** A day of a book, with no word of what waits in it. */
 type Day = Record<'open' | 'high' | 'low' | 'last' | 'volume', string>
 const day = (raw: Day): Partial<Ticker> => ({
-  last: Number(raw.last),
-  high24h: Number(raw.high),
-  low24h: Number(raw.low),
-  volume24h: Number(raw.volume),
-  change24h: change(Number(raw.last), Number(raw.open)),
+  last: +raw.last,
+  high24h: +raw.high,
+  low24h: +raw.low,
+  volume24h: +raw.volume,
+  change24h: change(+raw.last, +raw.open),
 })
 
 /** Its channels by what we call them. */
@@ -227,18 +227,18 @@ function read(said: any): Array<News> {
   const id: string = said.product_id
   switch (said.type) {
     case 'ticker': {
-      const last = Number(said.price)
+      const last = +said.price
       return [
         {
           on: `ticker:${id}`,
           ticker: {
             last,
-            bid: Number(said.best_bid),
-            ask: Number(said.best_ask),
-            high24h: Number(said.high_24h),
-            low24h: Number(said.low_24h),
-            volume24h: Number(said.volume_24h),
-            change24h: change(last, Number(said.open_24h)),
+            bid: +said.best_bid,
+            ask: +said.best_ask,
+            high24h: +said.high_24h,
+            low24h: +said.low_24h,
+            volume24h: +said.volume_24h,
+            change24h: change(last, +said.open_24h),
             ts: Date.parse(said.time),
           },
         },
@@ -262,7 +262,7 @@ function read(said: any): Array<News> {
       const asks: Array<Level> = []
       for (const [which, price, size] of said.changes) {
         const side = which === 'buy' ? bids : which === 'sell' ? asks : null
-        side?.push([Number(price), Number(size)])
+        side?.push([+price, +size])
       }
       return [
         { on: `book:${id}`, book: { bids, asks, ts: Date.parse(said.time) } },

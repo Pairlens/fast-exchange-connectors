@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Juan Ignacio Molina Estrada
 // SPDX-License-Identifier: MIT
 export { createExchange, createMarketReader } from './core/exchange'
-export { withAccount } from './core/connect'
+export { withAllTools as withAccount } from './core/connect'
 export { webNetwork } from './network'
 export { contractsInCoins, fitPrice, fitSize } from './fit'
 export { ExchangeError, isExchangeError, isTemporary } from './errors'

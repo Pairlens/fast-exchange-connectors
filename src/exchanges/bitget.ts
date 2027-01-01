@@ -19,6 +19,7 @@
  */
 
 import { spot, candle as row, level } from '../core/rows'
+import { worstFromBook, notPassed } from '../core/order'
 import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import { bitgetAccount, bitgetAccountNews } from './bitget-account'
@@ -336,10 +337,14 @@ export const bitgetPrices: PriceFile = {
 }
 
 export const bitget: ExchangeFile<ApiKey | 'passphrase', 'code'> =
-  /* @__PURE__ */ withAccount(bitgetPrices, () => ({
-    account: bitgetAccount,
-    sockets: {
-      classic: ownSocket('v2', bitgetAccountNews),
-      unified: ownSocket('v3', bitgetUnifiedNews),
-    },
-  }))
+  /* @__PURE__ */ withAccount(
+    bitgetPrices,
+    () => ({
+      account: bitgetAccount,
+      sockets: {
+        classic: ownSocket('v2', bitgetAccountNews),
+        unified: ownSocket('v3', bitgetUnifiedNews),
+      },
+    }),
+    { worstFromBook, notPassed },
+  )

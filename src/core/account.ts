@@ -25,11 +25,11 @@ import {
 } from './order-keeper'
 import {
   UnclearOrder,
-  notPassed,
+  type notPassed,
   readOrder,
   shapeOf,
-  walk,
-  worstFromBook,
+  type walk,
+  type worstFromBook,
   worstShareOf,
 } from './order'
 import { orComplain, tell, turnOf } from './hears'
@@ -62,7 +62,7 @@ import type {
 } from '../types'
 import type { Asker, Signer } from './asker'
 import type { MarketLike, Stop } from './exchange'
-import type { LineState, TopicPool } from './pool'
+import { sayOn, type LineState, type TopicPool } from './pool'
 import type { Hear, HearState, StreamState } from './watch'
 
 export type OrderAnswer =
@@ -150,6 +150,7 @@ export type Account = {
 }
 
 export type AccountDeps = {
+  tools?: AccountTools
   host: Pick<
     Host,
     | 'kinds'
@@ -219,58 +220,49 @@ const refused = (error: ExchangeError) => ({ state: 'refused' as const, error })
 const idsOf = (all: Array<{ marketId: string }>) =>
   all.map(({ marketId }) => marketId)
 
-export function createAccount(deps: AccountDeps): Account {
-  const { file, key, where, host, mode } = deps
+/**
+ * The parts a built-in account file can leave behind. A custom file gets
+ * all of them, since only its author knows which questions it can ask.
+ */
+export type AccountTools = {
+  notPassed?: typeof notPassed
+  worstFromBook?: typeof worstFromBook
+  walk?: typeof walk
+  say?: typeof say
+  look?: typeof look
+}
+
+export async function say<T>(deps: AccountDeps, what: Say<T>): Promise<T> {
+  const { trouble, unreadable, file: exchange } = deps.host
+  const { name } = exchange
+  const { socket, frame, orElse, read } = what
+  const answer = await sayOn(deps.pool({ socket }), frame, ANSWER_MS)
+  const no = exchange.refusal?.(200, answer)
+  if (no) {
+    const { kind, said, retryAfterMs } = no
+    const other = said === undefined ? null : orElse?.(said)
+    if (other) return other.answer
+    throw trouble(kind, sentence(name, kind), { said, retryAfterMs })
+  }
+  try {
+    return read(answer)
+  } catch (cause) {
+    throw unreadable(cause)
+  }
+}
+
+export function look<T>(
+  deps: AccountDeps,
+  what: Look<T>,
+  queue: Map<string, Promise<void>>,
+): Promise<T> {
   const {
     trouble,
     unreadable,
-    find,
-    named,
-    broken: asBroken,
-    kinds,
-    onError,
-    file: exchange,
-  } = host
-  const name = exchange.name
-  const isAskedEach = exchange.outcomes !== undefined
-  const ownId = (id: string): string => file.ownId(id, where.broker)
-  // The client id, the spelling used on the wire and the exchange's order
-  // number can all be different. An account that only reads needs none of these.
-  let given: Recent | undefined
-  let numbers: Recent | undefined
-  let ours: Recent | undefined
-  function nameOf({
-    id,
-    ownId,
-  }: Pick<OrderNews, 'id' | 'ownId'>): string | null {
-    const own = ownId ?? ours?.get(id)
-    return own === undefined ? null : (given?.get(own) ?? own)
-  }
-  /** What stands for `place` when nothing may be placed. */
-  const tryOut = mode === 'paper' ? file.tryOut : undefined
-  let closed = false
-  function closedError() {
-    return trouble('closed', 'This account was closed')
-  }
-
-  const say = async <T>(what: Say<T>): Promise<T> => {
-    const { socket, frame, orElse, read } = what
-    const answer = await deps.pool({ socket }).say(frame, ANSWER_MS)
-    const no = exchange.refusal?.(200, answer)
-    if (no) {
-      const { kind, said, retryAfterMs } = no
-      const other = said === undefined ? null : orElse?.(said)
-      if (other) return other.answer
-      throw trouble(kind, sentence(name, kind), { said, retryAfterMs })
-    }
-    try {
-      return read(answer)
-    } catch (cause) {
-      throw unreadable(cause)
-    }
-  }
-
-  const lookUntil = async <T>({ topic, read }: Look<T>): Promise<T> => {
+    file: { name },
+  } = deps.host
+  const lookUntil = async (): Promise<T> => {
+    const { topic, read } = what
     let timer: ReturnType<typeof setTimeout> | undefined
     let leave: Stop | undefined
     try {
@@ -304,30 +296,60 @@ export function createAccount(deps: AccountDeps): Account {
     }
   }
 
-  /** The last look at each topic. The next one asks for it anew. */
-  let looks: Map<string, Promise<void>> | undefined
+  const { name: on } = what.topic
+  const mine = (queue.get(on) ?? Promise.resolve()).then(lookUntil)
+  // Keep only the queue while it is in use, never its last answer.
+  const done = () => {
+    if (queue.get(on) === tail) queue.delete(on)
+  }
+  const tail = mine.then(done, done)
+  queue.set(on, tail)
+  return mine
+}
 
-  const look = <T>(what: Look<T>): Promise<T> => {
-    const { name: on } = what.topic
-    const queue = (looks ??= new Map())
-    const mine = (queue.get(on) ?? Promise.resolve()).then(() =>
-      lookUntil(what),
-    )
-    // Keep only the queue while it is in use, never its last answer.
-    const done = () => {
-      if (queue.get(on) === tail) queue.delete(on)
-    }
-    const tail = mine.then(done, done)
-    queue.set(on, tail)
-    return mine
+export function createAccount(deps: AccountDeps): Account {
+  const { file, key, where, host, mode, tools = {} } = deps
+  const {
+    trouble,
+    unreadable,
+    find,
+    named,
+    broken: asBroken,
+    kinds,
+    onError,
+    file: exchange,
+  } = host
+  const name = exchange.name
+  const isAskedEach = exchange.outcomes !== undefined
+  const ownId = (id: string): string => file.ownId(id, where.broker)
+  // The client id, the spelling used on the wire and the exchange's order
+  // number can all be different. An account that only reads needs none of these.
+  let given: Recent | undefined
+  let numbers: Recent | undefined
+  let ours: Recent | undefined
+  function nameOf({
+    id,
+    ownId,
+  }: Pick<OrderNews, 'id' | 'ownId'>): string | null {
+    const own = ownId ?? ours?.get(id)
+    return own === undefined ? null : (given?.get(own) ?? own)
+  }
+  /** What stands for `place` when nothing may be placed. */
+  const tryOut = mode === 'paper' ? file.tryOut : undefined
+  let closed = false
+  function closedError() {
+    return trouble('closed', 'This account was closed')
   }
 
+  /** The last look at each topic. The next one asks for it anew. */
+  let looks: Map<string, Promise<void>> | undefined
   const ask = <T>(question: Question<T> | Look<T>): Promise<T> => {
     if (closed) {
       return Promise.reject(closedError())
     }
-    if ('frame' in question) return say(question)
-    if ('topic' in question) return look(question)
+    if ('frame' in question) return tools.say!(deps, question)
+    if ('topic' in question)
+      return tools.look!(deps, question, (looks ??= new Map()))
     return deps.ask(question, question.signed ? deps.sign : undefined)
   }
 
@@ -498,7 +520,7 @@ export function createAccount(deps: AccountDeps): Account {
       }
       const { market, trigger, type } = out
       if (trigger && file.triggersByPrice) {
-        notPassed(out, trigger, await deps.book(market))
+        tools.notPassed!(out, trigger, await deps.book(market))
       }
       // An order that cannot leave has changed nothing until here.
       if (order.leverage !== undefined) {
@@ -509,12 +531,12 @@ export function createAccount(deps: AccountDeps): Account {
       if (type === 'market') {
         if (file.walksBook && !trigger) {
           const book = await deps.book(market, Infinity)
-          Object.assign(out, walk(book, out, file.walksBook))
+          Object.assign(out, tools.walk!(book, out, file.walksBook))
         } else if (out.price === null && file.worstPrice) {
           const worst = worstShareOf(file, shapeOf(out))
           if (worst) {
             const share = worst.market
-            out.price = worstFromBook(
+            out.price = tools.worstFromBook!(
               await deps.book(market),
               out.side,
               typeof share === 'number' ? share : share(market),

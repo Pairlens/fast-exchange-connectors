@@ -29,7 +29,7 @@ const SEND_AGAIN_MS = [20, 100, 400]
 /** With `leaves` it says where to only when its turn has come. */
 type Leaving = Ask<unknown> & { leaves?: () => string }
 
-export type Signer = (ask: Ask<unknown>) => Promise<Signature>
+export type Signer = (ask: Ask<unknown>) => Signature | Promise<Signature>
 
 export type Asker = <T>(ask: Ask<T>, sign?: Signer) => Promise<T>
 
@@ -116,9 +116,15 @@ export function createAsker(options: AskerOptions): Asker {
     if (ask.urgent) budget.spend(ask.weight)
     else await budget.acquire(ask.weight, ask.canWait)
     // Signed now and not before the wait: a signature has a moment in it.
-    const sent = sign ? { ...ask, ...(await sign(ask)) } : ask
-    const { headers, body } = sent
-    const to = !sign && ask.leaves ? ask.leaves() : sent.to
+    let { to, headers, body } = ask
+    if (sign) {
+      const result = sign(ask)
+      const signed = 'then' in result ? await result : result
+      // Omitted fields keep their original value. Explicit undefined clears it.
+      to = signed.to
+      if (Object.hasOwn(signed, 'headers')) headers = signed.headers
+      if (Object.hasOwn(signed, 'body')) body = signed.body
+    } else if (ask.leaves) to = ask.leaves()
     const url = to.startsWith('/') ? from + to : to
     const all = { ...file.headers?.(where), ...headers }
     if (sign && !Object.values(all).every((value) => FITS_HEADER.test(value))) {

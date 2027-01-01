@@ -20,6 +20,7 @@
  */
 
 import { spot, level } from '../core/rows'
+import { say } from '../core/account'
 import { withAccount } from '../core/connect'
 import { cryptocomAccount, cryptocomAccountSocket } from './cryptocom-account'
 import { above0, homeOf, refusal, socket } from './cryptocom-shared'
@@ -270,7 +271,11 @@ export const cryptocomPrices: PriceFile = {
 }
 
 export const cryptocom: ExchangeFile<ApiKey, 'code'> =
-  /* @__PURE__ */ withAccount(cryptocomPrices, () => ({
-    account: cryptocomAccount,
-    sockets: { account: cryptocomAccountSocket },
-  }))
+  /* @__PURE__ */ withAccount(
+    cryptocomPrices,
+    () => ({
+      account: cryptocomAccount,
+      sockets: { account: cryptocomAccountSocket },
+    }),
+    { say },
+  )

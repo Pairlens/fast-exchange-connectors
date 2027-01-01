@@ -140,6 +140,68 @@ describe('an order', () => {
     expect(new Set(signed).size).toBe(3)
   })
 
+  it('keeps exact decimal ticks and normalizes other spellings before sending', async () => {
+    const { account, net, placed } = start()
+    const spot = market('X', { price: { step: '0.01' } })
+    net.answer('/place', { id: '77' })
+    for (const [coins, price] of [
+      ['0.001', '13'],
+      ['000.00100', '1300e-2'],
+      [' 1e-3 ', '13.00'],
+      ['9007199254740993.123', '9007199254740993.01'],
+    ]) {
+      const order = limit({ market: spot, size: { coins }, price })
+      expect(await account.checkOrder(order)).toBeNull()
+      expect(await why(account, order)).toBe('accepted')
+    }
+    const normalized = { size: '0.001', price: '13' }
+    expect(placed().map(({ size, price }) => ({ size, price }))).toEqual([
+      normalized,
+      normalized,
+      normalized,
+      { size: '9007199254740993.123', price: '9007199254740993.01' },
+    ])
+  })
+
+  it('still checks every size and price rule before dispatch', async () => {
+    const { account, placed } = start()
+    const spot = market('X', { price: { step: '0.01' } })
+    for (const coins of [
+      '0',
+      '0.000',
+      '1.0001',
+      '1.1.1',
+      '-0.1',
+      '0.1e-3',
+      '+1',
+      '1x',
+      1,
+    ]) {
+      const order = limit({ market: spot, size: { coins } })
+      expect(await account.checkOrder(order)).not.toBeNull()
+      expect(await account.placeOrder(order)).toMatchObject({
+        state: 'refused',
+      })
+    }
+    for (const rule of [
+      { decimals: 1 },
+      { figures: 2 },
+      { below: '10.01' },
+      { ladder: [{ from: '10', step: '0.5' }] },
+      { step: '0.05' },
+    ]) {
+      const order = limit({
+        market: { ...spot, price: { ...spot.price, ...rule } },
+        price: '10.01',
+      })
+      expect(await account.checkOrder(order)).not.toBeNull()
+      expect(await account.placeOrder(order)).toMatchObject({
+        state: 'refused',
+      })
+    }
+    expect(placed()).toEqual([])
+  })
+
   it('keeps every place of a step finer than eighteen decimals', async () => {
     const { net, account, placed } = start()
     net.answer('/place', { id: '77' })
@@ -687,6 +749,54 @@ describe('a key', () => {
       'Not that word',
     )
     expect(net.asked).toEqual([])
+  })
+
+  it('retains omitted signing fields and clears explicit undefined fields', async () => {
+    const { account, net } = start({
+      place: () => ({
+        to: '/place',
+        signed: true,
+        urgent: true,
+        method: 'POST',
+        body: 'original',
+        headers: { Seen: 'before' },
+        read: () => ({ id: '77' }),
+      }),
+      sign: async (request) => {
+        await Promise.resolve()
+        request.headers = { Seen: 'after' }
+        request.body = 'changed'
+        return net.sent.length
+          ? { to: request.to, headers: undefined, body: undefined }
+          : { to: request.to }
+      },
+    })
+    net.answer('/place', {})
+    expect(await why(account, limit())).toBe('accepted')
+    expect(await why(account, limit())).toBe('accepted')
+    expect(net.sent[0]).toMatchObject({
+      body: 'original',
+      headers: { Seen: 'before' },
+    })
+    expect(net.sent[1].body).toBe('')
+    expect(net.sent[1].headers).toEqual({})
+  })
+
+  it('also hides the reason when signing fails asynchronously', async () => {
+    const { account, net } = start({
+      sign: async (_, { word }) => {
+        await Promise.resolve()
+        throw new Error('Rejected ' + word)
+      },
+    })
+    const answer = await account.placeOrder(limit())
+    expect(answer).toMatchObject({
+      state: 'refused',
+      error: { kind: 'key', unsent: true },
+    })
+    const error = answer.state === 'refused' ? answer.error : null
+    expect(String(error?.stack) + error?.cause).not.toContain('secret')
+    expect(net.sent).toEqual([])
   })
 
   it('is in no error', async () => {

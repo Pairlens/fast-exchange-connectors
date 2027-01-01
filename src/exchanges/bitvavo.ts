@@ -20,6 +20,7 @@
  */
 
 import { above0, spot, level, candle } from '../core/rows'
+import { say } from '../core/account'
 import { withAccount } from '../core/connect'
 import { bitvavoAccount, bitvavoAccountSocket } from './bitvavo-account'
 import { plain, refusal, says, socket } from './bitvavo-shared'
@@ -330,4 +331,5 @@ export const bitvavo: ExchangeFile<ApiKey, never> = /* @__PURE__ */ withAccount(
     account: bitvavoAccount,
     sockets: { account: bitvavoAccountSocket },
   }),
+  { say },
 )

@@ -10,7 +10,7 @@
 import { query } from '../core/query'
 import { above0, candle, level } from '../core/rows'
 import { plain } from '../core/decimal'
-import { hex, signSha256 } from '../core/hmac'
+import { signHex } from '../core/hmac'
 import { fitId } from '../core/own-id'
 import type {
   AccountFile,
@@ -263,10 +263,13 @@ export function signed(
   key: Key,
   at: number,
 ): Signature {
-  const [path, said = ''] = to.split('?')
-  const all = `${said}${said && '&'}recvWindow=${LATE_MS}&timestamp=${at}`
+  // The field formatter escapes question marks in values.
+  const start = to.indexOf('?') + 1
+  const join = !start ? '?' : start === to.length ? '' : '&'
+  const full = to + join + `recvWindow=${LATE_MS}&timestamp=${at}`
+  const tag = signHex(key, full.slice(start || to.length + 1))
   return {
-    to: `${path}?${all}&signature=${hex(signSha256(key, all))}`,
+    to: full + '&signature=' + tag,
     headers: whoAsks(key, headers),
   }
 }

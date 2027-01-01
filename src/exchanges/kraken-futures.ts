@@ -15,6 +15,7 @@
  * - No web page may read its answers.
  */
 
+import { say, look } from '../core/account'
 import { withAccount } from '../core/connect'
 import {
   krakenFuturesAccount,
@@ -343,7 +344,11 @@ export const krakenFuturesPrices: PriceFile = {
 }
 
 export const krakenFutures: ExchangeFile<ApiKey, never> =
-  /* @__PURE__ */ withAccount(krakenFuturesPrices, () => ({
-    account: krakenFuturesAccount,
-    sockets: krakenFuturesSockets,
-  }))
+  /* @__PURE__ */ withAccount(
+    krakenFuturesPrices,
+    () => ({
+      account: krakenFuturesAccount,
+      sockets: krakenFuturesSockets,
+    }),
+    { say, look },
+  )

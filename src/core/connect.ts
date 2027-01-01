@@ -10,7 +10,8 @@
  */
 
 import { isExchangeError } from '../errors'
-import { createAccount } from './account'
+import { walk, worstFromBook, notPassed } from './order'
+import { createAccount, say, look, type AccountTools } from './account'
 import { askAll, inTurn } from './asker'
 import { forgetKey } from './hmac'
 import { createLater } from './later'
@@ -20,6 +21,7 @@ import type {
   AccountFile,
   Ask,
   ExchangeFile,
+  Signature,
   SocketRule,
   Topic,
   Where,
@@ -68,12 +70,10 @@ export type OpenAccount = (
   onClose: () => void,
 ) => Account
 
-export const openAccount: OpenAccount = (
-  host,
-  rules,
-  { key: given, region },
-  onClose,
-) => {
+const openAccount: (
+  tools: AccountTools,
+  ...args: Parameters<OpenAccount>
+) => Account = (tools, host, rules, { key: given, region }, onClose) => {
   const { file, network, where, ask, trouble, unreadable } = host
   const checked = (one: Key): Key => {
     const missing = rules.keyFields.find((field) => !one[field])
@@ -95,18 +95,25 @@ export const openAccount: OpenAccount = (
   // Without the reason, which could have the key in it.
   const cannotSign = () =>
     trouble('key', `This key for ${file.name} cannot sign`, { unsent: true })
-  const sign: Signer = async (question) => {
+  const finishSign = (signed?: Signature): Signature => {
+    // An earlier request can still be waiting for its budget at close.
+    if (closed) forgetKey(key)
+    if (!signed) throw cannotSign()
+    return signed
+  }
+  const failSign = () => finishSign()
+  const sign: Signer = (question) => {
     const barred = network.isWebPage && rules.needsApp?.(home)
     if (barred) {
       throw trouble('needs-app', `${file.name} lets no web page into ${barred}`)
     }
     try {
-      return await rules.sign(question, key, moment(), home)
+      const sent = rules.sign(question, key, moment(), home)
+      return 'then' in sent
+        ? Promise.resolve(sent).then(finishSign, failSign)
+        : finishSign(sent)
     } catch {
-      throw cannotSign()
-    } finally {
-      // An earlier request can still be waiting for its budget at close.
-      if (closed) forgetKey(key)
+      return failSign()
     }
   }
   const signIn = (rule: SocketRule): string => {
@@ -150,6 +157,7 @@ export const openAccount: OpenAccount = (
       throw trouble('refused', `${file.name} takes no paper order from here`)
     }
     return createAccount({
+      tools,
       host,
       file: of,
       key,
@@ -222,11 +230,13 @@ export const withAccount = <
 >(
   prices: ExchangeFile<any, any>,
   accounts: () => WithAccount<KeyField, BrokerField>,
+  tools: AccountTools = {},
 ): ExchangeFile<KeyField, BrokerField> => {
   const { account, sockets, atPractice } = accounts()
+  const open = openAccount.bind(null, tools)
   const opened = (rules: AccountFile<KeyField, BrokerField>) => ({
     ...rules,
-    open: openAccount,
+    open,
   })
   return {
     ...prices,
@@ -242,3 +252,13 @@ export const withAccount = <
       : {}),
   }
 }
+
+/** A custom account file can use either kind of socket and all book checks. */
+export const withAllTools = <
+  KeyField extends string,
+  BrokerField extends string,
+>(
+  prices: ExchangeFile<any, any>,
+  accounts: () => WithAccount<KeyField, BrokerField>,
+): ExchangeFile<KeyField, BrokerField> =>
+  withAccount(prices, accounts, { say, look, walk, worstFromBook, notPassed })

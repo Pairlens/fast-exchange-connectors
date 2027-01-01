@@ -22,6 +22,7 @@
  *   and what somebody asks for a second time is not told again.
  */
 
+import { walk } from '../core/order'
 import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import { accountSocket, polymarketAccount } from './polymarket-account'
@@ -1009,7 +1010,11 @@ export const polymarketPrices: PriceFile = {
 }
 
 export const polymarket: ExchangeFile<'privateKey', 'code'> =
-  /* @__PURE__ */ withAccount(polymarketPrices, () => ({
-    account: polymarketAccount,
-    sockets: { account: accountSocket },
-  }))
+  /* @__PURE__ */ withAccount(
+    polymarketPrices,
+    () => ({
+      account: polymarketAccount,
+      sockets: { account: accountSocket },
+    }),
+    { walk },
+  )

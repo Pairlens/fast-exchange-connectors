@@ -22,6 +22,7 @@
  */
 
 import { spot, level } from '../core/rows'
+import { say } from '../core/account'
 import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import { krakenAccount, krakenAccountSocket } from './kraken-account'
@@ -218,4 +219,5 @@ export const krakenPrices: PriceFile = {
 export const kraken: ExchangeFile<ApiKey, never> = /* @__PURE__ */ withAccount(
   krakenPrices,
   () => ({ account: krakenAccount, sockets: { account: krakenAccountSocket } }),
+  { say },
 )

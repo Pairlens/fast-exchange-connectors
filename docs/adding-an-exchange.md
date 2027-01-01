@@ -21,6 +21,18 @@ export const example: ExchangeFile<ApiKey, never> = /* @__PURE__ */ withAccount(
 
 A bundler then leaves the account, its signatures and all of the code for orders out of a page that takes `examplePrices`. That is half of what it would carry otherwise. It works for as long as nothing in the first part names anything that signs. Where prices and accounts come over the same connection (Gate), a socket in the second part takes the place of the one in the first. `prices-only.test.ts` looks into the bundle of every exchange.
 
+Custom adapters should import `withAccount` from the package root. It includes all order and socket operations. For an adapter shipped in this repository, the internal `withAccount` from `core/connect` takes a third argument so a bundler can drop unused operations. Include every helper the account can use, including on paper or with a different account type.
+
+| If the adapter uses             | Include                           |
+| ------------------------------- | --------------------------------- |
+| A socket request with a `frame` | `say` from `core/account`         |
+| A reply read from a `topic`     | `look` from `core/account`        |
+| `walksBook`                     | `walk` from `core/order`          |
+| `worstPrice`                    | `worstFromBook` from `core/order` |
+| `triggersByPrice`               | `notPassed` from `core/order`     |
+
+Kraken Futures uses `{ say, look }`. HTX uses `{ worstFromBook, notPassed }`. Keep tests that exercise those paths through the public account, since calling the message formatter alone skips this wiring.
+
 If you catch yourself keeping something in a variable of your file, stop. Either the core does it already, or the format is missing something, and then the format is what should grow.
 
 ## 1. Read the exchange's own documentation

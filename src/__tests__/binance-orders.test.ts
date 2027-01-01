@@ -753,6 +753,23 @@ describe('reading an order', () => {
 })
 
 describe('cancelling', () => {
+  it('keeps both identifiers in a spot cancellation inside the signature', async () => {
+    const { net, account } = start(binance)
+    net.answer('DELETE', {})
+    const market = { ...btc, id: '交易 ?/+&=USDT' }
+    const id = '9876543210123456789&symbol=other?#'
+    expect(await account.cancelOrder(market, { id })).toEqual({
+      state: 'cancelled',
+    })
+    const [query, signature] = new URL(net.sent[0].url).search
+      .slice(1)
+      .split('&signature=')
+    expect(partsOf(net.sent[0])[1]).toEqual({ symbol: market.id, orderId: id })
+    expect(signature).toBe(
+      createHmac('sha256', key.secret).update(query).digest('hex'),
+    )
+  })
+
   it('goes to the list the order is on', async () => {
     const { net, account } = start(binanceFutures)
     net

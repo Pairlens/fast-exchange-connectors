@@ -24,6 +24,7 @@
  */
 
 import { spot, level, candle } from '../core/rows'
+import { worstFromBook } from '../core/order'
 import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import { mexcAccount, mexcAccountSocket } from './mexc-account'
@@ -308,4 +309,5 @@ export const mexcPrices: PriceFile = {
 export const mexc: ExchangeFile<ApiKey, 'code'> = /* @__PURE__ */ withAccount(
   mexcPrices,
   () => ({ account: mexcAccount, sockets: { account: mexcAccountSocket } }),
+  { worstFromBook },
 )

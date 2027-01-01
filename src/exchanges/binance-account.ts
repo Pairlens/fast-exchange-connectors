@@ -19,7 +19,7 @@
  */
 
 import { decimal, divide, plus, writeDecimal } from '../core/decimal'
-import { hex, signSha256 } from '../core/hmac'
+import { signHex } from '../core/hmac'
 import {
   above0,
   named,
@@ -40,6 +40,7 @@ import type {
   News,
   OrderNews,
   OrderOut,
+  Placed,
   SocketRule,
   Trigger,
 } from '../format'
@@ -102,16 +103,15 @@ function triggerOf(type: string, at: string): Trigger | null {
 function placed(
   raw: Pick<BinanceOrder, 'executedQty' | 'cummulativeQuoteQty' | 'orderId'>,
 ) {
-  const size = decimal(raw.executedQty)
-  const averagePrice =
-    above0(raw.executedQty) && above0(raw.cummulativeQuoteQty)
-      ? writeDecimal(divide(decimal(raw.cummulativeQuoteQty), size, PLACES))
-      : null
-  return {
-    id: String(raw.orderId),
-    filled: writeDecimal(size),
-    ...(averagePrice ? { averagePrice } : {}),
+  const { executedQty, cummulativeQuoteQty, orderId } = raw
+  const size = decimal(executedQty)
+  const result: Placed = { id: String(orderId), filled: writeDecimal(size) }
+  if (above0(executedQty) && above0(cummulativeQuoteQty)) {
+    result.averagePrice = writeDecimal(
+      divide(decimal(cummulativeQuoteQty), size, PLACES),
+    )
   }
+  return result
 }
 
 /** What both ways of telling an order have in common. */
@@ -248,7 +248,7 @@ export const accountSocket: SocketRule = {
     return request(SIGN_IN, 'userDataStream.subscribe.signature', {
       apiKey: key.apiKey,
       timestamp: at,
-      signature: hex(signSha256(key, said)),
+      signature: signHex(key, said),
     })
   },
   // Being let in is listening already. The answer to this says that it works.
@@ -352,7 +352,12 @@ export const binanceAccount: AccountFile<ApiKey, 'code'> = {
     return act('POST', to, null, placed)
   },
   cancel: ({ id: symbol }, id) => [
-    act('DELETE', ORDER, { symbol, orderId: id }, () => {}),
+    act(
+      'DELETE',
+      ORDER + '?' + named(symbol) + '&orderId=' + encodeURIComponent(id),
+      null,
+      () => {},
+    ),
   ],
   order: ({ id: symbol }, which) => [
     own(

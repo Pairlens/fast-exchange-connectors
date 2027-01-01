@@ -3,24 +3,26 @@
 // Summarize one or more binance-orders.mjs runs. Keep the two schedules
 // separate. Negative branch_vs_best_pct means the branch took less time.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 
 const {
   positionals: files,
-  values: { quick, json, gate },
+  values: { quick, json, gate, consistent },
 } = parseArgs({
   allowPositionals: true,
   options: {
     quick: { type: 'boolean' },
     json: { type: 'boolean' },
     gate: { type: 'boolean' },
+    consistent: { type: 'boolean' },
   },
 })
 if (!files.length)
   throw Error(
-    'Usage: node summarize-orders.mjs [--quick] [--json] [--gate] run0.csv [run1.csv ...]',
+    'Usage: node summarize-orders.mjs [--quick] [--json] [--gate] [--consistent] run0.csv [run1.csv ...]',
   )
 
 const jobs = ['market', 'limit', 'cancel']
@@ -36,6 +38,8 @@ const stages = ['dispatch', 'done']
 const rounds = quick ? 1 : 12
 const count = quick ? 3 : 300
 const samples = new Map()
+const groupRotations = new Set()
+const seen = new Set()
 const rotations = new Map()
 const columns = 'job,client,round,position,index,dispatch_us,done_us'
 let schedule
@@ -43,7 +47,13 @@ let schedule
 // Check the complete rotating schedule. A missing, duplicated or swapped
 // request must not silently change the weight of a client or a round.
 function read(file) {
-  const [header, ...lines] = readFileSync(file, 'utf8').trimEnd().split(/\r?\n/)
+  const raw = readFileSync(file, 'utf8').trimEnd().replaceAll('\r\n', '\n')
+  if (consistent) {
+    const id = createHash('sha256').update(raw).digest('hex')
+    assert.ok(!seen.has(id), 'Duplicate run data in ' + file)
+    seen.add(id)
+  }
+  const [header, ...lines] = raw.split('\n')
   assert.ok(
     header === columns || header === columns + ',skew_ms',
     'Unexpected CSV columns',
@@ -59,6 +69,14 @@ function read(file) {
   const first = clients.indexOf(lines[0].split(',')[1])
   assert.equal(first % 2, quick ? 1 : 0, 'Unexpected first position')
   rotations.set(first, (rotations.get(first) ?? 0) + 1)
+  if (consistent) {
+    assert.ok(
+      !groupRotations.has(first),
+      'Each group needs three distinct rotations',
+    )
+    groupRotations.add(first)
+    if (groupRotations.size === 3) groupRotations.clear()
+  }
   let offset = 0
   for (const job of jobs) {
     for (let round = 1; round <= rounds; round++) {
@@ -102,7 +120,9 @@ assert.equal(
 )
 for (const file of files) read(file)
 const balanced = rotations.size === 3 && new Set(rotations.values()).size === 1
-if (gate && (quick || schedule !== 'bounded' || !balanced))
+if (consistent && files.length < 6)
+  throw Error('Consistency requires two or more groups of three runs.')
+if ((gate || consistent) && (quick || schedule !== 'bounded' || !balanced))
   throw Error(
     'The gate requires equal numbers of full bounded runs with RUN=0, 1 and 2.',
   )
@@ -120,34 +140,58 @@ function percentiles(values) {
   }
 }
 
-const metrics = []
-for (const job of jobs) {
-  for (const stage of stages) {
-    const stats = clients.map((c) =>
-      percentiles(samples.get(job + '/' + c)[stage]),
-    )
-    for (const percentile of ['p50', 'p95', 'p99']) {
-      const times = stats.map((row) => row[percentile])
-      // Observations are quantized to 0.001 us. The median of two
-      // observations and its 90% target need at most five decimal places.
-      const [branch, ...rivals] = times.map((value) => +value.toFixed(4))
-      const best = Math.min(...rivals)
-      const target = +(0.9 * best).toFixed(5)
-      metrics.push({
-        job,
-        stage,
-        percentile,
-        ...Object.fromEntries(
-          clients.map((c, i) => [c + '_us', +times[i].toFixed(4)]),
-        ),
-        best_rival: clients[rivals.indexOf(best) + 1],
-        branch_vs_best_pct: +((branch / best - 1) * 100).toFixed(2),
-        target_us: target,
-        meets_target: branch <= target,
-      })
+// Samples are appended in file order. Slice each consecutive set of
+// three launches before sorting anything for the pooled percentiles.
+function measure(start, end) {
+  const metrics = []
+  for (const job of jobs) {
+    for (const stage of stages) {
+      const stats = clients.map((c) =>
+        percentiles(samples.get(job + '/' + c)[stage].slice(start, end)),
+      )
+      for (const percentile of ['p50', 'p95', 'p99']) {
+        const times = stats.map((row) => row[percentile])
+        // Observations are quantized to 0.001 us. The median of two
+        // observations and its 90% target need at most five decimal places.
+        const [branch, ...rivals] = times.map((value) => +value.toFixed(4))
+        const best = Math.min(...rivals)
+        const target = +(0.9 * best).toFixed(5)
+        metrics.push({
+          job,
+          stage,
+          percentile,
+          ...Object.fromEntries(
+            clients.map((c, i) => [c + '_us', +times[i].toFixed(4)]),
+          ),
+          best_rival: clients[rivals.indexOf(best) + 1],
+          branch_vs_best_pct: +((branch / best - 1) * 100).toFixed(2),
+          target_us: target,
+          meets_target: branch <= target,
+        })
+      }
     }
   }
+  return metrics
 }
+
+const groups = []
+if (consistent) {
+  const size = 3 * rounds * count
+  for (let i = 0; i < files.length / 3; i++) {
+    const rows = measure(i * size, (i + 1) * size)
+    const misses = rows.filter((row) => !row.meets_target)
+    const passed = rows.length - misses.length
+    groups.push({ group: i + 1, passed, misses })
+    console.error(
+      'Group',
+      i + 1,
+      passed + '/' + rows.length,
+      ...misses.map((row) => [row.job, row.stage, row.percentile].join('/')),
+    )
+    if (misses.length) process.exitCode = 1
+  }
+}
+const metrics = measure()
 const passed = metrics.filter((row) => row.meets_target).length
 const calls = files.length * rounds * count
 if (json)
@@ -158,6 +202,7 @@ if (json)
         runs: files.length,
         calls_per_job_client: calls,
         passed,
+        ...(consistent ? { groups } : {}),
         metrics,
       },
       null,
@@ -177,4 +222,4 @@ console.error(
   passed + '/' + metrics.length,
   'at least 10% below the best rival',
 )
-if (gate && passed !== metrics.length) process.exitCode = 1
+if ((gate || consistent) && passed !== metrics.length) process.exitCode = 1
