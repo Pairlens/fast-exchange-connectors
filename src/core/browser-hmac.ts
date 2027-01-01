@@ -1,6 +1,11 @@
 // Copyright (c) 2026 Juan Ignacio Molina Estrada
 // SPDX-License-Identifier: MIT
-import { forgetKey as forgetPortable, hex, hmacSha256 } from './hmac'
+import {
+  forgetKey as forgetPortable,
+  hex,
+  hmacSha256,
+  requestBytes,
+} from './hmac'
 import { encoder } from './encoding'
 import type { Key } from '../types'
 
@@ -24,13 +29,13 @@ export function forgetKey(key: Key) {
 
 const webKeys = new WeakMap<
   Key,
-  { secret: string; imported: Promise<CryptoKey> }
+  { secret: string; imported: Promise<CryptoKey>; key?: CryptoKey }
 >()
 
 export async function requestHex(key: Key, text: string) {
-  const subtle = globalThis.crypto?.subtle
-  if (!subtle || !key.secret) return signHex(key, text)
   const { secret } = key
+  const subtle = globalThis.crypto?.subtle
+  if (!subtle || !secret) return signHex({ secret }, text)
   let saved = webKeys.get(key)
   try {
     if (saved?.secret !== secret) {
@@ -51,11 +56,16 @@ export async function requestHex(key: Key, text: string) {
         raw.fill(0)
       }
     }
-    return hex(
-      new Uint8Array(
-        await subtle.sign('HMAC', await saved.imported, encoder.encode(text)),
-      ),
-    )
+    const imported = (saved.key ??= await saved.imported)
+    // Web Crypto copies the message before returning the promise.
+    const raw = requestBytes(text)
+    let signed
+    try {
+      signed = subtle.sign('HMAC', imported, raw)
+    } finally {
+      raw.fill(0)
+    }
+    return hex(new Uint8Array(await signed))
   } catch {
     // The secret may have changed or the account closed while signing.
     if (webKeys.get(key) === saved) webKeys.delete(key)

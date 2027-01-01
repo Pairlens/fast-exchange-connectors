@@ -38,9 +38,19 @@ export function forgetKey(key: Key): void {
 // digestInto() destroys the clone. Reuse its empty buffers for the next
 // synchronous SHA-256 signature. Never share a live state or an output.
 let spare: State['base'] | undefined
+// A short request can borrow the same storage for its synchronous update
+// or for Web Crypto to copy. No borrowed view may survive the call.
 const buffer = /* @__PURE__ */ new Uint8Array(1024)
-// Requests often have the same encoded length. Only the view is retained.
-let message: Uint8Array | undefined
+let message: Uint8Array<ArrayBuffer> | undefined
+
+export function requestBytes(text: string): Uint8Array<ArrayBuffer> {
+  // At most three UTF-8 bytes per UTF-16 code unit.
+  if (text.length * 3 > buffer.length || !encoder.encodeInto)
+    return encoder.encode(text)
+  const { written } = encoder.encodeInto(text, buffer)
+  if (message?.length !== written) message = buffer.subarray(0, written)
+  return message
+}
 
 /** Prepare the key once. Each request signs its own message on a fresh clone. */
 function signInto(key: Key, text: string, tag: Uint8Array): Uint8Array {
@@ -58,16 +68,12 @@ function signInto(key: Key, text: string, tag: Uint8Array): Uint8Array {
   }
   const copy = saved.base._cloneInto(spare)
   spare = undefined
-  // UTF-8 needs at most three bytes per UTF-16 code unit.
-  if (text.length * 3 <= buffer.length && encoder.encodeInto) {
-    const { written } = encoder.encodeInto(text, buffer)
-    try {
-      if (message?.length !== written) message = buffer.subarray(0, written)
-      copy.update(message)
-    } finally {
-      buffer.fill(0, 0, written)
-    }
-  } else copy.update(bytesOf(text))
+  const bytes = requestBytes(text)
+  try {
+    copy.update(bytes)
+  } finally {
+    bytes.fill(0)
+  }
   copy.digestInto(tag)
   spare = copy
   return tag

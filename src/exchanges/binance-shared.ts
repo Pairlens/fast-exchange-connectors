@@ -314,11 +314,11 @@ export const act = <T>(
   urgent: true,
 })
 
-const NOT_THERE = new Set([-2011, -2013])
-const ABOUT_KEY = new Set([-1002, -1022, -2008, -2014, -2015])
-const TOO_OFTEN = new Set([-1003, -1015])
+const NOT_THERE = [-2011, -2013]
+const ABOUT_KEY = [-1002, -1022, -2008, -2014, -2015]
+const TOO_OFTEN = [-1003, -1015]
 /** "Status unknown": it may have done it all the same. */
-const NOBODY_KNOWS = new Set([-1001, -1006, -1007])
+const NOBODY_KNOWS = [-1001, -1006, -1007]
 /** "Server is currently overloaded": it did not, and may a moment later. */
 const OVERLOADED = -1008
 const CLOCK = -1021
@@ -331,13 +331,15 @@ export function refusal(status: number, answer: any): Refusal | null {
   if (typeof code !== 'number' || code >= 0) return null
   const said: string | undefined = answer.msg || undefined
   if (code === UNLISTED) return { kind: 'unlisted', said }
-  if (NOT_THERE.has(code)) return { kind: 'gone', said }
-  if (TOO_OFTEN.has(code) || status === 429 || status === 418) {
+  if (NOT_THERE.includes(code)) return { kind: 'gone', said }
+  if (TOO_OFTEN.includes(code) || status === 429 || status === 418) {
     return { kind: 'busy', said }
   }
   if (code === OVERLOADED) return { kind: 'busy', said, retryAfterMs: 1_000 }
-  if (NOBODY_KNOWS.has(code) || status >= 500) return { kind: 'network', said }
-  if (ABOUT_KEY.has(code)) return { kind: 'key', said: `${said} (${code})` }
+  if (NOBODY_KNOWS.includes(code) || status >= 500)
+    return { kind: 'network', said }
+  if (ABOUT_KEY.includes(code))
+    return { kind: 'key', said: `${said} (${code})` }
   if (code === CLOCK) {
     return { kind: 'refused', said: `${said} The clock of this device is off` }
   }

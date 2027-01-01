@@ -65,6 +65,37 @@ it('shares a browser key across concurrent requests until rotation or close', as
   }
 })
 
+it('signs overlapping short and long requests and clears the message bytes', async () => {
+  const key = { secret: 'private' }
+  const sign = spyOn(crypto.subtle, 'sign')
+  try {
+    await requestHex(key, 'prepare')
+    const messages = [
+      'same width',
+      'new string',
+      '€'.repeat(341),
+      '€'.repeat(342),
+      '💡'.repeat(2048),
+      '',
+      'short',
+    ]
+    const pending = messages.map((text) => requestHex(key, text))
+    // The portable signer may run before any browser promise resolves.
+    expect(signHex(key, 'offline')).toBe(expectedTag(key.secret, 'offline'))
+    expect(await Promise.all(pending)).toEqual(
+      messages.map((text) => expectedTag(key.secret, text)),
+    )
+    expect(sign).toHaveBeenCalledTimes(messages.length + 1)
+    for (const [, , data] of sign.mock.calls) {
+      expect(data).toBeInstanceOf(Uint8Array)
+      expect((data as Uint8Array).every((byte) => byte === 0)).toBe(true)
+    }
+  } finally {
+    sign.mockRestore()
+    forgetWebKey(key)
+  }
+})
+
 it.each(['importKey', 'sign'] as const)(
   'uses the original secret if Web Crypto rejects %s after rotation',
   async (method) => {

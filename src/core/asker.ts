@@ -10,7 +10,14 @@ import { ExchangeError, isExchangeError, isFinal } from '../errors'
 import { readJson } from './json'
 import { createRequestLimiter } from './limiter'
 import type { RequestLimiter } from './limiter'
-import type { Ask, Asks, ExchangeFile, Signature, Where } from '../format'
+import type {
+  Ask,
+  Asks,
+  ExchangeFile,
+  Refusal,
+  Signature,
+  Where,
+} from '../format'
 import type { RequestNetwork } from '../network'
 import type { ErrorKind, Trouble } from '../errors'
 
@@ -189,6 +196,20 @@ export function createAsker(options: AskerOptions): Asker {
 
     const no = file.refusal?.(response.status, answer) ?? null
     if (!no && response.ok) return answer
+    return declined(no, response, answer, ask, from, sign, sentBack, budget)
+  }
+
+  // Keep the retry policy out of the path for successful responses.
+  const declined = async (
+    no: Refusal | null,
+    response: Response,
+    answer: unknown,
+    ask: Leaving,
+    from: string,
+    sign: Signer | undefined,
+    sentBack: number,
+    budget: RequestLimiter,
+  ): Promise<unknown> => {
     if (no?.again && sign && sentBack < SEND_AGAIN_MS.length) {
       await wait(SEND_AGAIN_MS[sentBack])
       return fetchAnswer(ask, from, sign, sentBack + 1)

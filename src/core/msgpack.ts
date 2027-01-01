@@ -7,6 +7,8 @@
  * https://github.com/msgpack/msgpack/blob/master/spec.md
  */
 
+import { bytesOf } from './encoding'
+
 export type Packable =
   | string
   | number
@@ -17,26 +19,23 @@ export type Packable =
 
 export function pack(value: Packable): Uint8Array {
   const bytes: Array<number> = []
-  const number = (at: number, size: 1 | 2 | 4 | 8) => {
-    const view = new DataView(new ArrayBuffer(8))
-    view.setBigUint64(0, BigInt(at))
-    bytes.push(...new Uint8Array(view.buffer).slice(8 - size))
-  }
-  /** How many follow: in the first byte when it fits, else after it. */
-  const count = (
-    many: number,
-    short: { room: number; mark: number },
-    longer: { 8?: number; 16: number; 32: number },
-  ) => {
-    if (many < short.room) bytes.push(short.mark | many)
-    else if (longer[8] !== undefined && many < 0x100) {
-      bytes.push(longer[8], many)
-    } else if (many < 0x10000) {
-      bytes.push(longer[16])
-      number(many, 2)
-    } else {
-      bytes.push(longer[32])
-      number(many, 4)
+  // The format assigns consecutive tags to the widths 1, 2, 4 and 8.
+  // Collections have no one-byte length. Their first wide tag is at
+  // index 1. Smaller sizes and integers fit in the tag itself.
+  const count = (n: number, tag: number, room: number, wide: number) => {
+    if (n < room) bytes.push(tag | n)
+    else {
+      const index =
+        n < 256 && room !== 16 ? 0 : n < 65536 ? 1 : n < 2 ** 32 ? 2 : 3
+      bytes.push(wide + index)
+      // Fill the low bytes first. Division by 256 is exact for safe integers.
+      let width = 1 << index
+      bytes.length += width
+      let end = bytes.length
+      while (width--) {
+        bytes[--end] = n & 255
+        n = Math.floor(n / 256)
+      }
     }
   }
   const add = (each: Packable): void => {
@@ -46,32 +45,17 @@ export function pack(value: Packable): Uint8Array {
       if (!Number.isSafeInteger(each) || each < 0) {
         throw new Error(`Cannot be packed: ${each}`)
       }
-      if (each < 0x80) bytes.push(each)
-      else if (each < 0x100) bytes.push(0xcc, each)
-      else if (each < 0x10000) {
-        bytes.push(0xcd)
-        number(each, 2)
-      } else if (each < 0x100000000) {
-        bytes.push(0xce)
-        number(each, 4)
-      } else {
-        bytes.push(0xcf)
-        number(each, 8)
-      }
+      count(each, 0, 128, 0xcc)
     } else if (typeof each === 'string') {
-      const text = new TextEncoder().encode(each)
-      count(
-        text.length,
-        { room: 32, mark: 0xa0 },
-        { 8: 0xd9, 16: 0xda, 32: 0xdb },
-      )
-      bytes.push(...text)
+      const text = bytesOf(each)
+      count(text.length, 0xa0, 32, 0xd9)
+      for (const byte of text) bytes.push(byte)
     } else if (Array.isArray(each)) {
-      count(each.length, { room: 16, mark: 0x90 }, { 16: 0xdc, 32: 0xdd })
+      count(each.length, 0x90, 16, 0xdc - 1)
       each.forEach(add)
     } else {
       const entries = Object.entries(each)
-      count(entries.length, { room: 16, mark: 0x80 }, { 16: 0xde, 32: 0xdf })
+      count(entries.length, 0x80, 16, 0xde - 1)
       for (const [name, inside] of entries) {
         add(name)
         add(inside)

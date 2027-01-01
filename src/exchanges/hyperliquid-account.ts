@@ -19,6 +19,7 @@
  */
 
 import { decimal, minus, writeDecimal } from '../core/decimal'
+import { bytesOf } from '../core/encoding'
 import { pack } from '../core/msgpack'
 import {
   addressOf,
@@ -371,7 +372,7 @@ export const hyperliquidAccount: AccountFile<
   ownId: (id) =>
     /^(0x)?[0-9a-f]{32}$/i.test(id)
       ? `0x${id.toLowerCase().replace(/^0x/, '')}`
-      : toHex(hash(new TextEncoder().encode(id)).slice(0, 16)),
+      : toHex(hash(bytesOf(id)).slice(0, 16)),
   // What its own programs allow.
   worstPrice: { market: 0.05, trigger: 0.1 },
   triggersClose: true,
