@@ -10,7 +10,7 @@ import { parseArgs } from 'node:util'
 
 const {
   positionals: files,
-  values: { quick, json, gate, consistent },
+  values: { quick, json, gate, consistent, combinations },
 } = parseArgs({
   allowPositionals: true,
   options: {
@@ -18,12 +18,16 @@ const {
     json: { type: 'boolean' },
     gate: { type: 'boolean' },
     consistent: { type: 'boolean' },
+    combinations: { type: 'boolean' },
   },
 })
 if (!files.length)
   throw Error(
-    'Usage: node summarize-orders.mjs [--quick] [--json] [--gate] [--consistent] run0.csv [run1.csv ...]',
+    'Usage: node summarize-orders.mjs [--quick] [--json] [--gate] [--consistent] [--combinations] run0.csv [run1.csv ...]',
   )
+if (combinations && (quick || files.length !== 12))
+  throw Error('Combinations require exactly 12 full bounded runs.')
+const gated = gate || consistent || combinations
 
 const jobs = ['market', 'limit', 'cancel']
 const clients = [
@@ -46,9 +50,9 @@ let schedule
 
 // Check the complete rotating schedule. A missing, duplicated or swapped
 // request must not silently change the weight of a client or a round.
-function read(file) {
+function read(file, run) {
   const raw = readFileSync(file, 'utf8').trimEnd().replaceAll('\r\n', '\n')
-  if (consistent) {
+  if (consistent || combinations) {
     const id = createHash('sha256').update(raw).digest('hex')
     assert.ok(!seen.has(id), 'Duplicate run data in ' + file)
     seen.add(id)
@@ -68,7 +72,8 @@ function read(file) {
   )
   const first = clients.indexOf(lines[0].split(',')[1])
   assert.equal(first % 2, quick ? 1 : 0, 'Unexpected first position')
-  rotations.set(first, (rotations.get(first) ?? 0) + 1)
+  if (!rotations.has(first)) rotations.set(first, [])
+  rotations.get(first).push(run)
   if (consistent) {
     assert.ok(
       !groupRotations.has(first),
@@ -118,19 +123,28 @@ assert.equal(
   files.length,
   'Duplicate input file',
 )
-for (const file of files) read(file)
-const balanced = rotations.size === 3 && new Set(rotations.values()).size === 1
+files.forEach(read)
+const balanced =
+  rotations.size === 3 &&
+  [...rotations.values()].every((runs) => runs.length === files.length / 3)
 if (consistent && files.length < 6)
   throw Error('Consistency requires two or more groups of three runs.')
-if ((gate || consistent) && (quick || schedule !== 'bounded' || !balanced))
+if (gated && (quick || schedule !== 'bounded' || !balanced))
   throw Error(
     'The gate requires equal numbers of full bounded runs with RUN=0, 1 and 2.',
   )
 
 // Pool individual calls across runs. Use the ordinary median for p50 and
 // nearest ranks for p95 and p99, matching the original experiments.
-function percentiles(values) {
-  values.sort((a, b) => a - b)
+function percentiles(samples, runs) {
+  // Sort a numeric copy. A launch is used in 16 different triples.
+  const size = rounds * count
+  const values = new Float64Array(runs.length * size)
+  for (const [i, run] of runs.entries()) {
+    const start = run * size
+    values.set(samples.slice(start, start + size), i * size)
+  }
+  values.sort()
   const n = values.length
   const half = Math.floor(n / 2)
   return {
@@ -140,14 +154,12 @@ function percentiles(values) {
   }
 }
 
-// Samples are appended in file order. Slice each consecutive set of
-// three launches before sorting anything for the pooled percentiles.
-function measure(start, end) {
+function measure(runs = [...files.keys()]) {
   const metrics = []
   for (const job of jobs) {
     for (const stage of stages) {
       const stats = clients.map((c) =>
-        percentiles(samples.get(job + '/' + c)[stage].slice(start, end)),
+        percentiles(samples.get(job + '/' + c)[stage], runs),
       )
       for (const percentile of ['p50', 'p95', 'p99']) {
         const times = stats.map((row) => row[percentile])
@@ -176,9 +188,9 @@ function measure(start, end) {
 
 const groups = []
 if (consistent) {
-  const size = 3 * rounds * count
   for (let i = 0; i < files.length / 3; i++) {
-    const rows = measure(i * size, (i + 1) * size)
+    const start = 3 * i
+    const rows = measure([start, start + 1, start + 2])
     const misses = rows.filter((row) => !row.meets_target)
     const passed = rows.length - misses.length
     groups.push({ group: i + 1, passed, misses })
@@ -191,6 +203,50 @@ if (consistent) {
     if (misses.length) process.exitCode = 1
   }
 }
+// Select one launch per starting rotation, regardless of file order.
+// Each run number in the results is a one-based index into files.
+function checkCombinations() {
+  const [a, b, c] = rotations.values()
+  const triples = []
+  const lead = (row) => {
+    const best = row[row.best_rival + '_us']
+    return 100 - (100 * row.branch_us) / best
+  }
+  for (const x of a) {
+    for (const y of b) {
+      for (const z of c) {
+        const rows = measure([x, y, z])
+        const misses = rows.filter((row) => !row.meets_target)
+        const worst = rows.reduce((u, v) => (lead(u) <= lead(v) ? u : v))
+        triples.push({
+          runs: [x + 1, y + 1, z + 1],
+          passed: rows.length - misses.length,
+          minimum_lead_pct: lead(worst),
+          worst,
+          misses,
+        })
+      }
+    }
+  }
+  const passed = triples.filter((triple) => !triple.misses.length).length
+  const weakest = triples.reduce((u, v) =>
+    u.minimum_lead_pct <= v.minimum_lead_pct ? u : v,
+  )
+  const { job, stage, percentile } = weakest.worst
+  console.error(
+    'Combinations',
+    passed + '/' + triples.length + ',',
+    'smallest lead',
+    weakest.minimum_lead_pct.toFixed(4) + '%',
+    'for',
+    [job, stage, percentile].join('/'),
+    'in runs',
+    weakest.runs.join(','),
+  )
+  if (passed !== triples.length) process.exitCode = 1
+  return { files, combinations_passed: passed, combinations: triples }
+}
+const checked = combinations ? checkCombinations() : {}
 const metrics = measure()
 const passed = metrics.filter((row) => row.meets_target).length
 const calls = files.length * rounds * count
@@ -203,6 +259,7 @@ if (json)
         calls_per_job_client: calls,
         passed,
         ...(consistent ? { groups } : {}),
+        ...checked,
         metrics,
       },
       null,
@@ -222,4 +279,4 @@ console.error(
   passed + '/' + metrics.length,
   'at least 10% below the best rival',
 )
-if ((gate || consistent) && passed !== metrics.length) process.exitCode = 1
+if (gated && passed !== metrics.length) process.exitCode = 1
