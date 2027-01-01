@@ -51,6 +51,10 @@ export function forgetKey(key: Key): void {
   keys.delete(key)
 }
 
+// digest() destroys the clone. Reuse its empty buffers for the next
+// synchronous SHA-256 signature. Never share a live state or an output.
+let spare: State['base'] | undefined
+
 /** Prepare the key once. Each request signs its own message on a fresh clone. */
 export function signSha256(key: Key, text: string): Uint8Array {
   const { secret } = key
@@ -65,7 +69,12 @@ export function signSha256(key: Key, text: string): Uint8Array {
       bytes.fill(0)
     }
   }
-  return saved.base.clone().update(bytesOf(text)).digest()
+  const message = bytesOf(text)
+  const copy = saved.base._cloneInto(spare)
+  spare = undefined
+  const tag = copy.update(message).digest()
+  spare = copy
+  return tag
 }
 
 // The signer identifies both the hash and the spelling of the secret.

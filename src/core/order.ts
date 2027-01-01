@@ -70,7 +70,7 @@ function priceOf(text: unknown, what: string, market: Market): string {
 
 function sizeOf(size: Order['size'], market: Market): string {
   const units = Object.keys(size ?? {})
-  if (units.length !== 1) no('An order says its size in one unit')
+  if (units.length !== 1) no('Give the size in one unit')
   if ('money' in size) {
     return writeDecimal(above0(size.money, 'The size'))
   }
@@ -147,14 +147,11 @@ export const worstShareOf = (
 export function readOrder(
   order: Order,
   market: Market,
-  account: {
-    mode: Order['mode']
-    name: string
-    file: AccountFile
-    ownId: (id: string) => string
-  },
+  file: AccountFile,
+  mode: Order['mode'],
+  name: string,
+  ownId: (id: string) => string,
 ): OrderOut {
-  const { file, mode, name, ownId } = account
   for (const field of Object.keys(order)) {
     if (!KNOWN.has(field)) no(`An order has no field called ${field}`)
   }
@@ -164,8 +161,8 @@ export function readOrder(
   if (order.mode !== mode) {
     no(
       order.mode === 'live' || order.mode === 'paper'
-        ? `This order is for a ${order.mode} account, and this account is ${mode}`
-        : 'An order says whether it is live or paper',
+        ? `This order is for a ${order.mode} account. Yours is ${mode}`
+        : 'Set mode to live or paper',
     )
   }
   if (order.side !== 'buy' && order.side !== 'sell') {
@@ -213,7 +210,7 @@ export function readOrder(
       no('A market order has no price of its own')
     }
     if (file.onlyLimits) {
-      no(`${name} takes limit orders only. Give this one a price`)
+      no(`${name} takes limit orders only`)
     }
     if (order.worstPrice !== undefined) {
       if (!worst && !file.walksBook) no(`${name} takes no worst price`)
@@ -230,7 +227,7 @@ export function readOrder(
         `${name} only takes a stop or a target that closes a position. Make it reduce-only`,
       )
     }
-    if (out.postOnly) no('An order that waits for a trigger is not post only')
+    if (out.postOnly) no('A trigger cannot be post only')
     const { triggersAreLimits: areLimits } = file
     if (
       (areLimits === true || areLimits === side) &&
@@ -244,7 +241,7 @@ export function readOrder(
     if (isPair) {
       if (!file.takesPairs) no(`${name} takes no stop and target as one order`)
       if (type !== 'market') {
-        no('A stop and a target as one order both wait, and go at market')
+        no('A stop and target as one order go at market')
       }
       const isUp = compare(decimal(target), decimal(stop)) > 0
       if (isUp !== (side === 'sell')) {
@@ -264,7 +261,7 @@ export function readOrder(
 
   if (exits) {
     if (trigger || reduceOnly) {
-      no('A stop and a target go along with an order that opens')
+      no('Only an order that opens a position takes exits')
     }
     if (!file.takesExits?.(shape)) {
       no(`${name} takes no stop or target along with this order`)

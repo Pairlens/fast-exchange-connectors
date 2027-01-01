@@ -390,7 +390,7 @@ export class OrderKeeper {
     const patience = this.#isBack ? 1 : 2
     this.#isBack = false
     for (const [place, kept] of this.#kept) {
-      if (listed.has(place) || isOver(kept.news.state) || !kept.news.state) {
+      if (listed.has(place) || kept.news.state !== 'open') {
         kept.missing = 0
       } else if (++kept.missing >= patience) this.#lookUp(place)
     }

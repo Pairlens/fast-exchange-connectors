@@ -74,8 +74,7 @@ export const openAccount: OpenAccount = (
   { key: given, region },
   onClose,
 ) => {
-  const { file, network, where, ask } = host
-  const { trouble, unreadable } = host
+  const { file, network, where, ask, trouble, unreadable } = host
   const checked = (one: Key): Key => {
     const missing = rules.keyFields.find((field) => !one[field])
     const wrong = missing
@@ -172,40 +171,35 @@ export const openAccount: OpenAccount = (
   if (!isLater && isClear && !ofKind(isOther).about)
     return open(ofKind(isOther))
 
-  return createLater({
-    host,
-    mode,
-    open: async () => {
-      if (isLater) {
-        // A previous attempt can have signed a request before it failed.
-        forgetKey(key)
-        try {
-          key = checked(await given())
-        } catch (error) {
-          if (isExchangeError(error)) throw error
-          throw trouble(
-            'key',
-            error instanceof Error ? error.message : String(error),
-            { cause: error },
-          )
-        }
+  return createLater(host, mode, end, async () => {
+    if (isLater) {
+      // A previous attempt can have signed a request before it failed.
+      forgetKey(key)
+      try {
+        key = checked(await given())
+      } catch (error) {
+        if (isExchangeError(error)) throw error
+        throw trouble(
+          'key',
+          error instanceof Error ? error.message : String(error),
+          { cause: error },
+        )
       }
-      const of = ofKind(isClear ? isOther : await asks(isOther, sign))
-      // Each request may need what the previous one found out.
-      for (const about of of.about ?? []) {
-        const question = about(key)
-        if (!question) continue
-        const one = <T>(each: Ask<T>) => asks(each, each.signed && sign)
-        const said = await ('asks' in question
-          ? askAll(one, question, unreadable)
-          : one(question))
-        if (typeof said === 'string') throw trouble('no-account', said)
-        forgetKey(key)
-        key = { ...key, ...said }
-      }
-      return open(of)
-    },
-    onClose: end,
+    }
+    const of = ofKind(isClear ? isOther : await asks(isOther, sign))
+    // Each request may need what the previous one found out.
+    for (const about of of.about ?? []) {
+      const question = about(key)
+      if (!question) continue
+      const one = <T>(each: Ask<T>) => asks(each, each.signed && sign)
+      const said = await ('asks' in question
+        ? askAll(one, question, unreadable)
+        : one(question))
+      if (typeof said === 'string') throw trouble('no-account', said)
+      forgetKey(key)
+      key = { ...key, ...said }
+    }
+    return open(of)
   })
 }
 

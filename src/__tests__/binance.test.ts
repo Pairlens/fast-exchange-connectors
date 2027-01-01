@@ -427,3 +427,18 @@ describe.each([
     },
   )
 })
+
+it('keeps both Futures price streams and REST on the chosen network', () => {
+  for (const paper of [true, false]) {
+    const where = { paper, region: null, broker: null }
+    const base = paper ? 'demo-fstream.binance.com' : 'fstream.binance.com'
+    expect(binanceFutures.rest(where)).toBe(
+      paper ? 'https://demo-fapi.binance.com' : 'https://fapi.binance.com',
+    )
+    for (const channel of ['market', 'public']) {
+      expect(binanceFutures.sockets[channel].url(where)).toBe(
+        `wss://${base}/${channel}/stream`,
+      )
+    }
+  }
+})

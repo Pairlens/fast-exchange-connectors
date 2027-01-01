@@ -16,19 +16,15 @@ import type { Account } from './account'
 import type { Stop } from './exchange'
 import type { Hear, HearState } from './watch'
 
-export type LaterOptions = {
-  mode: Account['mode']
-  /** Asks, and opens it. */
-  open: () => Promise<Account>
-  host: Host
-  onClose: () => void
-}
-
-export function createLater(options: LaterOptions): Account {
-  const { file, trouble, onError } = options.host
+export function createLater(
+  { file, trouble, onError }: Host,
+  mode: Account['mode'],
+  onClose: () => void,
+  open: () => Promise<Account>,
+): Account {
   const closedError = () => trouble('closed', 'This account was closed')
-  let found: Account | null = null
-  let asking: Promise<Account> | null = null
+  let found: Account | undefined
+  let asking: Promise<Account> | undefined
   let closed = false
   let pending: Set<Stop> | undefined
 
@@ -36,8 +32,7 @@ export function createLater(options: LaterOptions): Account {
   const account = (): Promise<Account> => {
     if (closed) return Promise.reject(closedError())
     if (found) return Promise.resolve(found)
-    asking ??= options
-      .open()
+    return (asking ??= open()
       .then((opened) => {
         if (closed) {
           opened.close()
@@ -46,8 +41,7 @@ export function createLater(options: LaterOptions): Account {
         found = opened
         return opened
       })
-      .finally(() => (asking = null))
-    return asking
+      .finally(() => (asking = undefined)))
   }
 
   /**
@@ -74,24 +68,24 @@ export function createLater(options: LaterOptions): Account {
     error: asError(error),
   })
 
-  const watch = <T>(
-    listen: (of: Account) => (hear: Hear<T>, onState?: HearState) => Stop,
-    hear: Hear<T>,
-    onState?: HearState,
-  ): Stop => {
-    if (found) return listen(found)(hear, onState)
-    const say = starting(orComplain(onState, onError))
-    return watchWhen(
-      account,
-      (of) => listen(of)(hear, say),
-      say,
-      asError,
-      (pending ??= new Set()),
-    )
-  }
+  const watch =
+    <T>(
+      listen: (of: Account) => (hear: Hear<T>, onState?: HearState) => Stop,
+    ) =>
+    (hear: Hear<T>, onState?: HearState): Stop => {
+      if (found) return listen(found)(hear, onState)
+      const say = starting(orComplain(onState, onError))
+      return watchWhen(
+        account,
+        (of) => listen(of)(hear, say),
+        say,
+        asError,
+        (pending ??= new Set()),
+      )
+    }
 
   return {
-    mode: options.mode,
+    mode,
     check: call((of) => of.check),
     placeOrder: call((of) => of.placeOrder, refused),
     checkOrder: call((of) => of.checkOrder),
@@ -103,16 +97,14 @@ export function createLater(options: LaterOptions): Account {
     positions: call((of) => of.positions),
     leverage: call((of) => of.leverage),
     setLeverage: call((of) => of.setLeverage),
-    watchOrders: (hear, onState) =>
-      watch((of) => of.watchOrders, hear, onState),
-    watchBalances: (hear, onState) =>
-      watch((of) => of.watchBalances, hear, onState),
+    watchOrders: watch((of) => of.watchOrders),
+    watchBalances: watch((of) => of.watchBalances),
     close: () => {
       if (closed) return
       closed = true
       if (pending) for (const cancel of pending) cancel()
       found?.close()
-      options.onClose()
+      onClose()
     },
   }
 }

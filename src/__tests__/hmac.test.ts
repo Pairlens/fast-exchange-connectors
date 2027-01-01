@@ -67,6 +67,23 @@ it('signs each message exactly as a fresh key would, including after a change of
   )
 })
 
+it('keeps each signature intact when many accounts sign in turn', () => {
+  const keys = Array.from({ length: 19 }, (_, i) => ({
+    secret: '密'.repeat(i * 3) + i,
+  }))
+  const tags: Array<[Uint8Array, string]> = []
+  for (let i = 0; i < 256; i++) {
+    const key = keys[i % keys.length]
+    if (i % 7 === 0) forgetKey(key)
+    if (i % 13 === 0) key.secret += '!'
+    const text = 'x'.repeat(i) + (i % 2 ? '€🙂' : '')
+    const expected = createHmac('sha256', key.secret).update(text).digest('hex')
+    tags.push([signSha256(key, text), expected])
+  }
+  for (const key of keys) forgetKey(key)
+  for (const [tag, expected] of tags) expect(hex(tag)).toBe(expected)
+})
+
 it('keeps the digest and the spelling of a shared secret separate', () => {
   const key = { secret: 'ZmVlZC1rZXk=' }
   const text = 'message with €'

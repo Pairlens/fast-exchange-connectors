@@ -257,6 +257,62 @@ describe('an order on Binance', () => {
     })
   }
 
+  it('sends nothing if the account closes while resolving the market', async () => {
+    const { net, account } = start(binance)
+    const result = account.placeOrder(spot)
+    account.close()
+    expect(await result).toMatchObject({
+      state: 'refused',
+      error: { kind: 'closed' },
+    })
+    expect(net.sent).toEqual([])
+  })
+
+  it('signs the escaped symbol and exact decimal fields in wire order', async () => {
+    const market = { ...btc, id: '交易 +&=?/USDT' }
+    const net = new FakeNet()
+    open = createExchange(binance, {
+      network: net.network,
+      region: 'AR',
+      markets: keptList(binance, [market], { paper: false, region: 'AR' }),
+    })
+    const account = open.connect({ key })
+    net.answer(
+      'POST',
+      raw({
+        symbol: market.id,
+        executedQty: '0.01230000',
+        cummulativeQuoteQty: '590.40000000',
+      }),
+    )
+    const result = await account.placeOrder({
+      ...spot,
+      market,
+      price: '4.8e4',
+      size: { coins: '0.0123000' },
+      trigger: { stop: '045000.00' },
+    })
+    expect(result).toMatchObject({
+      state: 'accepted',
+      id: '77',
+      filled: '0.0123',
+      averagePrice: '48000',
+    })
+    const [query, signature] = new URL(net.sent[0].url).search
+      .slice(1)
+      .split('&signature=')
+    expect(query).toBe(
+      'symbol=' +
+        encodeURIComponent(market.id) +
+        '&side=BUY&type=STOP_LOSS_LIMIT&timeInForce=GTC&quantity=0.0123&price=48000&stopPrice=45000' +
+        '&newClientOrderId=mine1&newOrderRespType=RESULT&recvWindow=5000&timestamp=' +
+        new URLSearchParams(query).get('timestamp'),
+    )
+    expect(signature).toBe(
+      createHmac('sha256', key.secret).update(query).digest('hex'),
+    )
+  })
+
   const pair = {
     ...spotMarket,
     side: 'sell',

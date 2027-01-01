@@ -267,11 +267,15 @@ export function signed(
   const all = `${said}${said && '&'}recvWindow=${LATE_MS}&timestamp=${at}`
   return {
     to: `${path}?${all}&signature=${hex(signSha256(key, all))}`,
-    headers: { ...headers, ...whoAsks(key) },
+    headers: whoAsks(key, headers),
   }
 }
 
-export const whoAsks = (key: Key): Record<string, string> => ({
+export const whoAsks = (
+  key: Key,
+  headers?: Signature['headers'],
+): Record<string, string> => ({
+  ...headers,
   'X-MBX-APIKEY': key.apiKey,
 })
 
@@ -283,7 +287,9 @@ export const own = <T>(
   weight: number,
   read: (answer: any) => T,
 ): Ask<T> => ({
-  ...get(query(path, about), weight, read),
+  to: query(path, about),
+  weight,
+  read,
   signed: true,
 })
 
@@ -291,9 +297,16 @@ export const own = <T>(
 export const act = <T>(
   method: 'POST' | 'DELETE',
   path: string,
-  about: Fields,
+  about: Fields | null,
   read: (answer: any) => T,
-): Ask<T> => ({ ...own(path, about, 1, read), method, urgent: true })
+): Ask<T> => ({
+  to: about ? query(path, about) : path,
+  weight: 1,
+  read,
+  signed: true,
+  method,
+  urgent: true,
+})
 
 const NOT_THERE = new Set([-2011, -2013])
 const ABOUT_KEY = new Set([-1002, -1022, -2008, -2014, -2015])
@@ -350,7 +363,7 @@ export const priceOrNull = (text: string | undefined): string | null =>
 
 /** 36 letters, digits, dashes and lines. A pair puts two more behind it. */
 const MOST = 34
-const FITS = new RegExp(`^[\\w-]{1,${MOST}}$`)
+const FITS = /* @__PURE__ */ new RegExp(`^[\\w-]{1,${MOST}}$`)
 
 /** An order that came through a broker begins with its code. */
 const markOf = ({ code }: Broker): string => `x-${code}`
