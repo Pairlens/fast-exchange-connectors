@@ -40,7 +40,6 @@ import type {
   News,
   OrderNews,
   OrderOut,
-  Placed,
   SocketRule,
   Trigger,
 } from '../format'
@@ -106,17 +105,18 @@ function placed(
   const { executedQty, cummulativeQuoteQty, orderId } = raw
   if (executedQty === '0') return { id: String(orderId), filled: '0' }
   const size = decimal(executedQty)
-  const result: Placed = {
-    id: String(orderId),
-    filled:
-      typeof executedQty === 'string' && AMOUNT.test(executedQty)
-        ? executedQty
-        : writeDecimal(size),
-  }
-  if (above0(executedQty) && above0(cummulativeQuoteQty)) {
-    result.averagePrice = quotient(decimal(cummulativeQuoteQty), size, PLACES)
-  }
-  return result
+  const id = String(orderId)
+  const filled =
+    typeof executedQty === 'string' && AMOUNT.test(executedQty)
+      ? executedQty
+      : writeDecimal(size)
+  return above0(executedQty) && above0(cummulativeQuoteQty)
+    ? {
+        id,
+        filled,
+        averagePrice: quotient(decimal(cummulativeQuoteQty), size, PLACES),
+      }
+    : { id, filled }
 }
 
 /** What both ways of telling an order have in common. */

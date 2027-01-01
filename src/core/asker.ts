@@ -11,10 +11,37 @@ import { readJson } from './json'
 import { createRequestLimiter } from './limiter'
 import type { RequestLimiter } from './limiter'
 import type { Ask, Asks, ExchangeFile, Signature, Where } from '../format'
-import type { RequestNetwork } from '../network'
+import { webRequests, type RequestNetwork } from '../network'
 import type { ErrorKind, Trouble } from '../errors'
 
 const TIMEOUT_MS = 15_000
+// Browser timers are expensive to install and cancel on every request.
+// Same-duration deadlines are already in insertion order. Only the next
+// wakeup survives a burst. Completed requests are removed immediately.
+const pending = new Map<AbortController, number>()
+let armed = false
+function expire() {
+  for (const [stop, deadline] of pending) {
+    const left = deadline - performance.now()
+    if (left > 0) {
+      setTimeout(expire, Math.ceil(left))
+      return
+    }
+    pending.delete(stop)
+    stop.abort()
+  }
+  armed = false
+}
+
+function watch(stop: AbortController, ms = TIMEOUT_MS) {
+  if (!webRequests.isWebPage || ms !== TIMEOUT_MS)
+    return setTimeout(() => stop.abort(), ms)
+  if (!armed) {
+    setTimeout(expire, ms)
+    armed = true
+  }
+  pending.set(stop, performance.now() + ms)
+}
 /** How long to stay away after a "too many requests" that did not say. */
 const COOL_OFF_MS = 10_000
 /** A list this long is an exchange that sends the same page again and again. */
@@ -119,133 +146,107 @@ export function createAsker(options: AskerOptions): Asker {
     direct?: boolean,
     sentBack?: number,
   ): Promise<unknown>
-  function fetchAnswer(
+  async function fetchAnswer(
     ask: Leaving,
     from: string,
     sign?: Signer,
     direct = false,
     sentBack = 0,
   ): Promise<unknown> {
-    let budget: RequestLimiter
-    try {
-      if ((ask.needsApp || file.needsApp) && network.isWebPage) {
-        if (typeof ask.needsApp === 'object') {
-          const answer = Promise.resolve(ask.needsApp.answers)
-          return direct ? answer.then((said) => read(ask, said)) : answer
-        }
-        throw trouble('needs-app', `${file.name} lets no web page read this`)
+    if ((ask.needsApp || file.needsApp) && network.isWebPage) {
+      if (typeof ask.needsApp === 'object') {
+        const answer = await ask.needsApp.answers
+        return direct ? read(ask, answer) : answer
       }
-      budget = budgetOf(ask.to)
-      if (!ask.urgent)
-        return budget.acquire(ask.weight, ask.canWait).then(start)
-      budget.spend(ask.weight)
-      return start()
-    } catch (error) {
-      return Promise.reject(error)
+      throw trouble('needs-app', `${file.name} lets no web page read this`)
     }
+    const budget = budgetOf(ask.to)
+    if (ask.urgent) budget.spend(ask.weight)
+    else await budget.acquire(ask.weight, ask.canWait)
 
-    // Signed now and not before the wait: a signature has a moment in it.
-    function start(): Promise<unknown> {
-      const { to, headers, body } = ask
-      if (!sign) return send(ask.leaves ? ask.leaves() : to, headers, body)
-      const signed = sign(ask)
-      return 'then' in signed
-        ? Promise.resolve(signed).then(ready)
-        : ready(signed)
-
+    // Sign after admission. Urgent requests can reach fetch without yielding.
+    let { to, headers, body } = ask
+    if (sign) {
+      const result = sign(ask)
+      const signed = 'then' in result ? await result : result
+      to = signed.to
       // An omitted field keeps its original value. Explicit undefined clears it.
-      function ready(signed: Signature) {
-        return send(
-          signed.to,
-          Object.hasOwn(signed, 'headers') ? signed.headers : headers,
-          Object.hasOwn(signed, 'body') ? signed.body : body,
+      if (Object.hasOwn(signed, 'headers')) headers = signed.headers
+      if (Object.hasOwn(signed, 'body')) body = signed.body
+    } else if (ask.leaves) to = ask.leaves()
+    const url = to.startsWith('/') ? from + to : to
+    const defaults = file.headers?.(where)
+    const all = defaults ? { ...defaults, ...headers } : { ...headers }
+    if (sign) {
+      for (const header in all) {
+        if (!Object.hasOwn(all, header) || FITS_HEADER.test(all[header]))
+          continue
+        // Such as "…", or a quote that a chat has made a nicer one of.
+        throw trouble(
+          'key',
+          `This key for ${file.name} has a character in it that no key has`,
+          { unsent: true },
         )
       }
     }
-    async function send(
-      to: string,
-      headers: Signature['headers'],
-      body: Signature['body'],
-    ): Promise<unknown> {
-      const url = to.startsWith('/') ? from + to : to
-      const defaults = file.headers?.(where)
-      const all = defaults ? { ...defaults, ...headers } : { ...headers }
-      if (sign) {
-        for (const header in all) {
-          if (!Object.hasOwn(all, header) || FITS_HEADER.test(all[header]))
-            continue
-          // Such as "…", or a quote that a chat has made a nicer one of.
-          throw trouble(
-            'key',
-            `This key for ${file.name} has a character in it that no key has`,
-            { unsent: true },
-          )
-        }
-      }
-      const stop = new AbortController()
-      const timer = setTimeout(
-        () => stop.abort(),
-        options.timeoutMs ?? TIMEOUT_MS,
-      )
-      let response: Response
-      let text: string
-      try {
-        response = await network.fetch(url, {
-          method: ask.method ?? 'GET',
-          headers: all,
-          body,
-          signal: stop.signal,
-        })
-        text = await response.text()
-      } catch (cause) {
-        throw failed(stop, sign, cause)
-      } finally {
-        clearTimeout(timer)
-      }
-      return result(response, text)
-    }
-    function result(response: Response, text: string): unknown {
-      let answer: unknown = text
-      try {
-        answer = readJson(text)
-      } catch {
-        // Fine for a page that says no. Not for one that says yes, see below.
-        if (response.ok) {
-          throw trouble(
-            'unreadable',
-            `${file.name} answered with something that is not data`,
-            { status: response.status },
-          )
-        }
-      }
-
-      const no = file.refusal?.(response.status, answer) ?? null
-      if (!no && response.ok) return direct ? read(ask, answer) : answer
-      if (no?.again && sign && sentBack < SEND_AGAIN_MS.length) {
-        return wait(SEND_AGAIN_MS[sentBack]).then(() =>
-          fetchAnswer(ask, from, sign, direct, sentBack + 1),
-        )
-      }
-      const kind = no?.kind ?? kindOf(response.status)
-      const retryAfterMs =
-        no?.retryAfterMs ??
-        waitOf(response.headers.get('Retry-After')) ??
-        (kind === 'busy' ? COOL_OFF_MS : undefined)
-      if (kind === 'busy' && retryAfterMs) {
-        budget.cooldown(retryAfterMs)
-        const isQuestion = (ask.method ?? 'GET') === 'GET' && !ask.urgent
-        // Only where its file knows how long that is. Anything else is a guess.
-        const isSoon = (no?.retryAfterMs ?? Infinity) <= SOON_MS
-        if (isQuestion && isSoon && sentBack < WAITS) {
-          return fetchAnswer(ask, from, sign, direct, sentBack + 1)
-        }
-      }
-      throw trouble(kind, sentence(file.name, kind), {
-        said: no?.said ?? wordsIn(answer),
-        status: response.status,
-        retryAfterMs,
+    const stop = new AbortController()
+    const timer = watch(stop, options.timeoutMs)
+    let response: Response
+    let text: string
+    try {
+      response = await network.fetch(url, {
+        method: ask.method ?? 'GET',
+        headers: all,
+        body,
+        signal: stop.signal,
       })
+      text = await response.text()
+    } catch (cause) {
+      throw failed(stop, sign, cause)
+    } finally {
+      if (timer === undefined) pending.delete(stop)
+      else clearTimeout(timer)
     }
+
+    let answer: unknown = text
+    try {
+      answer = readJson(text)
+    } catch {
+      // Fine for a page that says no. Not for one that says yes, see below.
+      if (response.ok) {
+        throw trouble(
+          'unreadable',
+          `${file.name} answered with something that is not data`,
+          { status: response.status },
+        )
+      }
+    }
+
+    const no = file.refusal?.(response.status, answer) ?? null
+    if (!no && response.ok) return direct ? read(ask, answer) : answer
+    if (no?.again && sign && sentBack < SEND_AGAIN_MS.length) {
+      await wait(SEND_AGAIN_MS[sentBack])
+      return fetchAnswer(ask, from, sign, direct, sentBack + 1)
+    }
+    const kind = no?.kind ?? kindOf(response.status)
+    const retryAfterMs =
+      no?.retryAfterMs ??
+      waitOf(response.headers.get('Retry-After')) ??
+      (kind === 'busy' ? COOL_OFF_MS : undefined)
+    if (kind === 'busy' && retryAfterMs) {
+      budget.cooldown(retryAfterMs)
+      const isQuestion = (ask.method ?? 'GET') === 'GET' && !ask.urgent
+      // Only where its file knows how long that is. Anything else is a guess.
+      const isSoon = (no?.retryAfterMs ?? Infinity) <= SOON_MS
+      if (isQuestion && isSoon && sentBack < WAITS) {
+        return fetchAnswer(ask, from, sign, direct, sentBack + 1)
+      }
+    }
+    throw trouble(kind, sentence(file.name, kind), {
+      said: no?.said ?? wordsIn(answer),
+      status: response.status,
+      retryAfterMs,
+    })
   }
 
   function failed(
