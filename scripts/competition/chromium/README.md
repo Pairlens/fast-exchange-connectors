@@ -64,3 +64,21 @@ idle host. The script never removes a slow block from a completed round.
 
 Run `python3 -B scripts/competition/chromium/test_measure.py` for the
 offline verification tests. Those tests use only the standard library.
+
+## Compare CPU over shorter intervals
+
+When host load varies between pages, use `--interleave` as a separate
+diagnostic. Both pages load before the first block in separate contexts.
+Each runs the same operation for 200 calls in turn. The first client
+alternates after every block and every new pair. Both pages wait until at
+least 220 ms after the second client started the previous block.
+
+```bash
+python "$probe" "$evidence" --previous /path/to/prior/benchmark --interleave --out blocks.jsonl > blocks.csv
+python "$probe" "$evidence" --previous /path/to/prior/benchmark --interleave --check blocks.jsonl | cmp - blocks.csv
+```
+
+The check verifies the recorded order and spacing of blocks as well as the
+usual page checks. The output uses the same per-page medians. Keep this
+comparison separate from the default results. Keeping two pages open and
+switching focus between them can affect both timings and memory.

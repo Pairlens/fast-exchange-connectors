@@ -10,7 +10,7 @@ from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from measure import bundle, digest, schedule, summarize, verify
+from measure import GAP_NS, INTERLEAVED, bundle, digest, schedule, summarize, verify
 
 
 class BrowserTests(unittest.TestCase):
@@ -45,6 +45,36 @@ class BrowserTests(unittest.TestCase):
             (root / name).write_bytes(b"second")
             with self.assertRaisesRegex(ValueError, "Unexpected bytes"):
                 bundle(root, "candidate")
+
+    def test_interleaved_blocks(self):
+        settings = dict(rounds=2, pairs=1, rival="previous", protocol=INTERLEAVED, gapNs=GAP_NS)
+        pages = [dict(client=client, pair=1, before=dict(usedSize=3, backingStorageSize=2),
+                      after=dict(usedSize=13, backingStorageSize=6), imported=40,
+                      samples=[]) for client in ("candidate", "previous")]
+        for i, job in enumerate(("market", "limit", "cancel") * 2):
+            for position, page in enumerate(reversed(pages) if i % 2 else pages):
+                page["samples"].append(dict(job=job, stamp=[0, 2, 2], used=50,
+                                            threadSeconds=0.001, startNs=i * (GAP_NS + 1) + position))
+
+        with TemporaryDirectory() as tmp:
+            log = Path(tmp) / "blocks.jsonl"
+
+            def run(expected):
+                log.write_text("".join(json.dumps(r) + "\n" for r in [settings, *pages]))
+                output = StringIO()
+                with redirect_stdout(output):
+                    summarize(log, expected)
+                return output.getvalue()
+
+            self.assertIn("market_elapsed_us,10.0,10.0,0.0,0,1,1", run(settings))
+            with self.assertRaisesRegex(ValueError, "protocol"):
+                run(dict(rounds=2, pairs=1, rival="previous"))
+            for first, second in [(GAP_NS, GAP_NS + 2), (GAP_NS + 2, GAP_NS + 1)]:
+                # The previous client leads in the second block, after the gap.
+                pages[1]["samples"][1]["startNs"] = first
+                pages[0]["samples"][1]["startNs"] = second
+                with self.assertRaisesRegex(ValueError, "block order or missing gap"):
+                    run(settings)
 
     def test_rescoring(self):
         self.assertEqual(list(schedule(2, "previous")),

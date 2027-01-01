@@ -12,6 +12,7 @@ import os
 import platform
 import sys
 import time
+from contextlib import ExitStack
 from importlib.metadata import version
 from pathlib import Path
 from statistics import median
@@ -20,6 +21,8 @@ from urllib.parse import parse_qsl, urlsplit
 HERE = Path(__file__).resolve().parent
 JOBS = ("market", "limit", "cancel")
 COUNT = 200
+INTERLEAVED = "paired-block-crossover-v1"
+GAP_NS = 220_000_000
 ORIGIN = "https://fixture.invalid/"
 HTML = """<meta http-equiv="Content-Security-Policy"
 content="default-src 'none'; script-src 'self'; connect-src 'none'">
@@ -84,7 +87,7 @@ def blocks(pair, rounds):
         yield i, JOBS[(i + pair) % len(JOBS)]
 
 
-def trial(context, inputs, pair, client, rounds):
+def open_trial(context, inputs, pair, client, interleave):
     blocked = []
 
     def intercept(route):
@@ -99,6 +102,8 @@ def trial(context, inputs, pair, client, rounds):
     context.route("**/*", intercept)
     page = context.new_page()
     page.goto(ORIGIN)
+    if interleave:
+        page.bring_to_front()
     markets = json.loads(inputs["fixture"])["markets"]
     page.evaluate("(" + inputs["page"].decode() + ")",
                   dict(markets=markets, count=COUNT, branch=client != "binance-api-node"))
@@ -120,12 +125,20 @@ def trial(context, inputs, pair, client, rounds):
     imported = heap()["usedSize"]
     samples = []
     previous = 0
-    for i, job in blocks(pair, rounds):
+
+    def sample(i, job):
+        nonlocal previous
+        if interleave:
+            page.bring_to_front()
+            check(page.evaluate("document.visibilityState") == "visible", "Inactive page")
         base = 100000000 + i * COUNT
         page.evaluate("p => prepare(p)", [job, base])
         # Leave space for a signed millisecond timestamp per request.
-        time.sleep(max(0, previous + 0.22 - time.monotonic()))
-        previous = time.monotonic()
+        if not interleave:
+            time.sleep(max(0, previous + 0.22 - time.monotonic()))
+            previous = time.monotonic()
+        else:
+            started = time.monotonic_ns()
         start = cpu()
         stamp = page.evaluate("sample()")
         duration = cpu() - start
@@ -135,11 +148,47 @@ def trial(context, inputs, pair, client, rounds):
         for offset, wire in enumerate(wires):
             verify(job, base + offset, wire, stamp)
         samples.append(dict(job=job, stamp=stamp, threadSeconds=duration, used=used))
-    after = heap(True)
-    page.evaluate("shutdown()")
-    check(not blocked, "Unexpected network request")
-    return dict(client=client, pair=pair + 1, before=before, after=after,
-                imported=imported, samples=samples)
+        if interleave:
+            samples[-1]["startNs"] = started
+            return started
+
+    def finish():
+        if interleave:
+            page.bring_to_front()
+        after = heap(True)
+        page.evaluate("shutdown()")
+        check(not blocked, "Unexpected network request")
+        return dict(client=client, pair=pair + 1, before=before, after=after,
+                    imported=imported, samples=samples)
+
+    return sample, finish
+
+
+def trials(browser, inputs, settings):
+    interleave = settings.get("protocol") == INTERLEAVED
+    schedule_iter = iter(schedule(settings["pairs"], settings["rival"]))
+    for pair, name in schedule_iter:
+        names = [name]
+        if interleave:
+            names.append(next(schedule_iter)[1])
+        with ExitStack() as stack:
+            pages = []
+            for client in names:
+                context = browser.new_context(service_workers="block")
+                stack.callback(context.close)
+                pages.append(open_trial(context, inputs, pair, client, interleave))
+            ready = 0
+            for i, job in blocks(pair, settings["rounds"]):
+                if interleave:
+                    # Wait from the later start, even when that page goes first next.
+                    while (left := ready - time.monotonic_ns()) > 0:
+                        time.sleep(left / 1e9)
+                for sample, _ in (reversed(pages) if i % 2 else pages):
+                    start = sample(i, job)
+                    if interleave:
+                        ready = start + GAP_NS
+            for _, finish in pages:
+                yield finish()
 
 
 def collect(output, inputs, settings):
@@ -153,14 +202,9 @@ def collect(output, inputs, settings):
         info = dict(settings, chromium=browser.version, playwright=version("playwright"),
                     system=platform.platform(), python=platform.python_version())
         print(json.dumps(info), file=log, flush=True)
-        for pair, client in schedule(settings["pairs"], settings["rival"]):
-            context = browser.new_context(service_workers="block")
-            try:
-                row = trial(context, inputs, pair, client, settings["rounds"])
-                print(json.dumps(row), file=log, flush=True)
-                print(f"Finished pair {pair + 1}, {client}.", file=sys.stderr)
-            finally:
-                context.close()
+        for row in trials(browser, inputs, settings):
+            print(json.dumps(row), file=log, flush=True)
+            print(f"Finished pair {row['pair']}, {row['client']}.", file=sys.stderr)
         browser.close()
 
 
@@ -194,13 +238,25 @@ def metrics(row, pair, rounds):
 def summarize(path, settings):
     with path.open() as log:
         info, *rows = map(json.loads, log)
-    check(all(info[k] == v for k, v in settings.items()), "Inputs or settings changed")
+    check(info.get("protocol") == settings.get("protocol"), "Measurement protocol changed")
+    check(all(info.get(k) == v for k, v in settings.items()), "Inputs or settings changed")
     rival, pairs = info["rival"], info["pairs"]
     pages = {"candidate": [], rival: []}
     check(len(rows) == pairs * 2, "Incomplete comparison")
     for row, (pair, name) in zip(rows, schedule(pairs, rival)):
         check(row["pair"] == pair + 1 and row["client"] == name, "Wrong page order")
         pages[name].append(metrics(row, pair, info["rounds"]))
+    if info.get("protocol") == INTERLEAVED:
+        for i in range(0, len(rows), 2):
+            first, second = rows[i:i + 2]
+            ready = 0
+            for n, (a, b) in enumerate(zip(first["samples"], second["samples"])):
+                left, right = a.get("startNs"), b.get("startNs")
+                if n % 2:
+                    left, right = right, left
+                check(isinstance(left, int) and isinstance(right, int) and ready <= left < right,
+                      "Wrong block order or missing gap")
+                ready = right + GAP_NS
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["metric", "candidate", rival, "change_pct", "wins", "ties", "pairs"])
     for key in pages["candidate"][0]:
@@ -217,6 +273,8 @@ def main():
     parser.add_argument("evidence", type=Path, help="directory from bench:competition --browser")
     parser.add_argument("--previous", type=Path, help="prior candidate bundle or evidence directory")
     parser.add_argument("--pairs", type=int, default=6)
+    parser.add_argument("--interleave", action="store_true",
+                        help="alternate clients after each block instead of each page")
     parser.add_argument("--quick", action="store_true", help="check the wiring with one short pair")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--out", type=Path, help="new JSONL file")
@@ -239,6 +297,8 @@ def main():
     settings = dict(sha256={k: digest(v) for k, v in inputs.items()}, count=COUNT,
                     rival=rival, pairs=1 if args.quick else args.pairs,
                     rounds=2 if args.quick else 15)
+    if args.interleave:
+        settings.update(protocol=INTERLEAVED, gapNs=GAP_NS)
     if args.quick:
         print("Quick diagnostic only. Discard these timings.", file=sys.stderr)
     if args.out:
