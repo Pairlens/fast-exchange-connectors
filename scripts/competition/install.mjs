@@ -14,7 +14,7 @@ import { requireVersion } from './versions.mjs'
 
 const read = (file) => JSON.parse(readFileSync(file))
 const connector = '@pairlens/fast-exchange-connectors'
-const projects = {
+export const projects = {
   candidate: [connector],
   published: [connector],
   unified: ['ccxt'],

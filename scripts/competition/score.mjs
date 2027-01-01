@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Juan Ignacio Molina Estrada
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { projects } from './install.mjs'
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -8,6 +10,60 @@ import { summarizeCpu } from './cpu.mjs'
 import { summarizeMemory } from './memory.mjs'
 
 const read = (dir, file) => JSON.parse(readFileSync(join(dir, file)))
+
+function orderFiles(quick) {
+  return Array.from(
+    { length: quick ? 1 : 12 },
+    (_, i) => 'orders-' + String(i + 1).padStart(2, '0') + '.csv',
+  )
+}
+
+// Only hash known inputs. Never follow paths supplied by a checksum file.
+export function checksums(dir, quick) {
+  const inputs = [
+    'run.json',
+    'sizes.json',
+    'memory.json',
+    'rest.csv',
+    'stream.csv',
+    'binance-clients.csv',
+    ...orderFiles(quick),
+    ...Object.keys(projects).flatMap((name) => [
+      'locks/' + name + '/package.json',
+      'locks/' + name + '/package-lock.json',
+    ]),
+  ]
+  return inputs
+    .map((file) => {
+      const hash = createHash('sha256').update(readFileSync(join(dir, file)))
+      return hash.digest('hex') + '  ' + file + '\n'
+    })
+    .join('')
+}
+
+export function checkPins(dir, versions, sizes) {
+  for (const [project, names] of Object.entries(projects)) {
+    const root = join(dir, 'locks', project)
+    const { dependencies } = read(root, 'package.json')
+    const lock = read(root, 'package-lock.json').packages
+    assert.deepEqual(dependencies, lock[''].dependencies)
+    assert.deepEqual(Object.keys(dependencies).sort(), [...names].sort())
+    for (const name of names) {
+      const pin = lock['node_modules/' + name]
+      assert.equal(versions[project][name], pin.version, name)
+      assert.equal(
+        dependencies[name],
+        project === 'candidate' ? 'file:candidate.tgz' : pin.version,
+        name,
+      )
+      assert.ok(pin.integrity, name)
+      if (project === 'published' || name === 'axios') continue
+      const packed = sizes.find((row) => row.name === name)
+      assert.equal(packed.version, pin.version, name)
+      assert.equal(packed.integrity, pin.integrity, name)
+    }
+  }
+}
 
 export function packages(rows) {
   assert.deepEqual(
@@ -30,10 +86,7 @@ export function packages(rows) {
 }
 
 function latency(dir, quick) {
-  const files = Array.from(
-    { length: quick ? 1 : 12 },
-    (_, i) => 'orders-' + String(i + 1).padStart(2, '0') + '.csv',
-  )
+  const files = orderFiles(quick)
   const args = quick ? ['--quick'] : ['--consistent', '--combinations']
   const result = spawnSync(
     process.execPath,
@@ -62,7 +115,10 @@ export function score(dir) {
   const run = read(dir, 'run.json')
   const { quick } = run
   assert.equal(typeof quick, 'boolean')
+  if (readFileSync(join(dir, 'SHA256SUMS'), 'utf8') !== checksums(dir, quick))
+    throw Error('A benchmark input changed after collection.')
   const size = packages(read(dir, 'sizes.json'))
+  checkPins(dir, run.versions, size.rows)
   const memory = summarizeMemory(read(dir, 'memory.json').samples, quick)
   const cpu = summarizeCpu(dir, quick)
   const orders = latency(dir, quick)
@@ -145,6 +201,10 @@ export function score(dir) {
     '',
     '## Memory in bytes',
     '',
+    quick
+      ? 'One short sample per client.'
+      : 'Each median covers five processes with 9,000 signed requests apiece. Retained bytes include heap and array buffers after garbage collection. Peak RSS includes the process.',
+    '',
     '| Client | Retained | Peak RSS |',
     '|---|---:|---:|',
   )
@@ -155,6 +215,8 @@ export function score(dir) {
   lines.push(
     '',
     '## Signed Binance Spot orders in microseconds',
+    '',
+    'The branch is the local package. The sdk and sdk-node-hmac rows use binance, official uses @binance/spot and api-node uses binance-api-node.',
     '',
     '| Operation | Stage | Percentile | Candidate | Best rival | Rival time | 10% lead |',
     '|---|---|---|---:|---|---:|---|',
@@ -177,14 +239,15 @@ export function score(dir) {
     '',
     '## Median CPU time per call in microseconds',
     '',
-    '| Operation | Candidate | Best rival | Rival time | Fastest |',
-    '|---|---:|---|---:|---|',
+    '| Operation | Published | Candidate | Best rival | Rival time | Fastest |',
+    '|---|---:|---:|---|---:|---|',
   )
   for (const r of [...cpu.rows, ...cpu.native])
     lines.push(
       '| ' +
         [
           r.operation,
+          r.times.main.toFixed(3),
           r.branchUs.toFixed(3),
           r.bestClient,
           r.bestUs.toFixed(3),

@@ -13,7 +13,7 @@ import { cpus, release, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { install } from './install.mjs'
-import { score } from './score.mjs'
+import { checksums, score } from './score.mjs'
 
 const {
   values: { quick, replay, out: destination },
@@ -103,6 +103,7 @@ try {
 } finally {
   rmSync(work, { recursive: true, force: true })
 }
+writeFileSync(join(out, 'SHA256SUMS'), checksums(out, quick))
 const { report, ...results } = score(out)
 write('results.json', results)
 writeFileSync(join(out, 'report.md'), report)

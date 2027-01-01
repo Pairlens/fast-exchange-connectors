@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { packages } from './score.mjs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { projects } from './install.mjs'
+import { packages, checkPins, checksums, score } from './score.mjs'
 
 test('Packed and unpacked bytes are independent and every rival counts', () => {
   const panel = [
@@ -21,4 +25,55 @@ test('Packed and unpacked bytes are independent and every rival counts', () => {
   assert.throws(() => packages(panel.slice(0, -1)))
   panel[1].size = 0
   assert.throws(() => packages(panel))
+})
+
+test('Rescoring checks the saved versions, archive integrity and raw samples', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'benchmark-evidence-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const save = (file, value) =>
+    writeFileSync(join(dir, file), JSON.stringify(value))
+  const versions = {}
+  const sizes = []
+  for (const [project, names] of Object.entries(projects)) {
+    const root = 'locks/' + project + '/'
+    mkdirSync(join(dir, root), { recursive: true })
+    const dependencies = {}
+    const packages = { '': { dependencies } }
+    versions[project] = {}
+    for (const name of names) {
+      const version = (versions[project][name] = '1.2.3')
+      const integrity = 'sha512-example'
+      dependencies[name] =
+        project === 'candidate' ? 'file:candidate.tgz' : version
+      packages['node_modules/' + name] = { version, integrity }
+      if (project !== 'published' && name !== 'axios')
+        sizes.push({ name, version, integrity })
+    }
+    save(root + 'package.json', { dependencies })
+    save(root + 'package-lock.json', { packages })
+  }
+  checkPins(dir, versions, sizes)
+  assert.throws(() =>
+    checkPins(
+      dir,
+      versions,
+      sizes.with(0, { ...sizes[0], integrity: 'changed' }),
+    ),
+  )
+  assert.throws(() =>
+    checkPins(dir, { ...versions, unified: { ccxt: '9.0.0' } }, sizes),
+  )
+  save('run.json', { quick: true, versions })
+  for (const file of [
+    'orders-01.csv',
+    'sizes.json',
+    'memory.json',
+    'rest.csv',
+    'stream.csv',
+    'binance-clients.csv',
+  ])
+    save(file, 1)
+  writeFileSync(join(dir, 'SHA256SUMS'), checksums(dir, true))
+  save('orders-01.csv', 2)
+  assert.throws(() => score(dir), /input changed/)
 })

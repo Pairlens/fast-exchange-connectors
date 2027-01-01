@@ -23,6 +23,8 @@ jobs:
       - run: bun run format:check
       - run: bun run typecheck
       - run: bun run test
+      - name: Test benchmark scoring and failure detection
+        run: node --test scripts/competition/check-*.mjs
       - run: bun run build
       - name: Lint published package shape
         run: bun run lint:package
