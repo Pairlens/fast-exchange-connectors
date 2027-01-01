@@ -246,6 +246,26 @@ describe('createRequestLimiter', () => {
     expect(limiter.waiting()).toBe(0)
   })
 
+  it('keeps the surviving weights and their deadlines as the window advances', async () => {
+    const clock = virtualClock(0)
+    const limiter = limiterOn(clock, 10)
+    // Each timestamp spends one more than the previous one.
+    for (let weight = 1; weight <= 4; weight++) {
+      for (let i = 0; i < weight; i++) limiter.spend()
+      clock.advance(100)
+    }
+    await limiter.acquire(3)
+    expect(clock.time).toBe(1101)
+    // The spends at 200 and 300 are still in the budget.
+    await limiter.acquire(4)
+    expect(clock.time).toBe(1301)
+    expect(clock.waits).toEqual([601, 100, 100, 100])
+    await limiter.acquire(3)
+    expect(clock.time).toBe(1301)
+    await limiter.acquire()
+    expect(clock.time).toBe(2102)
+  })
+
   it('forgets the window and the cool-off on reset', async () => {
     const clock = virtualClock()
     const limiter = limiterOn(clock)

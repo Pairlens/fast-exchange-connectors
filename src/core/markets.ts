@@ -64,14 +64,15 @@ export function namedMarket(
   spot: boolean,
 ): Market | null {
   if (!here) return null
-  if (here.recent) {
-    // Only an exact match is reusable, with the same settlement and spot rules.
-    for (const hit of here.recent) {
+  const hits = here.recent
+  if (hits) {
+    for (let i = 0; i < hits.length; i++) {
+      const hit = hits[i]
       if (
-        hit.market.base === base &&
-        hit.market.quote === quote &&
+        hit.spot === spot &&
         hit.settle === settle &&
-        hit.spot === spot
+        hit.market.base === base &&
+        hit.market.quote === quote
       )
         return hit.market
     }

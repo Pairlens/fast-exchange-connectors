@@ -15,6 +15,8 @@ export type Decimal = { readonly digits: bigint; readonly places: number }
 export const ZERO: Decimal = { digits: 0n, places: 0 }
 export const ONE: Decimal = { digits: 1n, places: 0 }
 
+// Positive decimal text with no exponent or redundant leading or trailing zeros.
+export const AMOUNT = /^(?:[1-9]\d*|(?:0|[1-9]\d*)\.\d*[1-9])$/
 const WRITTEN = /^(-?\d+)(?:\.(\d+))?(?:[eE]([+-]?\d{1,3}))?$/
 
 const power = (exponent: number): bigint => 10n ** BigInt(exponent)

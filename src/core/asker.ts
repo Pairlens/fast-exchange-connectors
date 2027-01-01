@@ -106,114 +106,149 @@ export function createAsker(options: AskerOptions): Asker {
     throw trouble('refused', `${file.name} has no test network`)
   }
 
-  const fetchAnswer = async (
+  const fetchAnswer = (
     ask: Leaving,
     from: string,
     sign?: Signer,
     sentBack = 0,
   ): Promise<unknown> => {
-    if ((ask.needsApp || file.needsApp) && network.isWebPage) {
-      if (typeof ask.needsApp === 'object') return ask.needsApp.answers
-      throw trouble('needs-app', `${file.name} lets no web page read this`)
+    let budget: RequestLimiter
+    try {
+      if ((ask.needsApp || file.needsApp) && network.isWebPage) {
+        if (typeof ask.needsApp === 'object')
+          return Promise.resolve(ask.needsApp.answers)
+        throw trouble('needs-app', `${file.name} lets no web page read this`)
+      }
+      budget = budgetOf(ask.to)
+      if (!ask.urgent)
+        return budget.acquire(ask.weight, ask.canWait).then(start)
+      budget.spend(ask.weight)
+      return start()
+    } catch (error) {
+      return Promise.reject(error)
     }
-    const budget = budgetOf(ask.to)
-    if (ask.urgent) budget.spend(ask.weight)
-    else await budget.acquire(ask.weight, ask.canWait)
+
     // Signed now and not before the wait: a signature has a moment in it.
-    let { to, headers, body } = ask
-    if (sign) {
-      const result = sign(ask)
-      const signed = 'then' in result ? await result : result
-      // Omitted fields keep their original value. Explicit undefined clears it.
-      to = signed.to
-      if (Object.hasOwn(signed, 'headers')) headers = signed.headers
-      if (Object.hasOwn(signed, 'body')) body = signed.body
-    } else if (ask.leaves) to = ask.leaves()
-    const url = to.startsWith('/') ? from + to : to
-    const all = { ...file.headers?.(where), ...headers }
-    if (sign) {
-      for (const header in all) {
-        if (!Object.hasOwn(all, header) || FITS_HEADER.test(all[header]))
-          continue
-        // Such as "…", or a quote that a chat has made a nicer one of.
-        throw trouble(
-          'key',
-          `This key for ${file.name} has a character in it that no key has`,
-          { unsent: true },
+    function start(): Promise<unknown> {
+      const { to, headers, body } = ask
+      if (!sign) return send(ask.leaves ? ask.leaves() : to, headers, body)
+      const signed = sign(ask)
+      return 'then' in signed
+        ? Promise.resolve(signed).then(ready)
+        : ready(signed)
+
+      // An omitted field keeps its original value. Explicit undefined clears it.
+      function ready(signed: Signature) {
+        return send(
+          signed.to,
+          Object.hasOwn(signed, 'headers') ? signed.headers : headers,
+          Object.hasOwn(signed, 'body') ? signed.body : body,
         )
       }
     }
-    const stop = new AbortController()
-    const timer = setTimeout(
-      () => stop.abort(),
-      options.timeoutMs ?? TIMEOUT_MS,
-    )
-    let response: Response
-    let text: string
-    try {
-      response = await network.fetch(url, {
-        method: ask.method ?? 'GET',
-        headers: all,
-        body,
-        signal: stop.signal,
-      })
-      text = await response.text()
-    } catch (cause) {
-      const mayBeNo = sign && network.isWebPage && file.account?.hidesNo
-      throw trouble(
-        'network',
-        stop.signal.aborted
-          ? `${file.name} did not answer in time`
-          : mayBeNo
-            ? `${file.name} could not be reached, or it did not accept the key. A web page cannot tell which`
-            : `${file.name} could not be reached`,
-        { cause },
+    async function send(
+      to: string,
+      headers: Signature['headers'],
+      body: Signature['body'],
+    ): Promise<unknown> {
+      const url = to.startsWith('/') ? from + to : to
+      const all = file.headers
+        ? { ...file.headers(where), ...headers }
+        : { ...headers }
+      if (sign) {
+        for (const header in all) {
+          if (!Object.hasOwn(all, header) || FITS_HEADER.test(all[header]))
+            continue
+          // Such as "…", or a quote that a chat has made a nicer one of.
+          throw trouble(
+            'key',
+            `This key for ${file.name} has a character in it that no key has`,
+            { unsent: true },
+          )
+        }
+      }
+      const stop = new AbortController()
+      const timer = setTimeout(
+        () => stop.abort(),
+        options.timeoutMs ?? TIMEOUT_MS,
       )
-    } finally {
-      clearTimeout(timer)
+      let response: Response
+      let text: string
+      try {
+        response = await network.fetch(url, {
+          method: ask.method ?? 'GET',
+          headers: all,
+          body,
+          signal: stop.signal,
+        })
+        text = await response.text()
+      } catch (cause) {
+        throw failed(stop, sign, cause)
+      } finally {
+        clearTimeout(timer)
+      }
+      return result(response, text)
     }
+    function result(response: Response, text: string): unknown {
+      let answer: unknown = text
+      try {
+        answer = readJson(text)
+      } catch {
+        // Fine for a page that says no. Not for one that says yes, see below.
+        if (response.ok) {
+          throw trouble(
+            'unreadable',
+            `${file.name} answered with something that is not data`,
+            { status: response.status },
+          )
+        }
+      }
 
-    let answer: unknown = text
-    try {
-      answer = readJson(text)
-    } catch {
-      // Fine for a page that says no. Not for one that says yes, see below.
-      if (response.ok) {
-        throw trouble(
-          'unreadable',
-          `${file.name} answered with something that is not data`,
-          { status: response.status },
+      const no = file.refusal?.(response.status, answer) ?? null
+      if (!no && response.ok) return answer
+      if (no?.again && sign && sentBack < SEND_AGAIN_MS.length) {
+        return wait(SEND_AGAIN_MS[sentBack]).then(() =>
+          fetchAnswer(ask, from, sign, sentBack + 1),
         )
       }
-    }
-
-    const no = file.refusal?.(response.status, answer) ?? null
-    if (!no && response.ok) return answer
-    if (no?.again && sign && sentBack < SEND_AGAIN_MS.length) {
-      await wait(SEND_AGAIN_MS[sentBack])
-      return fetchAnswer(ask, from, sign, sentBack + 1)
-    }
-    const kind = no?.kind ?? kindOf(response.status)
-    const retryAfterMs =
-      no?.retryAfterMs ??
-      waitOf(response.headers.get('Retry-After')) ??
-      (kind === 'busy' ? COOL_OFF_MS : undefined)
-    if (kind === 'busy' && retryAfterMs) {
-      budget.cooldown(retryAfterMs)
-      const isQuestion = (ask.method ?? 'GET') === 'GET' && !ask.urgent
-      // Only where its file knows how long that is. Anything else is a guess.
-      const isSoon = (no?.retryAfterMs ?? Infinity) <= SOON_MS
-      if (isQuestion && isSoon && sentBack < WAITS) {
-        return fetchAnswer(ask, from, sign, sentBack + 1)
+      const kind = no?.kind ?? kindOf(response.status)
+      const retryAfterMs =
+        no?.retryAfterMs ??
+        waitOf(response.headers.get('Retry-After')) ??
+        (kind === 'busy' ? COOL_OFF_MS : undefined)
+      if (kind === 'busy' && retryAfterMs) {
+        budget.cooldown(retryAfterMs)
+        const isQuestion = (ask.method ?? 'GET') === 'GET' && !ask.urgent
+        // Only where its file knows how long that is. Anything else is a guess.
+        const isSoon = (no?.retryAfterMs ?? Infinity) <= SOON_MS
+        if (isQuestion && isSoon && sentBack < WAITS) {
+          return fetchAnswer(ask, from, sign, sentBack + 1)
+        }
       }
+      throw trouble(kind, sentence(file.name, kind), {
+        said: no?.said ?? wordsIn(answer),
+        status: response.status,
+        retryAfterMs,
+      })
     }
-    throw trouble(kind, sentence(file.name, kind), {
-      said: no?.said ?? wordsIn(answer),
-      status: response.status,
-      retryAfterMs,
-    })
   }
 
+  function failed(
+    stop: AbortController,
+    sign: Signer | undefined,
+    cause: unknown,
+  ) {
+    const mayBeNo = sign && network.isWebPage && file.account?.hidesNo
+    return trouble(
+      'network',
+      stop.signal.aborted
+        ? `${file.name} did not answer in time`
+        : mayBeNo
+          ? `${file.name} could not be reached, or it did not accept the key. A web page cannot tell which`
+          : `${file.name} could not be reached`,
+      { cause },
+    )
+  }
   /** All of a list, or nothing: half of it would look like all of it. */
   const fetchPages = async (
     ask: Ask<unknown>,
@@ -270,33 +305,24 @@ export function createAsker(options: AskerOptions): Asker {
     }
   }
 
-  const askOnce = async <T>(ask: Ask<T>, sign?: Signer): Promise<T> => {
-    // The answer depends on where somebody is, so a new country asks anew.
-    const from = ask.to.startsWith('/') ? home() : ''
-    let said
-    // Signed requests are never shared. In particular, two orders with
-    // identical fields each need their own signature and receipt.
-    if (sign) {
-      said = await (ask.next
-        ? fetchPages(ask, ask.next, from, sign)
-        : fetchAnswer(ask, from, sign))
-    } else {
-      const key = `${ask.method} ${from}${ask.to} ${ask.body ?? ''}`
-      let answer = underway.get(key)
-      if (!answer) {
-        answer = ask.next
-          ? fetchPages(ask, ask.next, from)
-          : ask.together
-            ? fetchTogether(ask, ask.together, from)
-            : fetchAnswer(ask, from)
-        underway.set(key, answer)
-      }
-      try {
-        said = await answer
-      } finally {
-        if (underway.get(key) === answer) underway.delete(key)
-      }
+  async function shared<T>(ask: Ask<T>, from: string) {
+    const key = `${ask.method} ${from}${ask.to} ${ask.body ?? ''}`
+    let answer = underway.get(key)
+    if (!answer) {
+      answer = ask.next
+        ? fetchPages(ask, ask.next, from)
+        : ask.together
+          ? fetchTogether(ask, ask.together, from)
+          : fetchAnswer(ask, from)
+      underway.set(key, answer)
     }
+    try {
+      return await answer
+    } finally {
+      if (underway.get(key) === answer) underway.delete(key)
+    }
+  }
+  function read<T>(ask: Ask<T>, said: unknown) {
     try {
       return ask.read(said)
     } catch (cause) {
@@ -306,7 +332,19 @@ export function createAsker(options: AskerOptions): Asker {
   }
 
   return function ask<T>(question: Ask<T>, sign?: Signer): Promise<T> {
-    const answer = askOnce(question, sign)
+    let answer: Promise<T>
+    try {
+      const from = question.to.startsWith('/') ? home() : ''
+      // A signed question always gets its own request and receipt.
+      const one = !sign
+        ? shared(question, from)
+        : question.next
+          ? fetchPages(question, question.next, from, sign)
+          : fetchAnswer(question, from, sign)
+      answer = one.then((said) => read(question, said))
+    } catch (error) {
+      answer = Promise.reject(error)
+    }
     if (!question.orElse) return answer
     return answer.catch((error: unknown) => {
       if (!isFinal(error) || error.said === null) throw error

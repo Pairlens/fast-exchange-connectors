@@ -209,21 +209,52 @@ it('signs each message exactly as a fresh key would, including after a change of
   )
 })
 
-it('signs the complete UTF-8 message on both sides of the short buffer limit', () => {
+it('matches Node at every SHA-256 block and padding boundary through 1024 bytes', () => {
   const key = { secret: 'example' }
-  for (const text of [
-    '密'.repeat(341),
-    '密'.repeat(342),
-    'a'.repeat(1025),
-    '🙂'.repeat(170) + '\ud800',
-    'a',
-    '',
-  ]) {
-    const expected = createHmac('sha256', key.secret).update(text).digest('hex')
-    expect(hex(signSha256(key, text))).toBe(expected)
+  function check(text: string) {
+    const expected = expectedTag(key.secret, text)
     expect(signHex(key, text)).toBe(expected)
+    expect(Buffer.from(signSha256(key, text)).toString('hex')).toBe(expected)
   }
-  forgetKey(key)
+  try {
+    // Change the contents between blocks so a repeated or skipped block shows.
+    const message = Array.from({ length: 1025 }, (_, i) =>
+      String.fromCharCode(32 + (i % 95)),
+    ).join('')
+    // Three-byte characters exercise the full short buffer before the
+    // longer messages fall back to streaming.
+    const wide = '甲乙丙丁戊'.repeat(69)
+    for (let n = 0; n <= message.length; n++) {
+      check(message.slice(0, n))
+      check(wide.slice(0, Math.floor(n / 3)) + 'ab'.slice(0, n % 3))
+    }
+
+    // Keys longer than one block are hashed before use. Count UTF-8 bytes,
+    // including the replacement character for each unpaired surrogate.
+    for (const secret of [
+      '',
+      'k'.repeat(63),
+      'ø'.repeat(32),
+      'ø'.repeat(32) + '!',
+      '\ud800€\udc00',
+      'long密🙂'.repeat(4096),
+    ]) {
+      key.secret = secret
+      for (const n of [0, 55, 56, 63, 64, 119, 120, 127, 128, 1024])
+        check(message.slice(0, n))
+      for (const text of [
+        '密'.repeat(341),
+        '密'.repeat(342),
+        '🙂'.repeat(170) + '\ud800',
+        'a'.repeat(61) + '\udc00',
+        '\ud800\ud800x\udc00\udc00',
+        'a\0b',
+      ])
+        check(text)
+    }
+  } finally {
+    forgetKey(key)
+  }
 })
 
 it('uses fresh bytes when the encoded length stays the same', () => {
@@ -450,6 +481,58 @@ it('keeps the message intact when an encoder signs a nested order', () => {
   try {
     expect(signHex(key, 'outer')).toBe(expectedTag(key.secret, 'outer'))
     expect(encode).toHaveBeenCalledTimes(1)
+  } finally {
+    encode.mockRestore()
+    forgetKey(key)
+  }
+})
+
+it.each(['rotation', 'close'])(
+  'finishes with the original secret after a nested key %s',
+  (change) => {
+    const key = { secret: 'original' }
+    const original = encoder.encodeInto.bind(encoder)
+    signHex(key, 'prepare')
+    const encode = spyOn(encoder, 'encodeInto').mockImplementationOnce(
+      (text, bytes) => {
+        const result = original(text, bytes)
+        if (change === 'rotation') key.secret = 'new secret'
+        else forgetKey(key)
+        expect(hex(signSha256(key, 'nested'))).toBe(
+          expectedTag(key.secret, 'nested'),
+        )
+        return result
+      },
+    )
+    try {
+      expect(signHex(key, 'outer')).toBe(expectedTag('original', 'outer'))
+      expect(encode).toHaveBeenCalled()
+      expect(signHex(key, 'next')).toBe(expectedTag(key.secret, 'next'))
+    } finally {
+      encode.mockRestore()
+      forgetKey(key)
+    }
+  },
+)
+
+it('clears a partially encoded message and signs again after the encoder throws', () => {
+  const key = { secret: 'example' }
+  const original = encoder.encodeInto.bind(encoder)
+  signHex(key, 'prepare')
+  const encode = spyOn(encoder, 'encodeInto').mockImplementationOnce(
+    (text, bytes) => {
+      original(text, bytes)
+      throw new Error('Encoding stopped')
+    },
+  )
+  try {
+    expect(() => signHex(key, 'message')).toThrow('Encoding stopped')
+    const [, bytes] = encode.mock.calls[0]
+    expect(bytes).toBeInstanceOf(Uint8Array)
+    expect((bytes as Uint8Array).every((byte) => byte === 0)).toBe(true)
+    expect(hex(signSha256(key, 'retry'))).toBe(expectedTag(key.secret, 'retry'))
+    expect(encode).toHaveBeenCalledTimes(2)
+    expect(signHex(key, 'again')).toBe(expectedTag(key.secret, 'again'))
   } finally {
     encode.mockRestore()
     forgetKey(key)

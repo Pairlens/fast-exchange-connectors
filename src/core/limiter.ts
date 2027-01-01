@@ -64,7 +64,6 @@ export type RequestLimiterOptions = {
 }
 
 type Caller = { weight: number; go: () => void }
-type Spend = { at: number; weight: number; next?: Spend }
 
 /**
  * Sliding-window limiter, or one that fills up again with `refills`.
@@ -81,9 +80,10 @@ export function createRequestLimiter(
   const now = options.now ?? (() => Date.now())
   const delay = options.delay ?? wait
 
-  /** Let the oldest request expire without moving the rest of the window. */
-  let first: Spend | undefined
-  let last: Spend | undefined
+  // Store timestamp and weight together, without a new object for each
+  // millisecond. Drop the expired prefix when it holds half the storage.
+  let history: number[] = []
+  let first = 0
   let spent = 0
   /** When `spent` was last worked out, where it comes back little by little. */
   let countedAt = 0
@@ -102,13 +102,15 @@ export function createRequestLimiter(
       if (spent < 0) spent = 0
       countedAt = t
     } else {
-      while (first && t - first.at >= windowMs) {
-        spent -= first.weight
-        first = first.next
+      while (first < history.length && t - history[first] >= windowMs) {
+        spent -= history[first + 1]
+        first += 2
       }
-      if (!first) {
-        last = undefined
-        spent = 0
+      if (first === history.length) {
+        history.length = first = spent = 0
+      } else if (first * 2 >= history.length) {
+        history = history.slice(first)
+        first = 0
       }
     }
     if (queued) {
@@ -119,23 +121,20 @@ export function createRequestLimiter(
           1 +
           (refills
             ? Math.ceil((excess * windowMs) / capacity)
-            : windowMs - (t - first!.at))
+            : windowMs - (t - history[first]))
         )
     }
     if (!refills) {
       // Requests in the same millisecond leave the window together.
+      const last = history.length - 1
       if (
-        last?.at === t &&
-        Number.isSafeInteger(last.weight) &&
+        last > 0 &&
+        history[last - 1] === t &&
+        Number.isSafeInteger(history[last]) &&
         Number.isSafeInteger(weight)
       ) {
-        last.weight += weight
-      } else {
-        const next: Spend = { at: t, weight, next: undefined }
-        if (last) last.next = next
-        else first = next
-        last = next
-      }
+        history[last] += weight
+      } else history.push(t, weight)
     }
     spent += weight
     return 0
@@ -174,7 +173,7 @@ export function createRequestLimiter(
     },
     waiting,
     reset() {
-      first = last = undefined
+      first = history.length = 0
       spent = 0
       cooldownUntil = 0
     },

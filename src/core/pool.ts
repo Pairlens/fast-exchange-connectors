@@ -19,7 +19,7 @@ import {
 } from '../errors'
 import { readJson } from './json'
 import { createRequestLimiter } from './limiter'
-import { Socket, retryDelay } from './socket'
+import { createSocket, retryDelay, type Socket } from './socket'
 import type {
   Badge,
   Line,
@@ -290,7 +290,7 @@ export function createPool(opts: PoolOptions): TopicPool {
       })
     }
 
-    const socket = new Socket({
+    const socket = createSocket({
       connect: network.connect,
       url,
       onMessage: read,

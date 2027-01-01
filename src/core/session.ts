@@ -8,7 +8,7 @@
  */
 
 import type { SocketEvents, SocketMessage } from '../network'
-import { Socket, retryDelay } from './socket'
+import { createSocket, retryDelay, type Socket } from './socket'
 import type { SocketSessionOptions } from './socket'
 
 export type { SocketSessionOptions } from './socket'
@@ -135,7 +135,7 @@ export class SocketSession {
 
   constructor(opts: SocketSessionOptions) {
     this.#entries = new SessionEvents(opts)
-    this.#socket = new Socket(this.#entries)
+    this.#socket = createSocket(this.#entries)
   }
 
   /** The first registration of a key supplies the state for all its listeners. */

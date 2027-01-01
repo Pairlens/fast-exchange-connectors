@@ -3,7 +3,7 @@
 /** Signing with a secret both sides know, as most exchanges want it. */
 
 import { hmac } from '@noble/hashes/hmac.js'
-import { sha256, sha384, sha512 } from '@noble/hashes/sha2.js'
+import { _SHA256, sha256, sha384, sha512 } from '@noble/hashes/sha2.js'
 import { fromBase64 } from './base64'
 import { bytesOf, encoder, hex } from './encoding'
 import type { Key } from '../types'
@@ -35,13 +35,36 @@ export function forgetKey(key: Key): void {
   keys.delete(key)
 }
 
-// digestInto() destroys the clone. Reuse its empty buffers for the next
-// synchronous SHA-256 signature. Never share a live state or an output.
-let spare: State['base'] | undefined
-const buffer = /* @__PURE__ */ new Uint8Array(1024)
-// Requests often have the same encoded length. Only the view is retained.
-let message: Uint8Array | undefined
-let writing = false
+// A short request fits in one cleared buffer, including the SHA-256
+// padding. Noble prepares both HMAC key blocks and processes every round.
+// Copy both states before encoding. A wrapped encoder can close the account
+// or sign another message with a different secret before returning.
+class RequestHash extends _SHA256 {
+  finish(data: DataView, size: number) {
+    // Each prepared key has already contributed one 64-byte block.
+    // Append the high bit, zero padding and the big-endian bit length.
+    const end = (size + 9 + 63) & ~63
+    data.setUint8(size, 128)
+    data.setUint32(end - 4, (64 + size) * 8)
+    for (let i = 0; i < end; i += 64) this.process(data, i)
+    for (let i = 0; i < 8; i++) data.setInt32(4 * i, this.S[i])
+  }
+  clear() {
+    this.roundClean()
+    this.destroy()
+  }
+}
+function buffers() {
+  const bytes = new Uint8Array(1024)
+  return {
+    bytes,
+    data: new DataView(bytes.buffer),
+    inner: new RequestHash(),
+    outer: new RequestHash(),
+  }
+}
+// Null means a nested call must use a separate streaming signer.
+let spare: ReturnType<typeof buffers> | null | undefined
 
 /** Prepare the key once. Each request signs its own message on a fresh clone. */
 function signInto(key: Key, text: string, tag: Uint8Array): Uint8Array {
@@ -57,25 +80,34 @@ function signInto(key: Key, text: string, tag: Uint8Array): Uint8Array {
       bytes.fill(0)
     }
   }
-  const copy = saved.base._cloneInto(spare)
-  spare = undefined
-  // UTF-8 needs at most three bytes per UTF-16 code unit.
-  // An application can wrap encodeInto and sign again before it returns.
-  if (!writing && text.length * 3 <= buffer.length && encoder.encodeInto) {
-    writing = true
-    let written = buffer.length
+  // At most three UTF-8 bytes per UTF-16 code unit. Longer messages
+  // use the ordinary streaming API and never borrow the short buffer.
+  if (spare === null || text.length * 3 + 9 > 1024 || !encoder.encodeInto) {
+    const copy = saved.base.clone()
     try {
-      written = encoder.encodeInto(text, buffer).written
-      if (message?.length !== written) message = buffer.subarray(0, written)
-      copy.update(message)
+      copy.update(bytesOf(text)).digestInto(tag)
+      return tag
     } finally {
-      buffer.fill(0, 0, written)
-      writing = false
+      copy.destroy()
     }
-  } else copy.update(bytesOf(text))
-  copy.digestInto(tag)
-  spare = copy
-  return tag
+  }
+  const work = spare ?? buffers()
+  spare = null
+  const { inner, outer, bytes, data } = work
+  try {
+    saved.base.iHash._cloneInto(inner)
+    saved.base.oHash._cloneInto(outer)
+    inner.finish(data, encoder.encodeInto(text, bytes).written)
+    bytes.fill(0, 32)
+    outer.finish(data, 32)
+    tag.set(bytes.subarray(0, 32))
+    return tag
+  } finally {
+    inner.clear()
+    outer.destroy()
+    bytes.fill(0)
+    spare = work
+  }
 }
 
 export const signSha256 = (key: Key, text: string) =>

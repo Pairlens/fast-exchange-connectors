@@ -488,25 +488,30 @@ function open(
     return namedMarket(listed(), name, isOfCoins(name))
   }
 
-  const market = async (name: MarketName | OutcomeName): Promise<Market> => {
-    if ('outcome' in name) {
-      const id = await outcomeId(name.outcome)
-      const [here] = id === null ? [] : await outcomes().find([id])
-      if (here) return here
-      throw unlisted(name)
+  const market = (name: MarketName | OutcomeName): Promise<Market> => {
+    try {
+      if ('outcome' in name) return outcome(name)
+      const list = listed()
+      if (!list && keeping) return keeping.then(() => inList(name, listed()))
+      return inList(name, list)
+    } catch (error) {
+      return Promise.reject(error)
     }
-    let list = listed()
-    if (!list && keeping) {
-      await keeping
-      list = listed()
-    }
+  }
+  function inList(name: MarketName, list: Listing | null): Promise<Market> {
     const here = namedMarket(list, name, isOfCoins(name))
     const age = Date.now() - (list?.at ?? 0)
-    if (here) {
-      // Fresh prices do not wait for a fresh list.
-      if (age > HOUR_MS) void markets().catch(() => {})
-      return here
-    }
+    if (!here) return missing(name, age)
+    if (age > HOUR_MS) void markets().catch(() => {})
+    return Promise.resolve(here)
+  }
+  async function outcome(name: OutcomeName) {
+    const id = await outcomeId(name.outcome)
+    const [here] = id === null ? [] : await outcomes().find([id])
+    if (here) return here
+    throw unlisted(name)
+  }
+  async function missing(name: MarketName, age: number) {
     if (age > LIST_AGAIN_MS) {
       await fetchMarkets()
       const found = known(name)

@@ -6,12 +6,12 @@ import {
   addNews,
   fillsOf,
   joinNews,
-  OrderKeeper,
+  createOrderKeeper,
   wholeOrder,
 } from '../core/order-keeper'
 import { market, until, wait } from './pretend'
 import type { Fill, OrderNews, OrderOut } from '../format'
-import type { OrderKeeperOptions } from '../core/order-keeper'
+import type { OrderKeeper, OrderKeeperOptions } from '../core/order-keeper'
 import type { AccountOrder } from '../types'
 
 const A = market('A')
@@ -76,7 +76,7 @@ function start(
   const heard: Array<AccountOrder> = []
   const lookedUp: Array<string> = []
   let fillsAsked = 0
-  const made = new OrderKeeper({
+  const made = createOrderKeeper({
     market: (id) => (id === 'AUSD' ? A : null),
     order: async (_, id) => {
       lookedUp.push(id)

@@ -27,20 +27,6 @@ const webKeys = new WeakMap<
   { secret: string; imported: Promise<CryptoKey>; key?: CryptoKey }
 >()
 
-// A signed query normally contains only ASCII and often has the same
-// byte length as the previous one. Lend its cleared array to just one
-// request. If UTF-8 needs more space, encode the entire message anew.
-let spare: Uint8Array<ArrayBuffer> | undefined
-function message(text: string) {
-  const bytes = spare
-  if (bytes?.length === text.length && encoder.encodeInto) {
-    spare = undefined
-    if (encoder.encodeInto(text, bytes).read === text.length) return bytes
-    bytes.fill(0)
-  }
-  return encoder.encode(text)
-}
-
 export function requestHex(key: Key, text: string, urgent = false) {
   // Time-sensitive orders use the same synchronous signer as other runtimes.
   // Leave the previous key to finish any outstanding Web Crypto requests.
@@ -81,12 +67,11 @@ async function webRequest(key: Key, text: string) {
       }
     }
     const imported = (saved.key ??= await saved.imported)
-    const raw = message(text)
+    const raw = encoder.encode(text)
     try {
       return hex(new Uint8Array(await subtle.sign('HMAC', imported, raw)))
     } finally {
       raw.fill(0)
-      if (raw.length <= 1024) spare = raw
     }
   } catch {
     // The secret may have changed or the account closed while signing.

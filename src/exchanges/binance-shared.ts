@@ -329,7 +329,13 @@ export function refusal(status: number, answer: any): Refusal | null {
   const code: unknown = answer?.code
   // A yes may have a code as well: 200.
   if (typeof code !== 'number' || code >= 0) return null
-  const said: string | undefined = answer.msg || undefined
+  return reason(status, code, answer.msg || undefined)
+}
+function reason(
+  status: number,
+  code: number,
+  said: string | undefined,
+): Refusal {
   if (code === UNLISTED) return { kind: 'unlisted', said }
   if (NOT_THERE.includes(code)) return { kind: 'gone', said }
   if (TOO_OFTEN.includes(code) || status === 429 || status === 418) {

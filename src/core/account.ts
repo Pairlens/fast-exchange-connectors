@@ -13,7 +13,7 @@ import { wait } from './time'
 import { isExchangeError, isFinal } from '../errors'
 import { askAll, sentence } from './asker'
 import {
-  OrderKeeper,
+  createOrderKeeper,
   addNews,
   asFirst,
   coins,
@@ -513,42 +513,55 @@ export function createAccount(deps: AccountDeps): Account {
     return { state: isSure ? 'refused' : 'unknown', error: lost }
   }
 
+  async function prepare(order: Order, out: OrderOut) {
+    if (!isKeyFine && file.checkFirst?.(shapeOf(out))) {
+      const wrong = await check()
+      if (wrong) throw new UnclearOrder(wrong)
+    }
+    const { market, trigger, type } = out
+    if (trigger && file.triggersByPrice) {
+      tools.notPassed!(out, trigger, await deps.book(market))
+    }
+    // An order that cannot leave has changed nothing until here.
+    if (order.leverage !== undefined) {
+      out.leverage = (await changeLeverage(market, order.leverage)).to
+    } else if (file.leverageOnOrder && market.kind === 'perp') {
+      out.leverage = await leverage(market)
+    }
+    if (type === 'market') {
+      if (file.walksBook && !trigger) {
+        const book = await deps.book(market, Infinity)
+        Object.assign(out, tools.walk!(book, out, file.walksBook))
+      } else if (out.price === null && file.worstPrice) {
+        const worst = worstShareOf(file, shapeOf(out))
+        if (worst) {
+          const share = worst.market
+          out.price = tools.worstFromBook!(
+            await deps.book(market),
+            out.side,
+            typeof share === 'number' ? share : share(market),
+            market,
+          )
+        }
+      }
+    }
+  }
+
   const placeOrder: Account['placeOrder'] = async (order) => {
     let question
     let out: OrderOut
     try {
       if (typeof tryOut === 'string') throw new UnclearOrder(tryOut)
       out = readOrder(order, await find(order.market), file, mode, name, ownId)
-      if (!isKeyFine && file.checkFirst?.(shapeOf(out))) {
-        const wrong = await check()
-        if (wrong) throw new UnclearOrder(wrong)
-      }
-      const { market, trigger, type } = out
-      if (trigger && file.triggersByPrice) {
-        tools.notPassed!(out, trigger, await deps.book(market))
-      }
-      // An order that cannot leave has changed nothing until here.
-      if (order.leverage !== undefined) {
-        out.leverage = (await changeLeverage(market, order.leverage)).to
-      } else if (file.leverageOnOrder && market.kind === 'perp') {
-        out.leverage = await leverage(market)
-      }
-      if (type === 'market') {
-        if (file.walksBook && !trigger) {
-          const book = await deps.book(market, Infinity)
-          Object.assign(out, tools.walk!(book, out, file.walksBook))
-        } else if (out.price === null && file.worstPrice) {
-          const worst = worstShareOf(file, shapeOf(out))
-          if (worst) {
-            const share = worst.market
-            out.price = tools.worstFromBook!(
-              await deps.book(market),
-              out.side,
-              typeof share === 'number' ? share : share(market),
-              market,
-            )
-          }
-        }
+      // Most spot orders can leave immediately. Keep account checks and
+      // market-dependent preparation off this path when neither applies.
+      if (
+        (!isKeyFine && file.checkFirst) ||
+        (out.trigger && file.triggersByPrice) ||
+        out.market.kind === 'perp' ||
+        (out.type === 'market' && (file.walksBook || file.worstPrice))
+      ) {
+        await prepare(order, out)
       }
       if (tryOut) {
         await ask(tryOut(out, key, where))
@@ -828,7 +841,7 @@ export function createAccount(deps: AccountDeps): Account {
     let askingAt = 0
     let broken: LineState | null = null
 
-    const keeper = new OrderKeeper({
+    const keeper = createOrderKeeper({
       market: known,
       nameOf,
       order: (market, id) => findOrder(market, { id }),

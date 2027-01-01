@@ -7,6 +7,7 @@
  */
 
 import {
+  AMOUNT,
   ONE,
   ZERO,
   compare,
@@ -56,7 +57,6 @@ function above0(text: unknown, what: string): Decimal {
 // A canonical amount at a decimal tick already fits if it has no
 // more fractional places than the tick. Other rules need exact arithmetic.
 const TICK = /^0\.0*1$/
-const AMOUNT = /^(?:[1-9]\d*|(?:0|[1-9]\d*)\.\d*[1-9])$/
 function fitsTick(text: unknown, tick: string): text is string {
   if (typeof text !== 'string' || !TICK.test(tick) || !AMOUNT.test(text))
     return false
@@ -76,6 +76,14 @@ function priceOf(text: unknown, what: string, market: Market): string {
     fitsTick(text, step)
   )
     return text
+  return checkPrice(text, what, market, below)
+}
+function checkPrice(
+  text: unknown,
+  what: string,
+  market: Market,
+  below: Market['price']['below'],
+) {
   const price = above0(text, what)
   if (!isPrice(price, market.price)) {
     const message = `${what} of ${text} does not fit ${market.id}, `
@@ -101,6 +109,14 @@ function sizeOf(size: Order['size'], market: Market): string {
   const text = inCoins ? size.coins : size.contracts
   const convert = inCoins && market.contractSize !== 1
   if (!convert && fitsTick(text, tick)) return text
+  return checkSize(text, tick, convert, market)
+}
+function checkSize(
+  text: unknown,
+  tick: string,
+  convert: boolean,
+  market: Market,
+) {
   const step = decimal(tick)
   const asked = above0(text, 'The size')
   const per = convert ? decimal(market.contractSize) : null

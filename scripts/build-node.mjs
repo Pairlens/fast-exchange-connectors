@@ -14,6 +14,7 @@ const banner =
 // Reuse the specialist signing modules. They already load their own key and
 // wallet helpers. Keep the order validation and error classes in one graph.
 const shared = [
+  'bitfinex-account',
   'coinbase-account',
   'hyperliquid-account',
   'kalshi-account',

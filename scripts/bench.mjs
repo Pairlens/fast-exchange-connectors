@@ -315,7 +315,10 @@ async function* workloads(dist) {
 
   if (onlyFrames) return
 
-  const { OrderKeeper } = await load('core/order-keeper')
+  const {
+    OrderKeeper,
+    createOrderKeeper = (options) => new OrderKeeper(options),
+  } = await load('core/order-keeper')
   const { BookKeeper } = await load('core/book')
   const { pagesBack } = await load('core/pages')
   const { keepTrades, foldedSource } = await load('core/watch')
@@ -343,7 +346,7 @@ async function* workloads(dist) {
     },
   ])
   const keeper = (say) =>
-    new OrderKeeper({
+    createOrderKeeper({
       market: () => spot,
       order: async () => null,
       fills: async () => [],

@@ -18,7 +18,7 @@
  *   browser, because Binance does not say that it may come.
  */
 
-import { decimal, plus, quotient, writeDecimal } from '../core/decimal'
+import { AMOUNT, decimal, plus, quotient, writeDecimal } from '../core/decimal'
 import { signHex } from '../core/hmac'
 import {
   above0,
@@ -104,8 +104,15 @@ function placed(
   raw: Pick<BinanceOrder, 'executedQty' | 'cummulativeQuoteQty' | 'orderId'>,
 ) {
   const { executedQty, cummulativeQuoteQty, orderId } = raw
+  if (executedQty === '0') return { id: String(orderId), filled: '0' }
   const size = decimal(executedQty)
-  const result: Placed = { id: String(orderId), filled: writeDecimal(size) }
+  const result: Placed = {
+    id: String(orderId),
+    filled:
+      typeof executedQty === 'string' && AMOUNT.test(executedQty)
+        ? executedQty
+        : writeDecimal(size),
+  }
   if (above0(executedQty) && above0(cummulativeQuoteQty)) {
     result.averagePrice = quotient(decimal(cummulativeQuoteQty), size, PLACES)
   }
