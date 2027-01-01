@@ -43,6 +43,7 @@ const info = {
     '--porcelain',
     '--',
     'src',
+    'platform',
     'scripts',
     'bun.lock',
     'README.md',
