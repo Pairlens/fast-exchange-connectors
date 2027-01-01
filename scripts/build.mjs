@@ -116,6 +116,10 @@ function completeImports() {
     // Compact individual modules so the browser still gets to choose
     // exchanges. Leave exported names, class names and pure hints intact.
     if (file.endsWith('.js')) {
+      const format = {
+        preserve_annotations: true,
+        comments: /Copyright|SPDX-License/,
+      }
       const result = minify_sync(code, {
         module: true,
         ecma: 2022,
@@ -128,12 +132,24 @@ function completeImports() {
           sequences: false,
           conditionals: false,
         },
-        format: {
-          preserve_annotations: true,
-          comments: /Copyright|SPDX-License/,
-        },
+        format,
       })
-      code = result.code + '\n'
+      // The first pass keeps module bindings stable during compression.
+      // Now shorten private names, leaving named imports alone so Terser
+      // does not add an alias for every imported helper.
+      const reserved = new Set()
+      for (const [, list] of result.code.matchAll(/import\s*\{([^}]*)\}/g)) {
+        for (const id of list.split(','))
+          reserved.add(id.trim().split(' ').at(-1))
+      }
+      code =
+        minify_sync(result.code, {
+          module: true,
+          ecma: 2022,
+          compress: false,
+          mangle: { keep_classnames: true, reserved: [...reserved] },
+          format,
+        }).code + '\n'
     }
     fs.writeFileSync(file, code)
   }

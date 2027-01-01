@@ -364,9 +364,9 @@ export const stateOf = (status: string): OrderState => STATES[status] ?? 'open'
 export const priceOrNull = (text: string | undefined): string | null =>
   above0(text) === null ? null : plain(text as string)
 
-/** 36 letters, digits, dashes and lines. A pair puts two more behind it. */
+/** Binance accepts 36 characters. Pairs reserve the last two for suffixes. */
 const MOST = 34
-const FITS = /* @__PURE__ */ new RegExp(`^[\\w-]{1,${MOST}}$`)
+const FITS = /^[\w-]{1,34}$/
 
 /** An order that came through a broker begins with its code. */
 const markOf = ({ code }: Broker): string => `x-${code}`
@@ -376,8 +376,7 @@ export function ownId(id: string, broker: Broker | null): string {
   const mark = markOf(broker)
   if (id.startsWith(mark) && FITS.test(id)) return id
   const room = MOST - mark.length
-  const short = new RegExp(`^[\\w-]{1,${room}}$`)
-  return mark + fitId(id, short, Math.min(room, 32))
+  return mark + fitId(id, FITS, room)
 }
 
 /**

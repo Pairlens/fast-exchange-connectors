@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Juan Ignacio Molina Estrada
 // SPDX-License-Identifier: MIT
-import { createHmac } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 import { readdir } from 'node:fs/promises'
 import {
   afterAll,
@@ -243,6 +243,25 @@ describe('an order with a mark', () => {
     expect(long).toMatch(/^x-CODE12[0-9a-f]{26}$/)
     // It comes back from Binance that way, and is found by it.
     expect(ownId(long, broker)).toBe(long)
+  })
+
+  it('counts the broker prefix once and hashes the entire id when it no longer fits', () => {
+    const { ownId } = kitOf(binance).account
+    const exact = 'a'.repeat(34)
+    expect(ownId(exact, null)).toBe(exact)
+    for (const code of ['A', 'B'.repeat(14)]) {
+      const prefix = `x-${code}`
+      const room = 34 - prefix.length
+      const fits = 'Z'.repeat(room)
+      expect(ownId(fits, { code })).toBe(prefix + fits)
+      expect(ownId(prefix + fits, { code })).toBe(prefix + fits)
+      for (const id of [fits + '1', prefix + fits + '2', 'space here', 'λ']) {
+        const hash = createHash('sha256').update(id).digest('hex')
+        const sent = ownId(id, { code })
+        expect(sent).toBe(prefix + hash.slice(0, room))
+        expect(ownId(sent, { code })).toBe(sent)
+      }
+    }
   })
 
   it('is signed by the partner itself at KuCoin', async () => {
