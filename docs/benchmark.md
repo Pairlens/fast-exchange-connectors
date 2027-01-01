@@ -2,7 +2,7 @@
 
 The [weekly run](https://github.com/Pairlens/fast-exchange-connectors/actions/workflows/benchmark.yml) compares the package built from a commit with the latest published clients. It tests local work with recorded and synthetic replies. It uses dummy credentials and sends no orders to an exchange.
 
-See the [latest comparison](benchmark-node.md) and the [first full run](benchmark-results.md) for worked examples.
+See the [latest comparison](benchmark-ids.md) and the [first full run](benchmark-results.md) for worked examples.
 
 ## Run it yourself
 
