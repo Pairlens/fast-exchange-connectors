@@ -35,6 +35,8 @@ export function forgetKey(key: Key): void {
   keys.delete(key)
 }
 
+// The package pins the noble version that exposes this compression API.
+// Run the HMAC boundary and key lifecycle tests before changing that pin.
 // A short request fits in one cleared buffer, including the SHA-256
 // padding. Noble prepares both HMAC key blocks and processes every round.
 // Copy both states before encoding. A wrapped encoder can close the account

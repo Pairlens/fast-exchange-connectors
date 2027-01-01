@@ -895,6 +895,25 @@ describe('a key', () => {
     expect(net.sent[0].headers.Signed).not.toBe(net.sent[1].headers.Signed)
   })
 
+  it('takes one snapshot of the exchange headers for each request', async () => {
+    const net = new FakeNet()
+      .answer('/markets', [A])
+      .answer('/place', { id: '77' })
+    const file = pretend({ account: pretendAccount() })
+    let reads = 0
+    Object.defineProperty(file, 'headers', {
+      get() {
+        const sequence = String(++reads)
+        return () => ({ Sequence: sequence })
+      },
+    })
+    open = createExchange(file, { network: net.network })
+    const account = open.connect({ key: { word: 'secret' } })
+    expect(await why(account, limit())).toBe('accepted')
+    expect(net.sent[0].headers.Sequence).toBe('1')
+    expect(reads).toBe(1)
+  })
+
   it('retains omitted signing fields and clears explicit undefined fields', async () => {
     const { account, net } = start({
       place: () => ({

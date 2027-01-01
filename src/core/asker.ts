@@ -152,9 +152,8 @@ export function createAsker(options: AskerOptions): Asker {
       body: Signature['body'],
     ): Promise<unknown> {
       const url = to.startsWith('/') ? from + to : to
-      const all = file.headers
-        ? { ...file.headers(where), ...headers }
-        : { ...headers }
+      const defaults = file.headers?.(where)
+      const all = defaults ? { ...defaults, ...headers } : { ...headers }
       if (sign) {
         for (const header in all) {
           if (!Object.hasOwn(all, header) || FITS_HEADER.test(all[header]))

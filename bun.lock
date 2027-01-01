@@ -6,7 +6,7 @@
       "name": "@pairlens/fast-exchange-connectors",
       "dependencies": {
         "@noble/curves": "^2.5.1",
-        "@noble/hashes": "^2.5.1",
+        "@noble/hashes": "2.5.1",
       },
       "devDependencies": {
         "@arethetypeswrong/cli": "^0.18.6",
