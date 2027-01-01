@@ -11,10 +11,28 @@ export function above0(
   return amount > 0 ? amount : null
 }
 
+// A book can contain thousands of decimal strings. With at most 15 digits,
+// the integer and divisor are both exact. Only the division rounds. Leave
+// signs (including negative zero), exponents and longer strings to Number.
+const scale: number[] = []
+function amount(text: number | string): number {
+  if (typeof text !== 'string' || text.length < 6 || text.length > 15)
+    return Number(text)
+  let value = 0
+  let places = 0
+  for (let i = 0; i < text.length; i++) {
+    const digit = text.charCodeAt(i) - 48
+    if (digit >= 0 && digit <= 9) value = value * 10 + digit
+    else if (text[i] === '.' && !places) places = text.length - i - 1
+    else return Number(text)
+  }
+  return value / (scale[places] ??= 10 ** places)
+}
+
 /** Many exchanges put counts or checksums after the two fields we use. */
 export const level = (
   row: readonly [string | number, string | number, ...unknown[]],
-): Level => [Number(row[0]), Number(row[1])]
+): Level => [amount(row[0]), amount(row[1])]
 
 /** A timestamp in milliseconds followed by open, high, low, close and volume. */
 export const candle = (
@@ -29,11 +47,11 @@ export const candle = (
   ],
 ): Candle => ({
   ts: Number(row[0]),
-  open: Number(row[1]),
-  high: Number(row[2]),
-  low: Number(row[3]),
-  close: Number(row[4]),
-  volume: Number(row[5]),
+  open: amount(row[1]),
+  high: amount(row[2]),
+  low: amount(row[3]),
+  close: amount(row[4]),
+  volume: amount(row[5]),
 })
 
 /** Enough for an immediate price or chart while the market list is on its way. */

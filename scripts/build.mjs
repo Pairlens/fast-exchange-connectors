@@ -99,8 +99,8 @@ function completeImports() {
         return `${keyword}${gap}${quote}${at ?? spec}.js${quote}`
       })
     }
-    // Fold constants and remove dead branches within each module. Keep
-    // names, separate statements and the hints that let a page drop accounts.
+    // Let Terser group adjacent declarations. Keep names, line breaks and
+    // the hints that let a page drop accounts.
     if (file.endsWith('.js')) {
       const result = minify_sync(code, {
         module: true,
@@ -112,12 +112,11 @@ function completeImports() {
           reduce_funcs: false,
           pure_getters: false,
           sequences: false,
-          join_vars: false,
           conditionals: false,
         },
         format: {
           beautify: true,
-          indent_level: 2,
+          indent_level: 1,
           preserve_annotations: true,
           comments: /Copyright|SPDX-License/,
         },

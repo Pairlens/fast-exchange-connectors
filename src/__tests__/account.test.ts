@@ -76,6 +76,27 @@ describe('an order', () => {
     expect(net.sent).toHaveLength(1)
   })
 
+  it('remembers a rewritten id until the wire spelling is reused', async () => {
+    const { account, net } = start({
+      ownId: (id) => (id === 'needs changing' ? 'short' : id),
+    })
+    let next = 0
+    net.answer('/place', () => ({ id: String(++next) }))
+    const place = async (clientOrderId: string) => {
+      expect(await why(account, limit({ clientOrderId }))).toBe('accepted')
+      const id = String(next)
+      // Here the exchange only gives its own order number back.
+      const order = { id, marketId: A.id, state: 'open', size: '5' }
+      net.answer('/order?', { order })
+      expect((await account.order(A, { id }))?.clientOrderId).toBe(
+        clientOrderId,
+      )
+    }
+    await place('plain')
+    await place('needs changing')
+    await place('short')
+  })
+
   it('keeps the right order numbers when a full history reuses a client id', async () => {
     let next = 0
     const net = new FakeNet()
@@ -83,7 +104,9 @@ describe('an order', () => {
       .answer('/place', () => ({ id: 'n' + next++ }))
       .answer('/order?', { order: null })
     const file = pretend({
-      account: pretendAccount(),
+      account: pretendAccount({
+        ownId: (id) => (Number(id) < 3 ? 'own-' + id : id),
+      }),
       budget: { weight: 10_000, perMs: 1000 },
     })
     open = createExchange(file, { network: net.network })
@@ -96,6 +119,14 @@ describe('an order', () => {
     }
 
     for (let id = 0; id <= 5000; id++) await place(id)
+    // The following unchanged ids still evict the oldest rewritten one.
+    const remembered = async (ownId: string) => {
+      const order = { id: 'n', ownId, marketId: A.id, state: 'open', size: '5' }
+      net.answer('/open', [order])
+      return (await account.openOrders())[0].clientOrderId
+    }
+    expect(await remembered('own-0')).toBe('own-0')
+    expect(await remembered('own-1')).toBe('1')
     expect(await lookup('0')).toBe('own-0')
     expect(await lookup('1')).toBe('n1')
     await place(1)

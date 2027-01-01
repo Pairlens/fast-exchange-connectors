@@ -553,7 +553,12 @@ export function createAccount(deps: AccountDeps): Account {
     } catch (error) {
       return refused(asTrouble(error))
     }
-    keep((given ??= new Map()), out.id, order.clientOrderId, STORED_NAMES)
+    // Nothing needs translating until the first id that changed on the wire.
+    // From then on even unchanged ids can replace or evict an older spelling.
+    const clientId = order.clientOrderId
+    if (given || out.id !== clientId) {
+      keep((given ??= new Map()), out.id, clientId, STORED_NAMES)
+    }
     // An id used again stands for a new order whose number is not yet known.
     // Drop the iterator too. The map can stay below capacity indefinitely.
     if (numbers?.delete(out.id)) numbers.oldest = undefined
