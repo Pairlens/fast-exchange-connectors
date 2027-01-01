@@ -66,8 +66,7 @@ export function namedMarket(
   if (!here) return null
   if (here.recent) {
     // Only an exact match is reusable, with the same settlement and spot rules.
-    for (let i = 0; i < here.recent.length; i++) {
-      const hit = here.recent[i]
+    for (const hit of here.recent) {
       if (
         hit.market.base === base &&
         hit.market.quote === quote &&

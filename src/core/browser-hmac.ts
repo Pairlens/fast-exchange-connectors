@@ -1,11 +1,6 @@
 // Copyright (c) 2026 Juan Ignacio Molina Estrada
 // SPDX-License-Identifier: MIT
-import {
-  forgetKey as forgetPortable,
-  hex,
-  hmacSha256,
-  requestBytes,
-} from './hmac'
+import { forgetKey as forgetPortable, hex, hmacSha256 } from './hmac'
 import { encoder } from './encoding'
 import type { Key } from '../types'
 
@@ -32,6 +27,20 @@ const webKeys = new WeakMap<
   { secret: string; imported: Promise<CryptoKey>; key?: CryptoKey }
 >()
 
+// A signed query normally contains only ASCII and often has the same
+// byte length as the previous one. Lend its cleared array to just one
+// request. If UTF-8 needs more space, encode the entire message anew.
+let spare: Uint8Array<ArrayBuffer> | undefined
+function message(text: string) {
+  const bytes = spare
+  if (bytes?.length === text.length && encoder.encodeInto) {
+    spare = undefined
+    if (encoder.encodeInto(text, bytes).read === text.length) return bytes
+    bytes.fill(0)
+  }
+  return encoder.encode(text)
+}
+
 export async function requestHex(key: Key, text: string) {
   const { secret } = key
   const subtle = globalThis.crypto?.subtle
@@ -57,15 +66,13 @@ export async function requestHex(key: Key, text: string) {
       }
     }
     const imported = (saved.key ??= await saved.imported)
-    // Web Crypto copies the message before returning the promise.
-    const raw = requestBytes(text)
-    let signed
+    const raw = message(text)
     try {
-      signed = subtle.sign('HMAC', imported, raw)
+      return hex(new Uint8Array(await subtle.sign('HMAC', imported, raw)))
     } finally {
       raw.fill(0)
+      if (raw.length <= 1024) spare = raw
     }
-    return hex(new Uint8Array(await signed))
   } catch {
     // The secret may have changed or the account closed while signing.
     if (webKeys.get(key) === saved) webKeys.delete(key)

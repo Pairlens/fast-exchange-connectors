@@ -96,6 +96,38 @@ it('signs overlapping short and long requests and clears the message bytes', asy
   }
 })
 
+it('keeps the message intact when a browser signer re-enters or yields', async () => {
+  const key = { secret: 'private' }
+  await requestHex(key, 'ready')
+  const original = crypto.subtle.sign.bind(crypto.subtle)
+  const sign = spyOn(crypto.subtle, 'sign').mockImplementationOnce(
+    async (algorithm, imported, bytes) => {
+      signHex(key, 'nested')
+      await requestHex(key, 'inner')
+      return original(algorithm, imported, bytes)
+    },
+  )
+  try {
+    expect(await requestHex(key, 'outer')).toBe(
+      expectedTag(key.secret, 'outer'),
+    )
+  } finally {
+    sign.mockRestore()
+    forgetWebKey(key)
+  }
+})
+
+it('re-encodes text that outgrows a cleared ASCII request', async () => {
+  const key = { secret: 'private' }
+  try {
+    for (const text of ['12345', '1234€', '1234567', '🙂abcde', '', '']) {
+      expect(await requestHex(key, text)).toBe(expectedTag(key.secret, text))
+    }
+  } finally {
+    forgetWebKey(key)
+  }
+})
+
 it.each(['importKey', 'sign'] as const)(
   'uses the original secret if Web Crypto rejects %s after rotation',
   async (method) => {
