@@ -2,6 +2,8 @@
 
 The [weekly run](https://github.com/Pairlens/fast-exchange-connectors/actions/workflows/benchmark.yml) compares the package built from a commit with the latest published clients. It tests local work with recorded and synthetic replies. It uses dummy credentials and sends no orders to an exchange.
 
+See the [first full run and its misses](benchmark-results.md) for a worked example.
+
 ## Run it yourself
 
 Use a clean checkout, Node 24, npm 11 and the Bun version in `package.json`. Run on an idle machine without credentials. Setup downloads packages from npm and disables their install scripts. The measurements still import and run third-party code.

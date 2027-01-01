@@ -1,5 +1,7 @@
 # Signed Binance Spot order latency
 
+This is a historical result. The [first run of the weekly benchmark](benchmark-results.md) checked a newer build and passed 58 of 64 combinations.
+
 **All 64 balanced combinations passed all 18 targets.** The smallest lead across 1,152 comparisons was 15.90%. It occurred for limit sell completion at p99 in launches 7, 5 and 9. Fast Exchange Connectors took 93.170 microseconds and the fastest rival took 110.781. Market buy completion at p99 cleared the target in all 64 combinations, with a minimum lead of 18.62%, up from 5.21% on the previous branch.
 
 This passes the 10% goal for local signed Binance Spot order latency in this benchmark. It does not measure internet latency, exchange processing time or speed on other venues. A worldwide performance claim needs broader evidence.
