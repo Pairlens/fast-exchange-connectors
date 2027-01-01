@@ -2,7 +2,7 @@
 
 The [weekly run](https://github.com/Pairlens/fast-exchange-connectors/actions/workflows/benchmark.yml) compares the package built from a commit with the latest published clients. It tests local work with recorded and synthetic replies. It uses dummy credentials and sends no orders to an exchange.
 
-See the [latest comparison](benchmark-ids.md) and the [first full run](benchmark-results.md) for worked examples.
+See [browser size and CPU against binance-api-node](benchmark-web.md), [the latest full comparison](benchmark-ids.md) and the [first full run](benchmark-results.md) for worked examples.
 
 ## Run it yourself
 
@@ -10,12 +10,20 @@ Use a clean checkout, Node 24, npm 11 and the Bun version in `package.json`. Run
 
 ```bash
 bun install --frozen-lockfile
-bun run bench:competition
+bun run bench:competition --browser
 ```
 
 The runner prints the new directory under `competition-out/`. To choose a new directory use `--out path`. It refuses to overwrite a run. Use `--quick` to check the wiring in less time. Quick samples cannot earn a passing score.
 
 The runner builds and packs this checkout. It installs the archive, the published connector, CCXT, the Binance SDKs and binance-api-node in separate consumer projects. Each fresh run asks npm for the `latest` tag of each external client and Axios, saves exact versions, then uses `npm ci` with the resulting lockfiles. The measured clients come from those installations. The comparison libraries stay out of the shipped package. If a new version stops working with the harness, the run fails. It never silently substitutes an older version.
+
+### Browser builds
+
+The weekly workflow uses `--browser`. This adds seven minified ESM bundles using a separate installation of esbuild 0.28.2. The runner compares a Binance trading factory and a Binance plus OKX pair using individual exchange imports. A client that supports only Binance appears only in the first comparison. Browser measurements use the clients installed for the Node tests and run afterward.
+
+Each factory must sign a simulated spot market buy and read the reply. The runner checks the endpoint, side, quantity, order type, client order ID, credentials and HMAC. The probe runs in a Node VM with web APIs and a simulated transport. It omits Node crypto for CCXT and the Node proxy agent for binance-api-node. No client code is added to this package.
+
+The browser table is informational. A broken build or invalid order fails the run. The existing npm size and timing thresholds are unchanged. Omit `--browser` to collect only the original Node measurements. Replays automatically repeat the browser builds when the original run included them. The browser flag on a fresh quick run builds the same bundles as a full run.
 
 ## Audit an existing result
 
@@ -26,7 +34,7 @@ evidence=/path/to/extracted/artifact
 node scripts/competition/score.mjs "$evidence"
 ```
 
-Scoring needs only Node and the repository scripts. It checks the input hashes in `SHA256SUMS`, package identities against the saved locks, client rotations, sample counts, timings and memory snapshots. It recomputes the verdict from the raw inputs without reading `results.json` or `report.md`. A full comparison exits with status 1 when a target fails, even when the evidence is valid. An incomplete run may have only partial files and an error in the job log. Checksums detect damaged inputs. Keep the original Actions run as the record of where those files came from.
+Scoring needs only Node and the repository scripts. For runs with browser results, the scorer verifies the seven bundles and bundler locks against the recorded checksums. It measures the saved bytes again with gzip and Brotli without executing them. It checks the input hashes in `SHA256SUMS`, package identities against the saved locks, client rotations, sample counts, timings and memory snapshots. It recomputes the verdict from the raw inputs without reading `results.json` or `report.md`. A full comparison exits with status 1 when a target fails, even when the evidence is valid. An incomplete run may have only partial files and an error in the job log. Checksums detect damaged inputs. Keep the original Actions run as the record of where those files came from.
 
 To repeat the measurements, use a trusted artifact and run this from the same commit.
 
