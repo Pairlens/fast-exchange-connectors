@@ -12,6 +12,7 @@ import {
   forgetKey,
   hex,
   hmacSha256,
+  requestHex as portableHex,
   signHex,
   signSha256,
   signSha256Url,
@@ -21,6 +22,82 @@ import {
 } from '../core/hmac'
 import { FakeNet, pretend, pretendAccount } from './pretend'
 import type { Balance } from '../types'
+
+import { requestHex, forgetKey as forgetWebKey } from '../core/browser-hmac'
+
+const expectedTag = (secret: string, text: string) =>
+  createHmac('sha256', secret).update(text).digest('hex')
+
+it('signs requests synchronously outside the browser', () => {
+  const key = { secret: 'example' }
+  expect(portableHex(key, 'one')).toBe(expectedTag(key.secret, 'one'))
+  forgetKey(key)
+})
+
+it('shares a browser key across concurrent requests until rotation or close', async () => {
+  const key = { secret: 'first密' }
+  const prepare = spyOn(crypto.subtle, 'importKey')
+  const sign = spyOn(crypto.subtle, 'sign')
+  try {
+    const one = requestHex(key, '€')
+    const two = requestHex(key, '🙂')
+    key.secret = 'next'
+    const three = requestHex(key, 'third')
+    forgetWebKey(key)
+    expect(await Promise.all([one, two, three])).toEqual([
+      expectedTag('first密', '€'),
+      expectedTag('first密', '🙂'),
+      expectedTag('next', 'third'),
+    ])
+    expect(await requestHex(key, 'fourth')).toBe(expectedTag('next', 'fourth'))
+    expect(prepare).toHaveBeenCalledTimes(3)
+    expect(sign).toHaveBeenCalledTimes(4)
+    for (const [, raw, , extractable, usages] of prepare.mock.calls) {
+      expect(extractable).toBe(false)
+      expect(usages).toEqual(['sign'])
+      expect(raw).toBeInstanceOf(Uint8Array)
+      expect((raw as Uint8Array).every((byte) => byte === 0)).toBe(true)
+    }
+  } finally {
+    sign.mockRestore()
+    prepare.mockRestore()
+    forgetWebKey(key)
+  }
+})
+
+it.each(['importKey', 'sign'] as const)(
+  'uses the original secret if Web Crypto rejects %s after rotation',
+  async (method) => {
+    const key = { secret: 'first' }
+    const fail = spyOn(crypto.subtle, method).mockRejectedValueOnce(new Error())
+    try {
+      const pending = requestHex(key, 'one')
+      key.secret = 'next'
+      expect(await pending).toBe(expectedTag('first', 'one'))
+      expect(fail).toHaveBeenCalledTimes(1)
+      expect(await requestHex(key, 'two')).toBe(expectedTag('next', 'two'))
+    } finally {
+      fail.mockRestore()
+      forgetWebKey(key)
+    }
+  },
+)
+
+it('can import the same key again after the browser rejects it', async () => {
+  const key = { secret: 'retry' }
+  const prepare = spyOn(crypto.subtle, 'importKey').mockRejectedValueOnce(
+    new Error(),
+  )
+  try {
+    for (const text of ['message', 'another']) {
+      expect(await requestHex(key, text)).toBe(expectedTag(key.secret, text))
+    }
+    expect(prepare).toHaveBeenCalledTimes(2)
+  } finally {
+    prepare.mockRestore()
+    forgetWebKey(key)
+  }
+})
 
 it('writes every byte as two lowercase hex digits, including on older browsers', () => {
   const all = Uint8Array.from({ length: 256 }, (_, i) => i)

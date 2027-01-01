@@ -33,7 +33,7 @@ import {
   worstShareOf,
 } from './order'
 import { orComplain, tell, turnOf } from './hears'
-import { keep, type Recent } from './names'
+import { keep, orderNames, type Recent } from './names'
 import { marketsById } from './markets'
 import { keepAsking, refuseWatch } from './watch'
 import type {
@@ -227,6 +227,7 @@ const idsOf = (all: Array<{ marketId: string }>) =>
  * @internal
  */
 export type AccountTools = {
+  numbers?: typeof orderNames
   notPassed?: typeof notPassed
   worstFromBook?: typeof worstFromBook
   walk?: typeof walk
@@ -330,13 +331,12 @@ export function createAccount(deps: AccountDeps): Account {
   // The client id, the spelling used on the wire and the exchange's order
   // number can all be different. An account that only reads needs none of these.
   let given: Recent | undefined
-  let numbers: Recent | undefined
-  let ours: Recent | undefined
+  let numbers: ReturnType<typeof orderNames> | undefined
   function nameOf({
     id,
     ownId,
   }: Pick<OrderNews, 'id' | 'ownId'>): string | null {
-    const own = ownId ?? ours?.get(id)
+    const own = ownId ?? numbers?.get(id, true)
     return own === undefined ? null : (given?.get(own) ?? own)
   }
   /** What stands for `place` when nothing may be placed. */
@@ -469,8 +469,8 @@ export function createAccount(deps: AccountDeps): Account {
   }
 
   function placed(out: OrderOut, id: string): void {
-    keep((numbers ??= new Map()), out.id, id, STORED_NAMES)
-    keep((ours ??= new Map()), id, out.id, STORED_NAMES)
+    numbers ??= (tools.numbers ?? orderNames)(STORED_NAMES)
+    numbers.put(out.id, id)
     feed?.keeper.sent(id, out)
     feed?.look()
   }
@@ -565,8 +565,7 @@ export function createAccount(deps: AccountDeps): Account {
       keep((given ??= new Map()), out.id, clientId, STORED_NAMES)
     }
     // An id used again stands for a new order whose number is not yet known.
-    // Drop the iterator too. The map can stay below capacity indefinitely.
-    if (numbers?.delete(out.id)) numbers.oldest = undefined
+    numbers?.forget(out.id)
     feed?.know(out.market)
     feed?.keeper.sending(out)
     try {
@@ -633,28 +632,35 @@ export function createAccount(deps: AccountDeps): Account {
       } else await askPlaces(places)
       return cancelled()
     } catch (error) {
-      const what = asTrouble(error)
-      const gone = what.kind === 'gone'
-      if (!gone && !isLost(what)) {
-        return refused(what)
-      }
-      try {
-        const found = await findOrder(market, { id })
-        if (gone) {
-          // It may wait under the number it got when its trigger went off.
-          const { state, nowId = id } = found ?? {}
-          if (state !== 'open' || nowId === id) {
-            return refused(what)
-          }
-          await askPlaces(file.cancel(market, nowId, key))
-          return cancelled()
-        }
-        if (found) return found.state === 'open' ? refused(what) : cancelled()
-      } catch {
-        // Then nobody knows.
-      }
-      return { state: gone ? 'refused' : 'unknown', error: what }
+      return checkCancellation(market, id, asTrouble(error))
     }
+  }
+
+  async function checkCancellation(
+    market: Market,
+    id: string,
+    what: ExchangeError,
+  ): Promise<CancelAnswer> {
+    const gone = what.kind === 'gone'
+    if (!gone && !isLost(what)) {
+      return refused(what)
+    }
+    try {
+      const found = await findOrder(market, { id })
+      if (gone) {
+        // It may wait under the number it got when its trigger went off.
+        const { state, nowId = id } = found ?? {}
+        if (state !== 'open' || nowId === id) {
+          return refused(what)
+        }
+        await askPlaces(file.cancel(market, nowId, key))
+        return cancelled()
+      }
+      if (found) return found.state === 'open' ? refused(what) : cancelled()
+    } catch {
+      // Then nobody knows.
+    }
+    return { state: gone ? 'refused' : 'unknown', error: what }
   }
 
   const denied = (why: string) => trouble('refused', why)

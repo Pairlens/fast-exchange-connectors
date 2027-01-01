@@ -20,6 +20,7 @@
  */
 
 import { spot } from '../core/rows'
+import { orderNumbers } from '../core/names'
 import { withAccount } from '../core/connect'
 import { accountSocket, binanceAccount } from './binance-account'
 import {
@@ -165,7 +166,11 @@ export const binancePrices: PriceFile = {
 }
 
 export const binance: ExchangeFile<ApiKey, 'code'> =
-  /* @__PURE__ */ withAccount(binancePrices, () => ({
-    account: binanceAccount,
-    sockets: { account: accountSocket },
-  }))
+  /* @__PURE__ */ withAccount(
+    binancePrices,
+    () => ({
+      account: binanceAccount,
+      sockets: { account: accountSocket },
+    }),
+    { numbers: orderNumbers },
+  )

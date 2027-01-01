@@ -64,11 +64,9 @@ export function namedMarket(
   spot: boolean,
 ): Market | null {
   if (!here) return null
-  const { list } = here
-  if (!here.byBase) {
+  if (here.recent) {
     // Only an exact match is reusable, with the same settlement and spot rules.
-    const recent = (here.recent ??= [])
-    for (const hit of recent) {
+    for (const hit of here.recent) {
       if (
         hit.market.base === base &&
         hit.market.quote === quote &&
@@ -77,6 +75,20 @@ export function namedMarket(
       )
         return hit.market
     }
+  }
+  return findNamed(here, base, quote, settle, spot)
+}
+
+function findNamed(
+  here: Listing,
+  base: string,
+  quote: string,
+  settle: string | undefined,
+  spot: boolean,
+): Market | null {
+  const { list } = here
+  if (!here.byBase) {
+    const recent = (here.recent ??= [])
     if (recent.length < FEW) {
       for (const market of list) {
         if (

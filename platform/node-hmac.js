@@ -37,3 +37,5 @@ export const signSha256Url = (key, text) =>
 export const digest = (text) => new Uint8Array(hash('sha256', text, 'buffer'))
 export const digest512 = (text) =>
   new Uint8Array(hash('sha512', text, 'buffer'))
+
+export const requestHex = signHex

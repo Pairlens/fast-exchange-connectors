@@ -79,6 +79,7 @@ const IMPORTS = [
 function completeImports() {
   // The package import map selects native signing on Node and noble elsewhere.
   const signing = path.resolve(DIST, 'core/hmac')
+  const browser = path.join(DIST, 'core/browser-hmac.js')
   const lost = []
   const types = new Map()
   const files = fs
@@ -105,6 +106,7 @@ function completeImports() {
         else lost.push(`${file} -> ${spec}`)
         if (
           file.endsWith('.js') &&
+          file !== browser &&
           at !== undefined &&
           path.resolve(path.dirname(file), at) === signing
         ) {

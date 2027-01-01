@@ -39,7 +39,7 @@
   "imports": {
     "#encoding": "./dist/core/encoding.js",
     "#hmac": {
-      "browser": "./dist/core/hmac.js",
+      "browser": "./dist/core/browser-hmac.js",
       "bun": "./dist/core/hmac.js",
       "deno": "./dist/core/hmac.js",
       "node": "./dist/core/node-hmac.js",

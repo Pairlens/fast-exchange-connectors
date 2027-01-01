@@ -17,6 +17,7 @@
  * - What is held of a contract is only told one market at a time.
  */
 
+import { orderNumbers } from '../core/names'
 import { withAccount } from '../core/connect'
 import {
   binanceFuturesAccount,
@@ -249,7 +250,11 @@ function socketOf(channel: 'market' | 'public') {
 }
 
 export const binanceFutures: ExchangeFile<ApiKey, 'code'> =
-  /* @__PURE__ */ withAccount(binanceFuturesPrices, () => ({
-    account: binanceFuturesAccount,
-    sockets: { private: futuresAccountSocket },
-  }))
+  /* @__PURE__ */ withAccount(
+    binanceFuturesPrices,
+    () => ({
+      account: binanceFuturesAccount,
+      sockets: { private: futuresAccountSocket },
+    }),
+    { numbers: orderNumbers },
+  )

@@ -246,6 +246,21 @@ export function readOrder(
     }
   } else no('An order is a market or a limit order')
 
+  if (trigger || exits)
+    addTriggers(out, file, name, trigger, exits, shape, worst)
+  return out
+}
+
+function addTriggers(
+  out: OrderOut,
+  file: AccountFile,
+  name: string,
+  trigger: Order['trigger'],
+  exits: Order['exits'],
+  shape: OrderShape | undefined,
+  worst: AccountFile['worstPrice'],
+): void {
+  const { market, side, type, reduceOnly } = out
   if (trigger) {
     if (file.noTriggers) no(`${name} takes no stop or target`)
     const { stop, target } = pricesIn(trigger, 'A trigger', market)
@@ -307,7 +322,6 @@ export function readOrder(
       })
     }
   }
-  return out
 }
 
 /** Between the best of both sides, or the best there is. */

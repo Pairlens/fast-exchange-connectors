@@ -625,8 +625,8 @@ describe('an order on Binance Futures', () => {
 })
 
 describe('a signed request', () => {
-  it('is signed the way the manual says, with the key of its example', () => {
-    const { to, headers } = signed(
+  it('is signed the way the manual says, with the key of its example', async () => {
+    const { to, headers } = await signed(
       {
         to: '/api/v3/order?symbol=LTCBTC&side=BUY&type=LIMIT&timeInForce=GTC&quantity=1&price=0.1',
       },

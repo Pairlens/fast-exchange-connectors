@@ -142,3 +142,7 @@ export const hmacSha256 = (
 export const digest = (text: string): Uint8Array => sha256(bytesOf(text))
 
 export const digest512 = (text: string): Uint8Array => sha512(bytesOf(text))
+
+// Browser builds can use an asynchronous signer for REST requests.
+export const requestHex: (key: Key, text: string) => string | Promise<string> =
+  signHex

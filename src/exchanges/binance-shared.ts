@@ -10,7 +10,7 @@
 import { query } from '../core/query'
 import { above0, candle, level } from '../core/rows'
 import { plain } from '../core/decimal'
-import { signHex } from '../core/hmac'
+import { requestHex } from '../core/hmac'
 import { fitId } from '../core/own-id'
 import type {
   AccountFile,
@@ -262,16 +262,19 @@ export function signed(
   { to, headers }: Pick<Ask<unknown>, 'to' | 'headers'>,
   key: Key,
   at: number,
-): Signature {
+): Signature | Promise<Signature> {
   // The field formatter escapes question marks in values.
   const start = to.indexOf('?') + 1
   const join = !start ? '?' : start === to.length ? '' : '&'
   const full = to + join + `recvWindow=${LATE_MS}&timestamp=${at}`
-  const tag = signHex(key, full.slice(start || to.length + 1))
-  return {
-    to: full + '&signature=' + tag,
-    headers: whoAsks(key, headers),
-  }
+  const tag = requestHex(key, full.slice(start || to.length + 1))
+  // Capture the matching API key before a browser signature can yield.
+  const all = whoAsks(key, headers)
+  const finish = (signature: string) => ({
+    to: full + '&signature=' + signature,
+    headers: all,
+  })
+  return typeof tag === 'string' ? finish(tag) : tag.then(finish)
 }
 
 export const whoAsks = (
