@@ -8,6 +8,22 @@ A version with a suffix, `0.2.0-beta.1`, goes to the `next` channel and nobody g
 
 A version on npm cannot be taken back or replaced. What went wrong is put right with the next one.
 
+## Check both signing implementations
+
+Keep `dist/package.json` with the compiled modules. Its private import map selects Node's synchronous signer on Node and the portable noble implementation in browsers, Bun and Deno. The smoke test compares both implementations in the installed package and checks that the price pages omit signing code. Run `bun run smoke --test-built` to include the full suite against the installed JavaScript.
+
+A website that serves raw modules and uses a handwritten import map also needs a mapping for `#hmac` alongside its existing noble mappings. For example, when the package is served under `/vendor/connectors/`, merge this scope into the map.
+
+```json
+{
+  "scopes": {
+    "/vendor/connectors/dist/": {
+      "#hmac": "/vendor/connectors/dist/core/hmac.js"
+    }
+  }
+}
+```
+
 ## The very first version
 
 npm lets a workflow publish without a token once the package trusts it, and only a package that exists can. So the first version went up by hand, as `0.1.0-beta.0`, by somebody who may publish under `@pairlens` and has two-factor sign-in:

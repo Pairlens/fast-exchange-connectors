@@ -219,7 +219,7 @@ function bundle() {
     // Check the installed JavaScript as well as the TypeScript in prices-only.test.
     if (prices) {
       const accounts =
-        /core\/(account|connect|hmac|later|names|order|order-keeper)\.js$|@noble\//
+        /core\/(account|connect|encoding|hmac|node-hmac|later|names|order|order-keeper)\.js$|@noble\//
       const live = /core\/(session|socket|pool|wake|traded|asked)\.js$/
       const extra = included.filter(
         (source) => accounts.test(source) || (reader && live.test(source)),
