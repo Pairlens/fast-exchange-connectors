@@ -20,6 +20,24 @@ const power = (exponent: number): bigint => 10n ** BigInt(exponent)
 
 /** Null for what is not a number. */
 export function readDecimal(text: string): Decimal | null {
+  // Most exchange quantities are short, unsigned and have no exponent.
+  // Fifteen digits fit exactly before the conversion to a bigint.
+  if (text.length && text.length <= 15) {
+    let places = 0
+    let value = 0
+    for (let i = 0; i < text.length; i++) {
+      const digit = text.charCodeAt(i) - 48
+      if (digit >= 0 && digit <= 9) value = value * 10 + digit
+      else if (text[i] === '.' && i && i + 1 < text.length && !places)
+        places = text.length - i - 1
+      else return readFull(text)
+    }
+    return { digits: BigInt(value), places }
+  }
+  return readFull(text)
+}
+
+function readFull(text: string): Decimal | null {
   const found = WRITTEN.exec(text.trim())
   if (!found) return null
   const part = found[2] ?? ''
@@ -58,8 +76,13 @@ export const plain = (value: string | number): string =>
 
 const width = (a: Decimal, b: Decimal): number => Math.max(a.places, b.places)
 
-const at = ({ digits, places }: Decimal, wanted: number): bigint =>
-  places === wanted || digits === 0n ? digits : digits * power(wanted - places)
+// The same scales recur in prices and fills. Keep only the common ones.
+const scales: bigint[] = []
+function at({ digits, places }: Decimal, wanted: number): bigint {
+  if (places === wanted || digits === 0n) return digits
+  const n = wanted - places
+  return digits * (n <= 18 ? (scales[n] ??= power(n)) : power(n))
+}
 
 export function compare(a: Decimal, b: Decimal): number {
   const places = width(a, b)
@@ -89,6 +112,16 @@ export function divide(a: Decimal, b: Decimal, places = 18): Decimal {
   // Give the dividend exactly this many more places than the divisor.
   const wide = Math.max(a.places, b.places + places)
   return { digits: at(a, wide) / at(b, wide - places), places }
+}
+
+/** Divide to at most this many places and omit trailing fractional zeros. */
+export function quotient(a: Decimal, b: Decimal, places: number): string {
+  const scale = width(a, b)
+  const top = at(a, scale)
+  const bottom = at(b, scale)
+  // For a whole price we need neither the extra scale nor its trailing zeros.
+  if (top % bottom === 0n) return String(top / bottom)
+  return writeDecimal(divide(a, b, places))
 }
 
 export type Rounding = 'near' | 'down' | 'up'

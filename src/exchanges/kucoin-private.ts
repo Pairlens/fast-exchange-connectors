@@ -12,7 +12,7 @@
  * account only, and its own address. Prices come from the other one for all.
  */
 
-import { decimal, divide, writeDecimal } from '../core/decimal'
+import { decimal, quotient } from '../core/decimal'
 import { isEuropean } from '../core/europe'
 import { base64, signSha256 } from '../core/hmac'
 import { fitId } from '../core/own-id'
@@ -175,7 +175,7 @@ export const averageOf = (
   size: string | null | undefined,
 ): string | null =>
   money && size && above0(money) && above0(size)
-    ? writeDecimal(divide(decimal(money), decimal(size), PLACES))
+    ? quotient(decimal(money), decimal(size), PLACES)
     : null
 
 export const priceIf = (type: string, price: string | null | undefined) =>

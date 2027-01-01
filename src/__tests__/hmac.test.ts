@@ -85,6 +85,30 @@ it('signs the complete UTF-8 message on both sides of the short buffer limit', (
   forgetKey(key)
 })
 
+it('uses fresh bytes when the encoded length stays the same', () => {
+  const keys = [{ secret: 'first' }, { secret: 'second' }]
+  for (const text of [
+    '123456',
+    '世界',
+    'abc€',
+    '🙂xx',
+    'a',
+    'b',
+    '',
+    '',
+    'ABCDEF',
+  ]) {
+    for (const key of keys) {
+      const expected = createHmac('sha256', key.secret)
+        .update(text)
+        .digest('hex')
+      expect(signHex(key, text)).toBe(expected)
+      expect(hex(signSha256(key, text))).toBe(expected)
+    }
+  }
+  for (const key of keys) forgetKey(key)
+})
+
 it('keeps each signature intact when many accounts sign in turn', () => {
   const keys = Array.from({ length: 19 }, (_, i) => ({
     secret: '密'.repeat(i * 3) + i,

@@ -66,6 +66,16 @@ const why = async (account: Account, order: Order): Promise<string> => {
 }
 
 describe('an order', () => {
+  it('only checks fields that belong to the order itself', async () => {
+    const { account, net } = start()
+    net.answer('/place', { id: '77' })
+    const order = Object.assign(Object.create({ extra: true }), limit())
+    expect(await why(account, order)).toBe('accepted')
+    order.extra = true
+    expect(await why(account, order)).toContain('no field called extra')
+    expect(net.sent).toHaveLength(1)
+  })
+
   it('keeps the right order numbers when a full history reuses a client id', async () => {
     let next = 0
     const net = new FakeNet()
@@ -672,6 +682,53 @@ describe('an answer that got lost', () => {
 })
 
 describe('a cancel', () => {
+  it('tries another destination only when the first one cannot find the order', async () => {
+    const { net, account } = start({
+      cancel: () =>
+        ['/cancel', '/stop'].map((to) => ({
+          to,
+          signed: true,
+          method: 'POST',
+          read: ({ found }) => (found ? undefined : null) as never,
+        })),
+    })
+    net
+      .answer('/cancel', { found: false }, { found: true })
+      .answer('/stop', { found: true })
+    for (const id of ['10', '20']) {
+      expect(await account.cancelOrder(A, { id })).toEqual({
+        state: 'cancelled',
+      })
+    }
+    expect(net.sent.map(({ url }) => new URL(url).pathname)).toEqual([
+      '/cancel',
+      '/stop',
+      '/cancel',
+    ])
+  })
+
+  it('keeps a null reply distinct from a successful empty cancellation', async () => {
+    const { net, account } = start({
+      cancel: () => [
+        {
+          to: '/cancel',
+          signed: true,
+          method: 'POST',
+          read: () => null as never,
+        },
+      ],
+    })
+    net.answer('/cancel', {}).answer('/order?', { order: null })
+    expect(await account.cancelOrder(A, { id: '77' })).toMatchObject({
+      state: 'refused',
+      error: { kind: 'gone' },
+    })
+    expect(net.sent.map(({ url }) => new URL(url).pathname)).toEqual([
+      '/cancel',
+      '/order',
+    ])
+  })
+
   it('says what became of it', async () => {
     const { net, account } = start()
     net.answer('/cancel', {})
@@ -749,6 +806,62 @@ describe('a key', () => {
       'Not that word',
     )
     expect(net.asked).toEqual([])
+  })
+
+  it('keeps the wait requested by a rejected key on later orders', async () => {
+    const { account, net } = start()
+    net.answer(
+      '/place',
+      new Response('{}', {
+        status: 401,
+        headers: { 'Retry-After': '60' },
+      }),
+    )
+    for (const clientOrderId of ['first', 'second']) {
+      expect(await account.placeOrder(limit({ clientOrderId }))).toMatchObject({
+        state: 'refused',
+        error: { kind: 'key', retryAfterMs: 60_000 },
+      })
+    }
+    expect(net.sent).toHaveLength(1)
+  })
+
+  it('checks every signed header before a request can leave', async () => {
+    const { account, net } = start({
+      sign: ({ to }) => ({
+        to,
+        headers: { First: 'fine', Second: 'bad\nvalue' },
+      }),
+    })
+    expect(await account.placeOrder(limit())).toMatchObject({
+      state: 'refused',
+      error: { kind: 'key', unsent: true },
+    })
+    expect(net.sent).toEqual([])
+  })
+
+  it('signs and sends identical concurrent requests separately', async () => {
+    const { account, net } = start({
+      place: () => ({
+        to: '/place',
+        signed: true,
+        urgent: true,
+        method: 'POST',
+        body: 'identical',
+        read: (answer) => ({ id: answer.id }),
+      }),
+    })
+    net.answer('/place', { id: '1' }, { id: '2' })
+    const answers = await Promise.all([
+      account.placeOrder(limit({ clientOrderId: 'first' })),
+      account.placeOrder(limit({ clientOrderId: 'second' })),
+    ])
+    expect(answers).toMatchObject([
+      { state: 'accepted', id: '1' },
+      { state: 'accepted', id: '2' },
+    ])
+    expect(net.sent).toHaveLength(2)
+    expect(net.sent[0].headers.Signed).not.toBe(net.sent[1].headers.Signed)
   })
 
   it('retains omitted signing fields and clears explicit undefined fields', async () => {

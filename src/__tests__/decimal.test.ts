@@ -12,6 +12,7 @@ import {
   minus,
   multiply,
   plus,
+  quotient,
   readDecimal,
   toStep,
   writeDecimal,
@@ -34,6 +35,25 @@ describe('numbers as text', () => {
       ['123456789012345678901234567890.1', '123456789012345678901234567890.1'],
     ]) {
       expect(w(d(text))).toBe(out)
+    }
+  })
+
+  it('keeps the original scale on both sides of the short decimal limit', () => {
+    expect(d('999999999999999')).toEqual({
+      digits: 999999999999999n,
+      places: 0,
+    })
+    expect(d('9999999999999999')).toEqual({
+      digits: 9999999999999999n,
+      places: 0,
+    })
+    expect(d('0.0000000000010')).toEqual({ digits: 10n, places: 13 })
+    expect(d('0.00000000000100')).toEqual({ digits: 100n, places: 14 })
+    expect(d('000.100')).toEqual({ digits: 100n, places: 3 })
+    expect(d('  -1.20E+1 ')).toEqual({ digits: -120n, places: 1 })
+    expect(d('1.20e-5')).toEqual({ digits: 120n, places: 7 })
+    for (const text of ['1.2.3', '1..2', '1.2e', '.1', '1.', ' ', '1 2']) {
+      expect(readDecimal(text)).toBeNull()
     }
   })
 
@@ -63,6 +83,26 @@ describe('numbers as text', () => {
     expect(w(divide(d('12'), d('0.0005'), 2))).toBe('24000')
     expect(compare(d('1.10'), d('1.1'))).toBe(0)
     expect(compare(d('0.09'), d('0.1'))).toBe(-1)
+  })
+
+  it('writes whole and fractional quotients like an exact division', () => {
+    for (const [amount, size] of [
+      ['576.0000', '0.012'],
+      ['-1.0', '3'],
+      ['1.234567890123456789012345', '-0.0000001'],
+      ['1000000000000000000000000000000.1', '0.01'],
+      ['0', '3.0'],
+      ['8.01e-45', '2.67e-46'],
+      ['1e-36', '1e-88'],
+      ['7', '1e38'],
+    ]) {
+      const a = d(amount)
+      const b = d(size)
+      for (const places of [0, 2, 12, 18, 19, 40]) {
+        expect(quotient(a, b, places)).toBe(w(divide(a, b, places)))
+      }
+    }
+    expect(() => quotient(d('1'), d('0'), 12)).toThrow()
   })
 
   it('know their step', () => {

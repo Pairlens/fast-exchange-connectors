@@ -178,8 +178,9 @@ export function readOrder(
   name: string,
   ownId: (id: string) => string,
 ): OrderOut {
-  for (const field of Object.keys(order)) {
-    if (!KNOWN.has(field)) no(`An order has no field called ${field}`)
+  for (const field in order) {
+    if (!KNOWN.has(field) && Object.hasOwn(order, field))
+      no(`An order has no field called ${field}`)
   }
   if (typeof order.clientOrderId !== 'string' || order.clientOrderId === '') {
     no('An order needs an id of its own, its clientOrderId')
@@ -213,9 +214,12 @@ export function readOrder(
     exits: [],
     leverage: null,
   }
-  const shape = shapeOf(out, trigger !== undefined)
-  const worst = worstShareOf(file, shape)
-  if (out.isMoney && !file.takesMoney?.(shape)) {
+  const shape =
+    file.worstPrice || out.isMoney || exits
+      ? shapeOf(out, trigger !== undefined)
+      : undefined
+  const worst = shape && worstShareOf(file, shape)
+  if (shape && out.isMoney && !file.takesMoney?.(shape)) {
     no(`${name} takes no size in money for this order`)
   }
   if (market.kind !== 'perp') {
@@ -289,7 +293,7 @@ export function readOrder(
     if (trigger || reduceOnly) {
       no('Only an order that opens a position takes exits')
     }
-    if (!file.takesExits?.(shape)) {
+    if (!shape || !file.takesExits?.(shape)) {
       no(`${name} takes no stop or target along with this order`)
     }
     const prices = pricesIn(exits, 'What closes a position', market)

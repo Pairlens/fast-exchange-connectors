@@ -18,7 +18,7 @@
  *   browser, because Binance does not say that it may come.
  */
 
-import { decimal, divide, plus, writeDecimal } from '../core/decimal'
+import { decimal, plus, quotient, writeDecimal } from '../core/decimal'
 import { signHex } from '../core/hmac'
 import {
   above0,
@@ -107,9 +107,7 @@ function placed(
   const size = decimal(executedQty)
   const result: Placed = { id: String(orderId), filled: writeDecimal(size) }
   if (above0(executedQty) && above0(cummulativeQuoteQty)) {
-    result.averagePrice = writeDecimal(
-      divide(decimal(cummulativeQuoteQty), size, PLACES),
-    )
+    result.averagePrice = quotient(decimal(cummulativeQuoteQty), size, PLACES)
   }
   return result
 }
@@ -286,6 +284,7 @@ function orders(
 }
 
 const ORDER = '/api/v3/order'
+const cancelled = () => {}
 
 /** The target of a pair, next to the stop that has our id as it is. */
 const TARGET = '-t'
@@ -341,9 +340,12 @@ export const binanceAccount: AccountFile<ApiKey, 'code'> = {
         (isLimit ? '_LIMIT' : '')
       : out.postOnly
         ? 'LIMIT_MAKER'
-        : type.toUpperCase()
+        : isLimit
+          ? 'LIMIT'
+          : 'MARKET'
     // Size and prices are canonical decimals. Escape both identifiers.
-    let to = `${ORDER}?${named(out.market.id)}&side=${out.side.toUpperCase()}&type=${kind}`
+    const side = out.side === 'buy' ? 'BUY' : 'SELL'
+    let to = `${ORDER}?${named(out.market.id)}&side=${side}&type=${kind}`
     if (isLimit && !out.postOnly) to += '&timeInForce=GTC'
     to += (out.isMoney ? '&quoteOrderQty=' : '&quantity=') + out.size
     if (isLimit && out.price !== null) to += '&price=' + out.price
@@ -356,7 +358,7 @@ export const binanceAccount: AccountFile<ApiKey, 'code'> = {
       'DELETE',
       ORDER + '?' + named(symbol) + '&orderId=' + encodeURIComponent(id),
       null,
-      () => {},
+      cancelled,
     ),
   ],
   order: ({ id: symbol }, which) => [

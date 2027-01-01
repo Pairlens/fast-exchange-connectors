@@ -615,7 +615,12 @@ export function createAccount(deps: AccountDeps): Account {
       return refused(asTrouble(error))
     }
     try {
-      await askPlaces(file.cancel(market, id, key))
+      const places = file.cancel(market, id, key)
+      // A single destination has no fallback. A null answer still means
+      // the order may have moved to another number when its trigger fired.
+      if (places.length === 1) {
+        if ((await ask(places[0])) === null) throw noOrder()
+      } else await askPlaces(places)
       return cancelled()
     } catch (error) {
       const what = asTrouble(error)

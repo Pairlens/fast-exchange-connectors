@@ -21,7 +21,7 @@
 import {
   ZERO,
   decimal,
-  divide,
+  quotient,
   plain,
   plus,
   writeDecimal,
@@ -166,7 +166,7 @@ function order(raw: UpbitOrder): OrderNews {
   if (traded.digits > 0n) {
     let paid = ZERO
     for (const trade of trades) paid = plus(paid, decimal(trade.funds))
-    averagePrice = writeDecimal(divide(paid, traded, PLACES))
+    averagePrice = quotient(paid, traded, PLACES)
   }
   return {
     id: raw.uuid,

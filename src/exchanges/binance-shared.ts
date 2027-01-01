@@ -372,7 +372,8 @@ const FITS = /* @__PURE__ */ new RegExp(`^[\\w-]{1,${MOST}}$`)
 const markOf = ({ code }: Broker): string => `x-${code}`
 
 export function ownId(id: string, broker: Broker | null): string {
-  const mark = broker ? markOf(broker) : ''
+  if (!broker) return fitId(id, FITS)
+  const mark = markOf(broker)
   if (id.startsWith(mark) && FITS.test(id)) return id
   const room = MOST - mark.length
   const short = new RegExp(`^[\\w-]{1,${room}}$`)

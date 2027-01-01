@@ -125,20 +125,16 @@ const openAccount: (
   }
   /** What the exchange said of a key it does not want to see again so soon. */
   let wrongKey: { error: ExchangeError; until: number } | null = null
-  const askWithKey: Asker = async (question, by) => {
-    if (by && wrongKey && Date.now() < wrongKey.until) throw wrongKey.error
-    try {
-      return await ask(question, by)
-    } catch (error) {
-      if (isExchangeError(error) && error.kind === 'key') {
-        const { retryAfterMs } = error
-        if (retryAfterMs) {
-          wrongKey = { error, until: Date.now() + retryAfterMs }
-        }
-      }
-      throw error
+  const remember = (error: unknown): never => {
+    if (isExchangeError(error) && error.kind === 'key' && error.retryAfterMs) {
+      wrongKey = { error, until: Date.now() + error.retryAfterMs }
     }
+    throw error
   }
+  const askWithKey: Asker = (question, by) =>
+    by && wrongKey && Date.now() < wrongKey.until
+      ? Promise.reject(wrongKey.error)
+      : ask(question, by).catch(remember)
   const own = new Map<string, TopicPool>()
   const asks = rules.inTurn ? inTurn(askWithKey) : askWithKey
   const mode = where.paper ? 'paper' : 'live'

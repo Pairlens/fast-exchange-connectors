@@ -19,7 +19,7 @@
  * - It has nowhere to practise.
  */
 
-import { decimal, divide, plus, writeDecimal } from '../core/decimal'
+import { decimal, quotient, plus, writeDecimal } from '../core/decimal'
 import { digest, hex, hmacSha256 } from '../core/hmac'
 import { kindOf } from '../core/trigger'
 import {
@@ -171,7 +171,7 @@ function order(raw: RawOrder, last?: number): OrderNews {
     ...(filled && amount ? { filled: writeDecimal(amount) } : {}),
     ...(hasTraded && worth
       ? {
-          averagePrice: writeDecimal(divide(decimal(worth), amount, PLACES)),
+          averagePrice: quotient(decimal(worth), amount, PLACES),
         }
       : {}),
     ...(hasTraded && isSettled

@@ -22,6 +22,7 @@ import {
   compare,
   decimal,
   divide,
+  quotient,
   minus,
   multiply,
   toStep,
@@ -429,7 +430,7 @@ function placed(raw: RawPlaced, out: OrderOut, offered: bigint): Placed {
     filled: writeDecimal(
       isMillionths ? { ...shares, places: shares.places + 6 } : shares,
     ),
-    averagePrice: writeDecimal(divide(money, shares, 6)),
+    averagePrice: quotient(money, shares, 6),
   }
 }
 

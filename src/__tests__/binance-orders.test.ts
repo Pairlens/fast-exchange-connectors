@@ -390,6 +390,27 @@ describe('an order on Binance', () => {
     })
   })
 
+  it('reports the exact market fill and truncates its average at twelve places', async () => {
+    const { net, account } = start(binance)
+    for (const [executedQty, cummulativeQuoteQty, filled, averagePrice] of [
+      ['0.00003', '1.00000000', '0.00003', '33333.333333333333'],
+      ['0.001', '9007199254740993.00001', '0.001', '9007199254740993000.01'],
+      ['0.01200', '5.76e2', '0.012', '48000'],
+      ['0', '1', '0', null],
+      ['1', '-1', '1', null],
+    ]) {
+      net.answer(
+        'POST',
+        raw({ type: 'MARKET', executedQty, cummulativeQuoteQty }),
+      )
+      expect(await account.placeOrder(spotMarket)).toMatchObject({
+        state: 'accepted',
+        filled,
+        averagePrice,
+      })
+    }
+  })
+
   it('goes nowhere when Binance would not do what it says', async () => {
     const { net, account } = start(binance)
     const orders: Array<[object, string]> = [

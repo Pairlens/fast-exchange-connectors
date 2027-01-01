@@ -127,13 +127,17 @@ export function createAsker(options: AskerOptions): Asker {
     } else if (ask.leaves) to = ask.leaves()
     const url = to.startsWith('/') ? from + to : to
     const all = { ...file.headers?.(where), ...headers }
-    if (sign && !Object.values(all).every((value) => FITS_HEADER.test(value))) {
-      // Such as "…", or a quote that a chat has made a nicer one of.
-      throw trouble(
-        'key',
-        `This key for ${file.name} has a character in it that no key has`,
-        { unsent: true },
-      )
+    if (sign) {
+      for (const header in all) {
+        if (!Object.hasOwn(all, header) || FITS_HEADER.test(all[header]))
+          continue
+        // Such as "…", or a quote that a chat has made a nicer one of.
+        throw trouble(
+          'key',
+          `This key for ${file.name} has a character in it that no key has`,
+          { unsent: true },
+        )
+      }
     }
     const stop = new AbortController()
     const timer = setTimeout(
@@ -265,22 +269,29 @@ export function createAsker(options: AskerOptions): Asker {
   const askOnce = async <T>(ask: Ask<T>, sign?: Signer): Promise<T> => {
     // The answer depends on where somebody is, so a new country asks anew.
     const from = ask.to.startsWith('/') ? home() : ''
-    const key = sign ? '' : `${ask.method} ${from}${ask.to} ${ask.body ?? ''}`
-    // What is signed is never shared: two orders alike are two orders.
-    let answer = sign ? undefined : underway.get(key)
-    if (!answer) {
-      answer = ask.next
-        ? fetchPages(ask, ask.next, from, sign)
-        : ask.together && !sign
-          ? fetchTogether(ask, ask.together, from)
-          : fetchAnswer(ask, from, sign)
-      if (!sign) underway.set(key, answer)
-    }
     let said
-    try {
-      said = await answer
-    } finally {
-      if (!sign && underway.get(key) === answer) underway.delete(key)
+    // Signed requests are never shared. In particular, two orders with
+    // identical fields each need their own signature and receipt.
+    if (sign) {
+      said = await (ask.next
+        ? fetchPages(ask, ask.next, from, sign)
+        : fetchAnswer(ask, from, sign))
+    } else {
+      const key = `${ask.method} ${from}${ask.to} ${ask.body ?? ''}`
+      let answer = underway.get(key)
+      if (!answer) {
+        answer = ask.next
+          ? fetchPages(ask, ask.next, from)
+          : ask.together
+            ? fetchTogether(ask, ask.together, from)
+            : fetchAnswer(ask, from)
+        underway.set(key, answer)
+      }
+      try {
+        said = await answer
+      } finally {
+        if (underway.get(key) === answer) underway.delete(key)
+      }
     }
     try {
       return ask.read(said)

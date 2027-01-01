@@ -20,7 +20,7 @@
  */
 
 import { fitId } from '../core/own-id'
-import { decimal, divide, plus, writeDecimal } from '../core/decimal'
+import { decimal, quotient, plus, writeDecimal } from '../core/decimal'
 import { kindOf } from '../core/trigger'
 import { above0, act, common, get, plain, signed } from './htx-shared'
 import { htxUnified } from './htx-unified'
@@ -176,7 +176,7 @@ function order(raw: HtxOrder): OrderNews {
     size: isMoney ? filled : plain(raw.amount),
     filled,
     averagePrice: hasTraded
-      ? writeDecimal(divide(decimal(worth), decimal(filled), PLACES))
+      ? quotient(decimal(worth), decimal(filled), PLACES)
       : null,
     // A crumb of the money is always left.
     state: state === 'cancelled' && isMoney && hasTraded ? 'filled' : state,

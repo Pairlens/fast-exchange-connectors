@@ -55,6 +55,8 @@ export function forgetKey(key: Key): void {
 // synchronous SHA-256 signature. Never share a live state or an output.
 let spare: State['base'] | undefined
 const buffer = /* @__PURE__ */ new Uint8Array(1024)
+// Requests often have the same encoded length. Only the view is retained.
+let message: Uint8Array | undefined
 
 /** Prepare the key once. Each request signs its own message on a fresh clone. */
 function signInto(key: Key, text: string, tag: Uint8Array): Uint8Array {
@@ -76,7 +78,8 @@ function signInto(key: Key, text: string, tag: Uint8Array): Uint8Array {
   if (text.length * 3 <= buffer.length && encoder.encodeInto) {
     const { written } = encoder.encodeInto(text, buffer)
     try {
-      copy.update(buffer.subarray(0, written))
+      if (message?.length !== written) message = buffer.subarray(0, written)
+      copy.update(message)
     } finally {
       buffer.fill(0, 0, written)
     }
