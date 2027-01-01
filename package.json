@@ -49,118 +49,234 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
+      "browser": "./dist/index.js",
+      "bun": "./dist/index.js",
+      "deno": "./dist/index.js",
+      "node": "./dist/node/index.js",
       "default": "./dist/index.js"
     },
     "./format": {
       "types": "./dist/format.d.ts",
+      "browser": "./dist/format.js",
+      "bun": "./dist/format.js",
+      "deno": "./dist/format.js",
+      "node": "./dist/node/format.js",
       "default": "./dist/format.js"
     },
     "./binance": {
       "types": "./dist/exchanges/binance.d.ts",
+      "browser": "./dist/exchanges/binance.js",
+      "bun": "./dist/exchanges/binance.js",
+      "deno": "./dist/exchanges/binance.js",
+      "node": "./dist/node/exchanges/binance.js",
       "default": "./dist/exchanges/binance.js"
     },
     "./binance-futures": {
       "types": "./dist/exchanges/binance-futures.d.ts",
+      "browser": "./dist/exchanges/binance-futures.js",
+      "bun": "./dist/exchanges/binance-futures.js",
+      "deno": "./dist/exchanges/binance-futures.js",
+      "node": "./dist/node/exchanges/binance-futures.js",
       "default": "./dist/exchanges/binance-futures.js"
     },
     "./bitfinex": {
       "types": "./dist/exchanges/bitfinex.d.ts",
+      "browser": "./dist/exchanges/bitfinex.js",
+      "bun": "./dist/exchanges/bitfinex.js",
+      "deno": "./dist/exchanges/bitfinex.js",
+      "node": "./dist/node/exchanges/bitfinex.js",
       "default": "./dist/exchanges/bitfinex.js"
     },
     "./bitget": {
       "types": "./dist/exchanges/bitget.d.ts",
+      "browser": "./dist/exchanges/bitget.js",
+      "bun": "./dist/exchanges/bitget.js",
+      "deno": "./dist/exchanges/bitget.js",
+      "node": "./dist/node/exchanges/bitget.js",
       "default": "./dist/exchanges/bitget.js"
     },
     "./bitvavo": {
       "types": "./dist/exchanges/bitvavo.d.ts",
+      "browser": "./dist/exchanges/bitvavo.js",
+      "bun": "./dist/exchanges/bitvavo.js",
+      "deno": "./dist/exchanges/bitvavo.js",
+      "node": "./dist/node/exchanges/bitvavo.js",
       "default": "./dist/exchanges/bitvavo.js"
     },
     "./bybit": {
       "types": "./dist/exchanges/bybit.d.ts",
+      "browser": "./dist/exchanges/bybit.js",
+      "bun": "./dist/exchanges/bybit.js",
+      "deno": "./dist/exchanges/bybit.js",
+      "node": "./dist/node/exchanges/bybit.js",
       "default": "./dist/exchanges/bybit.js"
     },
     "./bybit-futures": {
       "types": "./dist/exchanges/bybit-futures.d.ts",
+      "browser": "./dist/exchanges/bybit-futures.js",
+      "bun": "./dist/exchanges/bybit-futures.js",
+      "deno": "./dist/exchanges/bybit-futures.js",
+      "node": "./dist/node/exchanges/bybit-futures.js",
       "default": "./dist/exchanges/bybit-futures.js"
     },
     "./coinbase": {
       "types": "./dist/exchanges/coinbase.d.ts",
+      "browser": "./dist/exchanges/coinbase.js",
+      "bun": "./dist/exchanges/coinbase.js",
+      "deno": "./dist/exchanges/coinbase.js",
+      "node": "./dist/node/exchanges/coinbase.js",
       "default": "./dist/exchanges/coinbase.js"
     },
     "./cryptocom": {
       "types": "./dist/exchanges/cryptocom.d.ts",
+      "browser": "./dist/exchanges/cryptocom.js",
+      "bun": "./dist/exchanges/cryptocom.js",
+      "deno": "./dist/exchanges/cryptocom.js",
+      "node": "./dist/node/exchanges/cryptocom.js",
       "default": "./dist/exchanges/cryptocom.js"
     },
     "./gate": {
       "types": "./dist/exchanges/gate.d.ts",
+      "browser": "./dist/exchanges/gate.js",
+      "bun": "./dist/exchanges/gate.js",
+      "deno": "./dist/exchanges/gate.js",
+      "node": "./dist/node/exchanges/gate.js",
       "default": "./dist/exchanges/gate.js"
     },
     "./htx": {
       "types": "./dist/exchanges/htx.d.ts",
+      "browser": "./dist/exchanges/htx.js",
+      "bun": "./dist/exchanges/htx.js",
+      "deno": "./dist/exchanges/htx.js",
+      "node": "./dist/node/exchanges/htx.js",
       "default": "./dist/exchanges/htx.js"
     },
     "./hyperliquid": {
       "types": "./dist/exchanges/hyperliquid.d.ts",
+      "browser": "./dist/exchanges/hyperliquid.js",
+      "bun": "./dist/exchanges/hyperliquid.js",
+      "deno": "./dist/exchanges/hyperliquid.js",
+      "node": "./dist/node/exchanges/hyperliquid.js",
       "default": "./dist/exchanges/hyperliquid.js"
     },
     "./kalshi": {
       "types": "./dist/exchanges/kalshi.d.ts",
+      "browser": "./dist/exchanges/kalshi.js",
+      "bun": "./dist/exchanges/kalshi.js",
+      "deno": "./dist/exchanges/kalshi.js",
+      "node": "./dist/node/exchanges/kalshi.js",
       "default": "./dist/exchanges/kalshi.js"
     },
     "./kraken": {
       "types": "./dist/exchanges/kraken.d.ts",
+      "browser": "./dist/exchanges/kraken.js",
+      "bun": "./dist/exchanges/kraken.js",
+      "deno": "./dist/exchanges/kraken.js",
+      "node": "./dist/node/exchanges/kraken.js",
       "default": "./dist/exchanges/kraken.js"
     },
     "./kraken-futures": {
       "types": "./dist/exchanges/kraken-futures.d.ts",
+      "browser": "./dist/exchanges/kraken-futures.js",
+      "bun": "./dist/exchanges/kraken-futures.js",
+      "deno": "./dist/exchanges/kraken-futures.js",
+      "node": "./dist/node/exchanges/kraken-futures.js",
       "default": "./dist/exchanges/kraken-futures.js"
     },
     "./kucoin": {
       "types": "./dist/exchanges/kucoin.d.ts",
+      "browser": "./dist/exchanges/kucoin.js",
+      "bun": "./dist/exchanges/kucoin.js",
+      "deno": "./dist/exchanges/kucoin.js",
+      "node": "./dist/node/exchanges/kucoin.js",
       "default": "./dist/exchanges/kucoin.js"
     },
     "./kucoin-futures": {
       "types": "./dist/exchanges/kucoin-futures.d.ts",
+      "browser": "./dist/exchanges/kucoin-futures.js",
+      "bun": "./dist/exchanges/kucoin-futures.js",
+      "deno": "./dist/exchanges/kucoin-futures.js",
+      "node": "./dist/node/exchanges/kucoin-futures.js",
       "default": "./dist/exchanges/kucoin-futures.js"
     },
     "./mexc": {
       "types": "./dist/exchanges/mexc.d.ts",
+      "browser": "./dist/exchanges/mexc.js",
+      "bun": "./dist/exchanges/mexc.js",
+      "deno": "./dist/exchanges/mexc.js",
+      "node": "./dist/node/exchanges/mexc.js",
       "default": "./dist/exchanges/mexc.js"
     },
     "./okx": {
       "types": "./dist/exchanges/okx.d.ts",
+      "browser": "./dist/exchanges/okx.js",
+      "bun": "./dist/exchanges/okx.js",
+      "deno": "./dist/exchanges/okx.js",
+      "node": "./dist/node/exchanges/okx.js",
       "default": "./dist/exchanges/okx.js"
     },
     "./polymarket": {
       "types": "./dist/exchanges/polymarket.d.ts",
+      "browser": "./dist/exchanges/polymarket.js",
+      "bun": "./dist/exchanges/polymarket.js",
+      "deno": "./dist/exchanges/polymarket.js",
+      "node": "./dist/node/exchanges/polymarket.js",
       "default": "./dist/exchanges/polymarket.js"
     },
     "./upbit": {
       "types": "./dist/exchanges/upbit.d.ts",
+      "browser": "./dist/exchanges/upbit.js",
+      "bun": "./dist/exchanges/upbit.js",
+      "deno": "./dist/exchanges/upbit.js",
+      "node": "./dist/node/exchanges/upbit.js",
       "default": "./dist/exchanges/upbit.js"
     },
     "./upbit-hosts": {
       "types": "./dist/exchanges/upbit-hosts.d.ts",
+      "browser": "./dist/exchanges/upbit-hosts.js",
+      "bun": "./dist/exchanges/upbit-hosts.js",
+      "deno": "./dist/exchanges/upbit-hosts.js",
+      "node": "./dist/node/exchanges/upbit-hosts.js",
       "default": "./dist/exchanges/upbit-hosts.js"
     },
     "./core/candle-buffer": {
       "types": "./dist/core/candle-buffer.d.ts",
+      "browser": "./dist/core/candle-buffer.js",
+      "bun": "./dist/core/candle-buffer.js",
+      "deno": "./dist/core/candle-buffer.js",
+      "node": "./dist/node/core/candle-buffer.js",
       "default": "./dist/core/candle-buffer.js"
     },
     "./core/europe": {
       "types": "./dist/core/europe.d.ts",
+      "browser": "./dist/core/europe.js",
+      "bun": "./dist/core/europe.js",
+      "deno": "./dist/core/europe.js",
+      "node": "./dist/node/core/europe.js",
       "default": "./dist/core/europe.js"
     },
     "./core/limiter": {
       "types": "./dist/core/limiter.d.ts",
+      "browser": "./dist/core/limiter.js",
+      "bun": "./dist/core/limiter.js",
+      "deno": "./dist/core/limiter.js",
+      "node": "./dist/node/core/limiter.js",
       "default": "./dist/core/limiter.js"
     },
     "./core/session": {
       "types": "./dist/core/session.d.ts",
+      "browser": "./dist/core/session.js",
+      "bun": "./dist/core/session.js",
+      "deno": "./dist/core/session.js",
+      "node": "./dist/node/core/session.js",
       "default": "./dist/core/session.js"
     },
     "./core/wake": {
       "types": "./dist/core/wake.d.ts",
+      "browser": "./dist/core/wake.js",
+      "bun": "./dist/core/wake.js",
+      "deno": "./dist/core/wake.js",
+      "node": "./dist/node/core/wake.js",
       "default": "./dist/core/wake.js"
     },
     "./package.json": "./package.json"

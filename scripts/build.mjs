@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Juan Ignacio Molina Estrada
 // SPDX-License-Identifier: MIT
-// Builds `dist`: one JavaScript module for each source file, and every
+// Builds browser modules, split Node entries for each public import, and every
 // declaration reachable from the public entry points. A bundler picks just
 // the exchanges an app uses. They all share one copy of the core.
 
@@ -9,6 +9,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { minify_sync } from 'terser'
+import { buildNode } from './build-node.mjs'
 
 const require = createRequire(import.meta.url)
 const DIST = 'dist'
@@ -181,3 +182,4 @@ fs.rmSync(DIST, { recursive: true, force: true })
 compile()
 fs.copyFileSync('platform/node-hmac.js', path.join(DIST, 'core/node-hmac.js'))
 completeImports()
+await buildNode(require('../package.json').exports)

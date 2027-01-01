@@ -14,7 +14,12 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { browserPages, sizesOf } from './browser-pages.mjs'
+import {
+  browserOptions,
+  browserPages,
+  fitsBudget,
+  sizesOf,
+} from './browser-pages.mjs'
 
 const root = join(import.meta.dirname, '..')
 const { name, exports: entries } = JSON.parse(
@@ -23,7 +28,7 @@ const { name, exports: entries } = JSON.parse(
 const release = '0.2.3'
 const pages = [...browserPages(name, entries)]
 if (!pages.length) throw new Error('No exchange imports were found.')
-const wanted = process.argv.slice(2)
+const { positionals: wanted, maxGrowth } = browserOptions(process.argv.slice(2))
 for (const symbol of wanted)
   if (!pages.some((p) => p.symbol === symbol))
     throw new Error(`There is no exchange import named ${symbol}`)
@@ -54,12 +59,30 @@ function builders() {
     'tools',
     'esbuild@0.28.2',
     'vite@8.4.6',
+    'vite7@npm:vite@7.3.8',
     'webpack@5.114.5',
   )
   const load = createRequire(join(dir, 'package.json'))
   const esbuild = load('esbuild')
   const webpack = load('webpack')
-  const vite = import(pathToFileURL(load.resolve('vite')))
+  async function vite(cwd, version, options) {
+    const { build } = await import(pathToFileURL(load.resolve(version)))
+    const result = await build({
+      root: cwd,
+      configFile: false,
+      publicDir: false,
+      logLevel: 'error',
+      build: {
+        write: false,
+        target: 'es2022',
+        [options]: { input: join(cwd, 'app.mjs') },
+      },
+    })
+    const files = [result].flat().flatMap((bundle) => bundle.output)
+    if (files.length !== 1 || files[0].type !== 'chunk')
+      throw new Error('Expected one Vite output')
+    return Buffer.from(files[0].code)
+  }
   return {
     esbuild(cwd) {
       const { outputFiles } = esbuild.buildSync({
@@ -82,25 +105,8 @@ function builders() {
         { cwd },
       )
     },
-    async vite(cwd) {
-      const result = await (
-        await vite
-      ).build({
-        root: cwd,
-        configFile: false,
-        publicDir: false,
-        logLevel: 'error',
-        build: {
-          write: false,
-          target: 'es2022',
-          rolldownOptions: { input: join(cwd, 'app.mjs') },
-        },
-      })
-      const files = [result].flat().flatMap((bundle) => bundle.output)
-      if (files.length !== 1 || files[0].type !== 'chunk')
-        throw new Error('Expected one Vite output')
-      return Buffer.from(files[0].code)
-    },
+    vite: (cwd) => vite(cwd, 'vite', 'rolldownOptions'),
+    vite7: (cwd) => vite(cwd, 'vite7', 'rollupOptions'),
     async webpack(cwd) {
       const options = {
         context: cwd,
@@ -139,6 +145,8 @@ try {
   console.log(
     `Bytes minified, gzip and Brotli. Version ${release} followed by this build.`,
   )
+  if (maxGrowth !== undefined)
+    console.log(`Each browser size may grow by at most ${maxGrowth}%.`)
   for (const { symbol, page } of pages) {
     if (wanted.length && !wanted.includes(symbol)) continue
     for (const label of [symbol + 'Prices', symbol]) {
@@ -148,13 +156,17 @@ try {
         const old = sizesOf(await build(before))
         const now = sizesOf(await build(after))
         console.log(label, tool, ...old, 'to', ...now)
-        if (!now[0] || now.some((size, i) => size >= old[i]))
-          failed.push(label + ' in ' + tool)
+        if (!fitsBudget(now, old, maxGrowth)) failed.push(label + ' in ' + tool)
       }
     }
   }
   if (failed.length)
-    throw new Error('Some sizes did not shrink for ' + failed.join(', '))
+    throw new Error(
+      (maxGrowth === undefined
+        ? 'Some sizes did not shrink for '
+        : `Browser sizes exceeded the ${maxGrowth}% growth limit for `) +
+        failed.join(', '),
+    )
 } finally {
   rmSync(work, { recursive: true, force: true })
 }

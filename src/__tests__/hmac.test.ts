@@ -20,6 +20,7 @@ import {
   signSha512,
   signSha512Bytes,
 } from '../core/hmac'
+import { encoder } from '../core/encoding'
 import { FakeNet, pretend, pretendAccount } from './pretend'
 import type { Balance } from '../types'
 
@@ -409,6 +410,73 @@ it('retires prepared keys on a change of signer, secret or owner', () => {
     }
   } finally {
     prepare.mockRestore()
+    forgetKey(key)
+  }
+})
+
+it('signs urgent requests immediately while Web Crypto signs other requests', async () => {
+  const key = { secret: 'first密' }
+  const prepare = spyOn(crypto.subtle, 'importKey')
+  try {
+    const first = requestHex(key, 'read one')
+    for (const text of ['buy', 'sell, €', 'cancel']) {
+      expect(requestHex(key, text, true)).toBe(expectedTag('first密', text))
+    }
+    key.secret = 'second'
+    expect(requestHex(key, 'cancel', true)).toBe(
+      expectedTag('second', 'cancel'),
+    )
+    const second = requestHex(key, 'read two')
+    forgetWebKey(key)
+    expect(await first).toBe(expectedTag('first密', 'read one'))
+    expect(await second).toBe(expectedTag('second', 'read two'))
+    expect(prepare).toHaveBeenCalledTimes(2)
+  } finally {
+    prepare.mockRestore()
+    forgetWebKey(key)
+  }
+})
+
+it('keeps the message intact when an encoder signs a nested order', () => {
+  const key = { secret: 'example' }
+  const original = encoder.encodeInto.bind(encoder)
+  const encode = spyOn(encoder, 'encodeInto').mockImplementationOnce(
+    (text, bytes) => {
+      const result = original(text, bytes)
+      expect(signHex(key, 'inner')).toBe(expectedTag(key.secret, 'inner'))
+      return result
+    },
+  )
+  try {
+    expect(signHex(key, 'outer')).toBe(expectedTag(key.secret, 'outer'))
+    expect(encode).toHaveBeenCalledTimes(1)
+  } finally {
+    encode.mockRestore()
+    forgetKey(key)
+  }
+})
+
+it('keeps a signature intact if hex encoding signs another order', () => {
+  const key = { secret: 'example' }
+  const target = Uint8Array.prototype
+  const original = Object.getOwnPropertyDescriptor(target, 'toHex')
+  let nested = false
+  Object.defineProperty(target, 'toHex', {
+    configurable: true,
+    value(this: Uint8Array) {
+      if (!nested) {
+        nested = true
+        expect(signHex(key, 'inner')).toBe(expectedTag(key.secret, 'inner'))
+      }
+      return Buffer.from(this).toString('hex')
+    },
+  })
+  try {
+    expect(signHex(key, 'outer')).toBe(expectedTag(key.secret, 'outer'))
+    expect(nested).toBe(true)
+  } finally {
+    if (original) Object.defineProperty(target, 'toHex', original)
+    else Reflect.deleteProperty(target, 'toHex')
     forgetKey(key)
   }
 })

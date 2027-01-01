@@ -18,10 +18,25 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
-import { browserPages, sizesOf } from './browser-pages.mjs'
+import {
+  browserOptions,
+  browserPages,
+  fitsBudget,
+  sizesOf,
+} from './browser-pages.mjs'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
-const args = process.argv.slice(2)
+const { values, positionals, maxGrowth } = browserOptions(
+  process.argv.slice(2),
+  {
+    'test-built': { type: 'boolean' },
+  },
+)
+const [reference] = positionals
+if (positionals.length > 1 || (maxGrowth !== undefined && !reference))
+  throw new Error(
+    'Usage: smoke [--test-built] [[--max-growth-percent N] reference-dist]',
+  )
 const { name, exports: entries } = JSON.parse(
   fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'),
 )
@@ -91,8 +106,23 @@ function install() {
 function load() {
   fs.writeFileSync(
     inWork('load.mjs'),
-    `for (const path of ${JSON.stringify(paths)}) {
-  if (Object.keys(await import(path)).length === 0 && !path.endsWith('/format')) {
+    `import assert from 'node:assert/strict'
+const root = new URL('./node_modules/${name}/', import.meta.url)
+const entries = ${JSON.stringify(entries)}
+for (const path of ${JSON.stringify(paths)}) {
+  const entry = entries['.' + path.slice(${name.length})]
+  const actual = await import(path)
+  assert.equal(import.meta.resolve(path), new URL(entry.node, root).href)
+  const original = await import(new URL(entry.default, root))
+  const keys = Object.keys(actual)
+  assert.deepEqual(keys, Object.keys(original), path)
+  for (const key of keys) {
+    assert.equal(typeof actual[key], typeof original[key], path + ' ' + key)
+    if (typeof original[key] !== 'function') continue
+    assert.equal(actual[key].name, original[key].name, path + ' ' + key)
+    assert.equal(actual[key].length, original[key].length, path + ' ' + key)
+  }
+  if (keys.length === 0 && !path.endsWith('/format')) {
     throw new Error(path + ' has nothing in it')
   }
 }
@@ -175,7 +205,8 @@ function bundle() {
 
   // With a second checkout's dist directory, build the same pages against
   // both releases. A normal smoke run checks the representative imports.
-  const reference = args.find((arg) => arg !== '--test-built')
+  if (maxGrowth !== undefined)
+    log(`Each browser size may grow by at most ${maxGrowth}%.`)
   // Only compare like for like. Adding a new exchange should not make
   // the old package fail to resolve an import it never offered.
   const manifest = reference && path.resolve(reference, '..', 'package.json')
@@ -211,7 +242,7 @@ function bundle() {
     )
 
     for (const limit of [sizesIn023[label], previous]) {
-      if (limit && sizes.some((n, i) => n >= limit[i])) {
+      if (limit && !fitsBudget(sizes, limit, maxGrowth)) {
         failures.push(label)
         break
       }
@@ -228,13 +259,24 @@ function bundle() {
         throw new Error(label + ' still includes ' + extra.join(', '))
     }
   }
-  for (const { symbol, page } of browserPages(name, shared)) {
+  const pages = [...browserPages(name, shared)]
+  for (const { symbol, page } of pages) {
     if (symbol === 'okx')
       check('okxReader', page('okxPrices', 'createMarketReader'), true, true)
     if (reference || symbol === 'okx')
       check(symbol + 'Prices', page(symbol + 'Prices'), true)
     if (reference || symbol === 'okx' || symbol === 'hyperliquid')
       check(symbol, page(symbol))
+  }
+  if (maxGrowth !== undefined) {
+    for (const prices of [true, false]) {
+      const code = pages
+        .map(({ symbol, page }, i) =>
+          page(prices ? symbol + 'Prices' : symbol, 'createExchange', i === 0),
+        )
+        .join('\n')
+      check(prices ? 'full prices' : 'full trading', code, prices)
+    }
   }
   check(
     'all',
@@ -247,7 +289,10 @@ function bundle() {
   )
   if (failures.length)
     throw new Error(
-      'One or more measurements failed to shrink for ' + failures.join(', '),
+      (maxGrowth === undefined
+        ? 'One or more measurements failed to shrink for '
+        : `Browser sizes exceeded the ${maxGrowth}% growth limit for `) +
+        failures.join(', '),
     )
 }
 
@@ -353,7 +398,7 @@ try {
   stream()
   bundle()
   readTypes()
-  if (args.includes('--test-built')) testBuilt()
+  if (values['test-built']) testBuilt()
   fs.rmSync(work, { recursive: true, force: true })
 } catch (error) {
   console.error(`[smoke] failed in ${work}\n${error.message}`)

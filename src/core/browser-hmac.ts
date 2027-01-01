@@ -1,19 +1,19 @@
 // Copyright (c) 2026 Juan Ignacio Molina Estrada
 // SPDX-License-Identifier: MIT
-import { forgetKey as forgetPortable, hex, hmacSha256 } from './hmac'
+import { forgetKey as forgetPortable, hex, signHex as signNow } from './hmac'
 import { encoder } from './encoding'
 import type { Key } from '../types'
 
 export * from './hmac'
 
-// Socket login needs just one synchronous signature. A page that only
-// uses this exchange can leave out the reusable synchronous signer.
-export function signHex({ secret }: Key, text: string) {
-  const raw = encoder.encode(secret)
+// The original account may have closed while Web Crypto was signing.
+// A one-off fallback cannot replace a newer prepared key or outlive the call.
+function once(secret: string, text: string) {
+  const key = { secret }
   try {
-    return hex(hmacSha256(raw, text))
+    return signNow(key, text)
   } finally {
-    raw.fill(0)
+    forgetPortable(key)
   }
 }
 
@@ -41,13 +41,28 @@ function message(text: string) {
   return encoder.encode(text)
 }
 
-export async function requestHex(key: Key, text: string) {
+export function requestHex(key: Key, text: string, urgent = false) {
+  // Time-sensitive orders use the same synchronous signer as other runtimes.
+  // Leave the previous key to finish any outstanding Web Crypto requests.
+  if (urgent) {
+    const saved = webKeys.get(key)
+    if (saved && saved.secret !== key.secret) webKeys.delete(key)
+    return signNow(key, text)
+  }
+  return webRequest(key, text)
+}
+
+async function webRequest(key: Key, text: string) {
   const { secret } = key
   const subtle = globalThis.crypto?.subtle
-  if (!subtle || !secret) return signHex({ secret }, text)
+  if (!subtle || !secret) {
+    forgetKey(key)
+    return once(secret, text)
+  }
   let saved = webKeys.get(key)
   try {
     if (saved?.secret !== secret) {
+      forgetPortable(key)
       const raw = encoder.encode(secret)
       try {
         saved = {
@@ -76,6 +91,6 @@ export async function requestHex(key: Key, text: string) {
   } catch {
     // The secret may have changed or the account closed while signing.
     if (webKeys.get(key) === saved) webKeys.delete(key)
-    return signHex({ secret }, text)
+    return once(secret, text)
   }
 }

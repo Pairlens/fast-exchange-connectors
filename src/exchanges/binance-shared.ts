@@ -259,7 +259,7 @@ const LATE_MS = 5_000
 
 /** Everything goes into the address, orders too, and the signature last. */
 export function signed(
-  { to, headers }: Pick<Ask<unknown>, 'to' | 'headers'>,
+  { to, headers, urgent }: Pick<Ask<unknown>, 'to' | 'headers' | 'urgent'>,
   key: Key,
   at: number,
 ): Signature | Promise<Signature> {
@@ -267,7 +267,7 @@ export function signed(
   const start = to.indexOf('?') + 1
   const join = !start ? '?' : start === to.length ? '' : '&'
   const full = to + join + `recvWindow=${LATE_MS}&timestamp=${at}`
-  const tag = requestHex(key, full.slice(start || to.length + 1))
+  const tag = requestHex(key, full.slice(start || to.length + 1), urgent)
   // Capture the matching API key before a browser signature can yield.
   const all = whoAsks(key, headers)
   const finish = (signature: string) => ({
@@ -280,10 +280,10 @@ export function signed(
 export const whoAsks = (
   key: Key,
   headers?: Signature['headers'],
-): Record<string, string> => ({
-  ...headers,
-  'X-MBX-APIKEY': key.apiKey,
-})
+): Record<string, string> =>
+  headers
+    ? { ...headers, 'X-MBX-APIKEY': key.apiKey }
+    : { 'X-MBX-APIKEY': key.apiKey }
 
 type Fields = Record<string, string | number | boolean | undefined>
 

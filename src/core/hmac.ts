@@ -41,6 +41,7 @@ let spare: State['base'] | undefined
 const buffer = /* @__PURE__ */ new Uint8Array(1024)
 // Requests often have the same encoded length. Only the view is retained.
 let message: Uint8Array | undefined
+let writing = false
 
 /** Prepare the key once. Each request signs its own message on a fresh clone. */
 function signInto(key: Key, text: string, tag: Uint8Array): Uint8Array {
@@ -59,13 +60,17 @@ function signInto(key: Key, text: string, tag: Uint8Array): Uint8Array {
   const copy = saved.base._cloneInto(spare)
   spare = undefined
   // UTF-8 needs at most three bytes per UTF-16 code unit.
-  if (text.length * 3 <= buffer.length && encoder.encodeInto) {
-    const { written } = encoder.encodeInto(text, buffer)
+  // An application can wrap encodeInto and sign again before it returns.
+  if (!writing && text.length * 3 <= buffer.length && encoder.encodeInto) {
+    writing = true
+    let written = buffer.length
     try {
+      written = encoder.encodeInto(text, buffer).written
       if (message?.length !== written) message = buffer.subarray(0, written)
       copy.update(message)
     } finally {
       buffer.fill(0, 0, written)
+      writing = false
     }
   } else copy.update(bytesOf(text))
   copy.digestInto(tag)
@@ -76,13 +81,16 @@ function signInto(key: Key, text: string, tag: Uint8Array): Uint8Array {
 export const signSha256 = (key: Key, text: string) =>
   signInto(key, text, new Uint8Array(32))
 
-// A string owns its contents, so these bytes can be reused immediately.
-const tag = /* @__PURE__ */ new Uint8Array(32)
+// A nested call cannot borrow this tag until the string owns its contents.
+let free: Uint8Array | undefined
 export const signHex = (key: Key, text: string) => {
+  const tag = free ?? new Uint8Array(32)
+  free = undefined
   try {
     return hex(signInto(key, text, tag))
   } finally {
     tag.fill(0)
+    free = tag
   }
 }
 
@@ -143,6 +151,10 @@ export const digest = (text: string): Uint8Array => sha256(bytesOf(text))
 
 export const digest512 = (text: string): Uint8Array => sha512(bytesOf(text))
 
-// Browser builds can use an asynchronous signer for REST requests.
-export const requestHex: (key: Key, text: string) => string | Promise<string> =
-  signHex
+// A browser can sign ordinary requests in Web Crypto and send urgent
+// requests without waiting for another turn of the event loop.
+export const requestHex: (
+  key: Key,
+  text: string,
+  urgent?: boolean,
+) => string | Promise<string> = signHex

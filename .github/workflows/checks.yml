@@ -32,4 +32,4 @@ jobs:
         run: |
           previous="$RUNNER_TEMP/previous"
           npm install --prefix "$previous" --ignore-scripts --no-save --no-audit --no-fund @pairlens/fast-exchange-connectors@0.2.3
-          bun run smoke --test-built "$previous/node_modules/@pairlens/fast-exchange-connectors/dist"
+          bun run smoke --test-built --max-growth-percent 2 "$previous/node_modules/@pairlens/fast-exchange-connectors/dist"

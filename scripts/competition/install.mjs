@@ -9,7 +9,8 @@ import {
   renameSync,
   writeFileSync,
 } from 'node:fs'
-import { join } from 'node:path'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
 import { requireVersion } from './versions.mjs'
 
 const read = (file) => JSON.parse(readFileSync(file))
@@ -114,16 +115,27 @@ export function install(work, out, replay) {
       sizes.push(packed)
     }
   }
-  const dist = (dir) => join(dir, 'node_modules', connector, 'dist')
+  // Resolve the installed public entry on both sides. A package can
+  // select a different module graph for Node and the browser.
+  const candidate = nodeEntries(roots.candidate)
   return {
     versions,
     sizes,
-    orderArgs: [
-      dist(roots.candidate),
-      roots.specialists,
-      roots.unified,
-      roots.single,
-    ],
-    cpuArgs: [dist(roots.published), dist(roots.candidate), roots.unified],
+    orderArgs: [candidate, roots.specialists, roots.unified, roots.single],
+    cpuArgs: [nodeEntries(roots.published), candidate, roots.unified],
   }
+}
+
+// Verify the layout used by the workers before timing any client.
+export function nodeEntries(dir) {
+  const local = createRequire(join(dir, 'package.json'))
+  const root = dirname(local.resolve(connector))
+  assert.equal(local.resolve(connector), join(root, 'index.js'))
+  for (const venue of ['binance', 'okx']) {
+    assert.equal(
+      local.resolve(connector + '/' + venue),
+      join(root, 'exchanges', venue + '.js'),
+    )
+  }
+  return root
 }
