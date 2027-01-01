@@ -44,7 +44,8 @@ jobs:
               "CPU time": .cpu.pass,
               "packed size": .size.packed,
               "unpacked size": .size.unpacked,
-              "retained memory": .memory.pass
+              "retained memory": .memory.retainedPass,
+              "peak RSS": .memory.peakPass
             } | to_entries | map(select(.value != true).key) | "misses=" + join(", ")' \
               competition-out/weekly/results.json >> "$GITHUB_OUTPUT"
           else

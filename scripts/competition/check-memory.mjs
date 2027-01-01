@@ -30,7 +30,7 @@ function panel() {
           heapUsed: 50 + i + (client === 'branch' ? growth : 15),
           arrayBuffers: 5,
         },
-        peakRssBytes: 1500 - i,
+        peakRssBytes: (client === 'branch' ? 1500 : 1510) - i,
       }
     }),
   )
@@ -49,6 +49,20 @@ test('Memory compares median growth including buffers and requires an outright w
   for (const sample of ours) sample.after.arrayBuffers += 5
   assert.equal(summarizeMemory(samples).pass, false)
   for (const sample of ours) sample.after.arrayBuffers++
+  assert.equal(summarizeMemory(samples).pass, false)
+})
+
+test('Peak RSS compares absolute medians and a tie with one rival fails', () => {
+  const samples = panel()
+  const rival = samples.filter((s) => s.client === 'api-node')
+  for (const sample of rival.slice(0, 2)) sample.peakRssBytes = 1200
+  assert.ok(summarizeMemory(samples).pass)
+  rival[2].peakRssBytes = 1498
+  const tie = summarizeMemory(samples)
+  assert.ok(tie.retainedPass)
+  assert.equal(tie.peakPass, false)
+  assert.equal(tie.pass, false)
+  rival[2].peakRssBytes--
   assert.equal(summarizeMemory(samples).pass, false)
 })
 

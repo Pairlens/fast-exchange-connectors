@@ -45,7 +45,7 @@ This rebuilds the local npm archive and uses the saved manifests and lockfiles, 
 | CPU time             | The candidate has the lowest median calling-thread CPU time per operation on each of 19 comparable workloads.                                                                |
 | npm archive          | The candidate has the fewest compressed bytes.                                                                                                                               |
 | Unpacked package     | The candidate has the fewest unpacked bytes.                                                                                                                                 |
-| Memory               | The candidate has the lowest median retained bytes for a live client after 9,000 requests.                                                                                   |
+| Memory               | The candidate wins both the median retained bytes after 9,000 requests and the median peak resident set size (RSS).                                                          |
 
 Every row uses the rivals actually measured for that workload. A tie for first fails the strict size, memory and CPU checks. No target is decided from a rounded percentage. A passing result says nothing about network transit, queueing, fills, other venues or untested libraries.
 
@@ -82,7 +82,7 @@ The CPU files retain the original labels. `main` is the latest published npm rel
 
 `sizes.json` records the size and integrity from `npm pack --json` for the local archive and each competitor's exact version. These figures exclude third-party dependencies. They measure a complete package, which can cover a different number of exchanges. The [browser checks](performance.md) separately measure what a website downloads after bundling.
 
-`memory.json` includes the snapshots for five fresh Node processes per client. After priming the verification code, each process collects garbage before importing the client and again after 3,000 market buys, 3,000 limit sells and 3,000 cancellations. This exercises the 5,000-entry order history. The client stays open. Retained bytes are the change in `heapUsed + arrayBuffers`. Peak RSS includes the Node process and is shown separately. Neither statistic measures all temporary allocations or establishes an absence of leaks.
+`memory.json` includes the snapshots for five fresh Node processes per client. After priming the verification code, each process collects garbage before importing the client and again after 3,000 market buys, 3,000 limit sells and 3,000 cancellations. This exercises the 5,000-entry order history. The client stays open. Retained bytes are the change in `heapUsed + arrayBuffers`. Peak RSS is the high water mark for the whole Node process, including startup. We compare the two medians independently. A lead in one cannot offset a loss in the other. Neither statistic measures all temporary allocations or establishes an absence of leaks.
 
 ## Weekly alerts
 

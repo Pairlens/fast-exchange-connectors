@@ -175,7 +175,8 @@ export function score(dir) {
         '/19) |',
       '| Smallest npm archive | ' + status(size.packed) + ' |',
       '| Smallest unpacked package | ' + status(size.unpacked) + ' |',
-      '| Lowest median retained memory | ' + status(memory.pass) + ' |',
+      '| Lowest median retained memory | ' + status(memory.retainedPass) + ' |',
+      '| Lowest median peak RSS | ' + status(memory.peakPass) + ' |',
       '',
       'The smallest lead was ' +
         worst.minimum_lead_pct.toFixed(2) +
@@ -257,7 +258,7 @@ export function score(dir) {
     )
   lines.push(
     '',
-    'The final four rows compare numeric output with raw SDK replies. They and peak RSS are informational. Package sizes exclude dependencies. See docs/benchmark.md for the workload, client names and replay instructions.',
+    'The final four rows compare numeric output with raw SDK replies. These four rows are informational. Package sizes exclude dependencies. See docs/benchmark.md for the workload, client names and replay instructions.',
     '',
   )
   return {

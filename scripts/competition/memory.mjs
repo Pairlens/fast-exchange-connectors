@@ -67,8 +67,19 @@ export function summarizeMemory(samples, quick = false) {
     }
   })
   const [ours, ...rivals] = rows
-  const pass = rivals.every((rival) => ours.retainedBytes < rival.retainedBytes)
-  return { pass, rows, samples }
+  const retainedPass = rivals.every(
+    (rival) => ours.retainedBytes < rival.retainedBytes,
+  )
+  const peakPass = rivals.every(
+    (rival) => ours.peakRssBytes < rival.peakRssBytes,
+  )
+  return {
+    pass: retainedPass && peakPass,
+    retainedPass,
+    peakPass,
+    rows,
+    samples,
+  }
 }
 
 if (import.meta.main) {
