@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Run from the repository root. Install CCXT separately and supply the
 // directory containing its node_modules. All replies stay in memory.
+import { requireVersion } from './versions.mjs'
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -29,7 +30,7 @@ const { default: ccxt } = await import(
 const pkg = JSON.parse(
   readFileSync(file(dependencies, 'node_modules/ccxt/package.json')),
 )
-assert.equal(pkg.version, '4.6.0')
+requireVersion(dependencies, 'ccxt', '4.6.0')
 console.error(
   'CCXT package',
   pkg.version,

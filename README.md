@@ -76,6 +76,7 @@ try {
 The reader has the same public requests as `createExchange`. Check `reader.has` to see which ones the exchange can answer. For subscriptions, accounts or prices that only come over a socket, such as Kraken spot tickers, use `createExchange`.
 
 See [speed, memory and download sizes](docs/performance.md) and [signed order latency](docs/order-latency.md).
+[Run the comparison](docs/benchmark.md) against the latest clients or replay a weekly result.
 
 ## Candles without holes
 

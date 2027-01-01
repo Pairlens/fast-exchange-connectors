@@ -3,6 +3,7 @@
 // Compare numeric market data with the native and numeric results of two spot clients.
 // Install @binance/spot@35.0.3 binance@3.9.0 axios@1.23.0 in a separate directory.
 // From the repo root, use Node 24 to run this file with main/dist dist that-directory.
+import { requireVersion } from './versions.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -40,6 +41,9 @@ async function fetch(url, init) {
   }
 }
 
+requireVersion(directory, 'binance', '3.9.0')
+requireVersion(directory, '@binance/spot', '35.0.3')
+requireVersion(directory, 'axios', '1.23.0')
 const load = createRequire(resolve(directory, 'package.json'))
 const axios = load('axios')
 axios.defaults.adapter = async (config) => ({

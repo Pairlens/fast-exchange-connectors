@@ -12,13 +12,20 @@ import { resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
+import { requireVersion } from './versions.mjs'
 
 const {
   positionals,
-  values: { quick, burst },
+  values: { quick, burst, memory, prefixLength },
 } = parseArgs({
   allowPositionals: true,
-  options: { quick: { type: 'boolean' }, burst: { type: 'boolean' } },
+  options: {
+    quick: { type: 'boolean' },
+    burst: { type: 'boolean' },
+    // memory.mjs measures just one client in each process.
+    memory: { type: 'string' },
+    prefixLength: { type: 'string' },
+  },
 })
 const [dist, specialists, unified, single] = positionals
 const run = Number(process.env.RUN ?? 0)
@@ -37,13 +44,6 @@ globalThis.fetch = async () => {
 
 const json = (...parts) => JSON.parse(readFileSync(resolve(...parts)))
 const load = (...parts) => import(pathToFileURL(resolve(...parts)))
-function requireVersion(root, name, version) {
-  assert.equal(
-    json(root, 'node_modules', name, 'package.json').version,
-    version,
-    name,
-  )
-}
 requireVersion(specialists, 'binance', '3.9.0')
 requireVersion(specialists, '@binance/spot', '35.0.3')
 requireVersion(specialists, 'axios', '1.23.0')
@@ -51,7 +51,6 @@ requireVersion(single, 'binance-api-node', '0.13.11')
 requireVersion(unified, 'ccxt', '4.6.0')
 
 const sdk = createRequire(resolve(specialists, 'package.json'))
-const { default: ccxt } = await load(unified, 'node_modules/ccxt/js/ccxt.js')
 const { markets } = json('src/__tests__/frames/binance-reads.json')
 const apiKey = 'offline'
 const secret = 'offline-example'
@@ -119,7 +118,8 @@ async function pairlens() {
   }
 }
 
-function unifiedClient() {
+async function unifiedClient() {
+  const { default: ccxt } = await load(unified, 'node_modules/ccxt/js/ccxt.js')
   const wire = transport()
   const api = new ccxt.binance({
     apiKey,
@@ -306,24 +306,21 @@ function verify(wire, client, job, expected, value) {
   return skew
 }
 
-const clients = {
-  branch: await pairlens(),
-  ccxt: unifiedClient(),
-  sdk: specialist(false),
-  'sdk-node-hmac': specialist(true),
-  official: official(),
-  'api-node': direct(),
+const factories = {
+  branch: pairlens,
+  ccxt: unifiedClient,
+  sdk: () => specialist(false),
+  'sdk-node-hmac': () => specialist(true),
+  official,
+  'api-node': direct,
 }
-const labels = Object.keys(clients)
-const { prefix } = clients.sdk
-assert.equal(prefix.length, clients['sdk-node-hmac'].prefix.length)
-// Only the two specialist configurations use their own SDK prefix.
-// Make every other client ID the same length.
-const neutral = 't'.repeat(prefix.length)
+const labels = Object.keys(factories)
+const clients = {}
 const warmup = quick ? 1 : 4
 const rounds = quick ? 1 : 12
 const count = quick ? 3 : 300
 let sequence = 100000000
+let neutral
 
 async function block(job, label, round, position) {
   const client = clients[label]
@@ -364,12 +361,19 @@ async function block(job, label, round, position) {
   if (records.length) console.log(records.join('\n'))
 }
 
-console.log(
-  'job,client,round,position,index,dispatch_us,done_us' +
-    (burst ? '' : ',skew_ms'),
-)
-try {
-  for (const job of ['market', 'limit', 'cancel']) {
+const jobs = ['market', 'limit', 'cancel']
+async function latency() {
+  for (const label of labels) clients[label] = await factories[label]()
+  const { prefix } = clients.sdk
+  assert.equal(prefix.length, clients['sdk-node-hmac'].prefix.length)
+  // Only the two specialist configurations use their own SDK prefix.
+  // Make every other client ID the same length.
+  neutral = 't'.repeat(prefix.length)
+  console.log(
+    'job,client,round,position,index,dispatch_us,done_us' +
+      (burst ? '' : ',skew_ms'),
+  )
+  for (const job of jobs) {
     for (let r = -warmup; r < rounds; r++) {
       for (let p = 0; p < labels.length; p++) {
         const label = labels[(r + warmup + p + 2 * (run % 3)) % labels.length]
@@ -377,6 +381,52 @@ try {
       }
     }
   }
+}
+
+async function snapshot() {
+  await wait(0)
+  globalThis.gc()
+  globalThis.gc()
+  return process.memoryUsage()
+}
+
+async function footprint() {
+  assert.ok(labels.includes(memory) && !burst)
+  // Load the verifier's lazy Node APIs before the baseline. No client or
+  // third party dependency has been imported in this process yet.
+  new Headers().has('x-mbx-apikey')
+  new URL('https://api.binance.com/').searchParams.has('symbol')
+  performance.now()
+  sign('', secret)
+  const before = await snapshot()
+  const client = await factories[memory]()
+  clients[memory] = client
+  // The first worker measures the specialist's required prefix length.
+  const length = client.prefix?.length ?? Number(prefixLength)
+  assert.ok(Number.isSafeInteger(length) && length >= 0)
+  if (prefixLength !== undefined) assert.equal(length, Number(prefixLength))
+  neutral = 't'.repeat(length)
+  // Round zero verifies exactly the same orders but retains no timing rows.
+  // Six thousand placements exercise eviction from a 5,000-entry history.
+  for (let i = 0; i < (quick ? 1 : 10); i++)
+    for (const job of jobs) await block(job, memory, 0, 1)
+  const after = await snapshot()
+  const peakRssBytes = process.resourceUsage().maxRSS * 1024
+  console.log(
+    JSON.stringify({
+      client: memory,
+      prefixLength: length,
+      calls: client.wire.calls,
+      before,
+      after,
+      peakRssBytes,
+    }),
+  )
+}
+
+try {
+  if (memory === undefined) await latency()
+  else await footprint()
 } finally {
   for (const client of Object.values(clients)) await client.close?.()
 }

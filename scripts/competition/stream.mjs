@@ -3,9 +3,11 @@
 // Node 24. Run from the repository root with the same CCXT install as rest.mjs.
 // No socket opens. Replace the WebSocket constructor alone, leaving both
 // clients' public APIs, stream adapters and message handling in place.
+import { requireVersion } from './versions.mjs'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
+import { Socket } from 'node:net'
 import { registerHooks } from 'node:module'
 import { setImmediate } from 'node:timers/promises'
 import { resolve } from 'node:path'
@@ -20,7 +22,7 @@ const url = (...parts) => pathToFileURL(resolve(...parts))
 const info = JSON.parse(
   readFileSync(url(dependencies, 'node_modules/ccxt/package.json')),
 )
-assert.equal(info.version, '4.6.0')
+requireVersion(dependencies, 'ccxt', '4.6.0')
 const frames = (name) =>
   JSON.parse(readFileSync('src/__tests__/frames/okx-' + name + '.json'))
 const recording = frames('book').filter((x) => x.arg.channel === 'books')
@@ -80,6 +82,9 @@ class Offline extends EventEmitter {
       this.onclose({ code: 1000, reason: '' })
     })
   }
+}
+Socket.prototype.connect = () => {
+  throw Error('This benchmark is offline.')
 }
 globalThis.WebSocket = Offline
 globalThis.fetch = async () => {

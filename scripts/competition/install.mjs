@@ -1,0 +1,111 @@
+// Copyright (c) 2026 Juan Ignacio Molina Estrada
+// SPDX-License-Identifier: MIT
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import {
+  copyFileSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs'
+import { join } from 'node:path'
+import { requireVersion } from './versions.mjs'
+
+const read = (file) => JSON.parse(readFileSync(file))
+const connector = '@pairlens/fast-exchange-connectors'
+const projects = {
+  candidate: [connector],
+  published: [connector],
+  unified: ['ccxt'],
+  specialists: ['binance', '@binance/spot', 'axios'],
+  single: ['binance-api-node'],
+}
+
+function npm(cwd, ...args) {
+  return execFileSync(
+    'npm',
+    [...args, '--ignore-scripts', '--no-fund', '--no-audit'],
+    {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'inherit'],
+      maxBuffer: 16 * 1024 * 1024,
+    },
+  )
+}
+
+function pack(spec, dir) {
+  const [pkg] = JSON.parse(
+    npm('.', 'pack', spec, '--pack-destination', dir, '--json'),
+  )
+  const { name, version, size, unpackedSize, integrity, filename } = pkg
+  if (spec === '.') renameSync(join(dir, filename), join(dir, 'candidate.tgz'))
+  return { name, version, size, unpackedSize, integrity }
+}
+
+// Keep the clients out of the library dependency graph. Each project has
+// its own module resolution and an archived lock including transitive pins.
+export function install(work, out, replay) {
+  const sizes = []
+  const versions = {}
+  const roots = {}
+  for (const [project, names] of Object.entries(projects)) {
+    const dir = (roots[project] = join(work, project))
+    const evidence = join(out, 'locks', project)
+    mkdirSync(dir)
+    mkdirSync(evidence, { recursive: true })
+    const local = project === 'candidate'
+    const candidate = local && pack('.', dir)
+    const files = ['package.json', 'package-lock.json']
+    if (replay) {
+      for (const file of files)
+        copyFileSync(join(replay, 'locks', project, file), join(dir, file))
+    } else {
+      writeFileSync(join(dir, 'package.json'), '{"private":true}\n')
+      const specs = local
+        ? ['./candidate.tgz']
+        : names.map((n) => n + '@latest')
+      npm(
+        dir,
+        'install',
+        '--prefer-online',
+        '--package-lock-only',
+        '--save-exact',
+        ...specs,
+      )
+    }
+    const manifest = read(join(dir, files[0]))
+    const lock = read(join(dir, files[1]))
+    for (const file of files)
+      copyFileSync(join(dir, file), join(evidence, file))
+    npm(dir, 'ci')
+    versions[project] = {}
+    for (const name of names) {
+      const pin = lock.packages['node_modules/' + name]
+      const spec = local ? 'file:candidate.tgz' : pin.version
+      assert.equal(manifest.dependencies[name], spec, name)
+      requireVersion(dir, name)
+      versions[project][name] = pin.version
+      if (project === 'published' || name === 'axios') continue
+      const packed = candidate || pack(name + '@' + pin.version, dir)
+      assert.equal(packed.name, name)
+      assert.equal(packed.version, pin.version)
+      assert.ok(pin.integrity)
+      assert.equal(packed.integrity, pin.integrity, name)
+      sizes.push(packed)
+    }
+  }
+  const dist = (dir) => join(dir, 'node_modules', connector, 'dist')
+  return {
+    versions,
+    sizes,
+    orderArgs: [
+      dist(roots.candidate),
+      roots.specialists,
+      roots.unified,
+      roots.single,
+    ],
+    cpuArgs: [dist(roots.published), dist(roots.candidate), roots.unified],
+  }
+}
