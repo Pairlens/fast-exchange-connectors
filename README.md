@@ -14,15 +14,13 @@
 
 <a href="https://pairlens.finance/connectors#play"><img src="docs/assets/hero.png" alt="Do I have to learn 17 APIs? One API for 17 exchanges: Binance, OKX, Coinbase, Kraken, ByBit, Hyperliquid, KuCoin, Gate, Bitget, MEXC, HTX, Crypto.com, Bitfinex, Bitvavo, Upbit, Kalshi and Polymarket. And yours" width="100%" /></a>
 
-Every exchange in the [Pairlens](https://pairlens.finance) trading terminal runs on this package. We wrote it so that nobody stands between an order and the exchange, and we give it away for the same reason.
+[Pairlens](https://pairlens.finance) uses this package for every exchange in its trading terminal.
 
-You will like it if:
-
-- **You want to learn one thing, not seventeen.** A book, a candle, an order and an error look the same at Kraken as they do at Hyperliquid. Change the exchange and keep your code.
-- **You are tired of looking after connections.** A lost update, a dead line, a laptop that slept: the library notices, repairs the book, fetches the missing candles and carries on.
-- **You want to know what leaves.** Your order goes from your program straight to the exchange, the way you wrote it. No server of ours, no broker code, no fee.
-- **You count kilobytes.** Your page carries the exchanges you import and no others. For OKX, requests alone take about 11 KiB, live prices take 18.5 KiB and trading takes 34 KiB (minified with Brotli compression).
-- **You read what you run.** An exchange is one file for its prices and one for its accounts. Neither opens a connection, starts a timer or remembers anything.
+- **One API across exchanges.** Books, candles, orders and errors have the same shape on Kraken and Hyperliquid.
+- **Automatic recovery.** After a missed update or disconnect, the library repairs books and fetches missing candles.
+- **Direct orders.** Requests go straight from your app to the exchange. We add no broker code or fee.
+- **Small browser builds.** Import only the exchanges you use. For OKX, minified builds with Brotli take about 11 KiB for requests, 18.5 KiB for live prices and 34 KiB for trading.
+- **Readable adapters.** Each exchange has separate files for prices and accounts. The shared core manages connections, timers and state.
 
 ## Installation
 
@@ -77,7 +75,7 @@ try {
 
 The reader has the same public requests as `createExchange`. Check `reader.has` to see which ones the exchange can answer. For subscriptions, accounts or prices that only come over a socket, such as Kraken spot tickers, use `createExchange`.
 
-[See how we measure speed, memory and download sizes.](docs/performance.md)
+See [speed, memory and download sizes](docs/performance.md) and [signed order latency](docs/order-latency.md).
 
 ## Candles without holes
 

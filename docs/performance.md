@@ -1,5 +1,7 @@
 # Fast Exchange Connectors compared with main
 
+The [follow-up order latency report](order-latency.md) covers the next round of changes, including p95 and p99 comparisons with Binance clients.
+
 **The book stream recovered its earlier 3.3% slowdown.** On the same OKX recording, CPU time per frame fell by 9.3% for live prices and 4.2% for the full trading client compared with 0.2.3. Placing a market order by name took 74.3% less CPU time, and all 42 exchange pages got smaller across five browser builds.
 
 **Merge recommendation.** Go after the usual review and required CI checks. The branch passed the offline compatibility checks and two [live runs on GitHub Actions](https://github.com/Pairlens/fast-exchange-connectors/actions/runs/53068871558) with no failures. No live private orders were placed. The [comparison with CCXT and two Binance SDKs](competition.md) explains why the results do not support a universal speed claim.

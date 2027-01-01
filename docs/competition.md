@@ -1,5 +1,7 @@
 # How fast are the connectors compared with other clients?
 
+The [follow-up order latency report](order-latency.md) covers the next round of changes, including p95 and p99 comparisons with Binance clients.
+
 **Do not claim to be the fastest TypeScript market connector.** This build used less median CPU time than CCXT on all 15 comparisons. It also used less than Binance's official client on all four public reads. The independent `binance` client was quicker on a large book in its native format and on 300 candles even after converting the result to numbers.
 
 A claim the measurements support is **“On Node 24, Fast Exchange Connectors used less median CPU time than CCXT 4.6.0 in 15 offline comparisons on OKX and Binance.”** Link the claim to these methods and results. A faster client can free CPU for more work. This experiment cannot predict how long an exchange will take to acknowledge or fill an order.
