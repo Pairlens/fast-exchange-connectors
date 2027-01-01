@@ -1,84 +1,98 @@
 # Signed Binance Spot order latency
 
-**All four groups passed all 18 targets. The pooled result also passed.** Across twelve launches, market buys at p99 took 27.13% less time to dispatch and 19.70% less time to complete than the fastest competing client. Those were the two misses in the [previous report](https://github.com/Pairlens/fast-exchange-connectors/blob/57a382b/docs/order-latency.md).
+**All 64 balanced combinations passed all 18 targets.** The smallest lead across 1,152 comparisons was 15.90%. It occurred for limit sell completion at p99 in launches 7, 5 and 9. Fast Exchange Connectors took 93.170 microseconds and the fastest rival took 110.781. Market buy completion at p99 cleared the target in all 64 combinations, with a minimum lead of 18.62%, up from 5.21% on the previous branch.
 
-The result supports a claim about local, signed Binance Spot calls in this benchmark. It does not establish a worldwide speed ranking, a guarantee on every run or an advantage in exchange execution time. All single-adapter bundles shrank. The builds that include every trading adapter grew slightly from the previous branch. Hold the merge if every combined bundle must also stay at or below its previous size.
+This passes the 10% goal for local signed Binance Spot order latency in this benchmark. It does not measure internet latency, exchange processing time or speed on other venues. A worldwide performance claim needs broader evidence.
 
-## The 18 targets
+## How to read the results
 
-The target for each row was at most 90% of the lowest competing time in that row. We measured three operations at two points, each at p50, p95 and p99. All times are in microseconds. The lead is the reduction in elapsed time from the fastest rival in the new trials.
+We measured three operations at two points, each at p50, p95 and p99. For each of these 18 targets we compared our elapsed time against 90% of the fastest competing time in that row. The threshold is inclusive and uses the unrounded times.
 
-We compared Fast Exchange Connectors in `9dfdf82` with CCXT 4.6.0, binance-api-node 0.13.11, @binance/spot 35.0.3 and binance 3.9.0 with both its default signer and its supported custom signer using Node HMAC. The fastest rival in every pooled row was binance-api-node. The previous column gives our timings from the earlier twelve launches reported in `57a382b`. The trials ran at different times on a shared Linux x64 host with Node 24.22.3.
+We compared Fast Exchange Connectors in `c1c2993` with CCXT 4.6.0, binance-api-node 0.13.11, @binance/spot 35.0.3 and binance 3.9.0 with both its default signer and its supported custom signer using Node HMAC. The fastest rival in all 18 pooled rows was binance-api-node. Across individual triples, binance-api-node led the other competitors in 1,134 comparisons and binance with Node HMAC led in 18.
 
-| Operation             | Percentile | Previous |     New | Best rival |    CCXT |   Lead |
-| --------------------- | ---------- | -------: | ------: | ---------: | ------: | -----: |
-| Market buy dispatch   | p50        |    9.891 |  8.0175 |     14.788 | 30.5495 | 45.78% |
-| Market buy dispatch   | p95        |   26.164 |   17.24 |     33.493 | 106.482 | 48.53% |
-| Market buy dispatch   | p99        |  102.998 |  75.206 |    103.206 | 229.248 | 27.13% |
-| Market buy completion | p50        |   14.085 |  12.431 |     20.167 |  43.216 | 38.36% |
-| Market buy completion | p95        |   39.395 |  28.751 |     49.247 |   154.3 | 41.62% |
-| Market buy completion | p99        |  131.801 | 105.782 |    131.737 | 311.859 | 19.70% |
-| Limit sell dispatch   | p50        |    10.82 |   8.364 |     15.993 | 30.2285 | 47.70% |
-| Limit sell dispatch   | p95        |   22.851 |  12.912 |     27.508 |  77.257 | 53.06% |
-| Limit sell dispatch   | p99        |  100.432 |  54.382 |     93.948 |  171.47 | 42.11% |
-| Limit sell completion | p50        |   14.262 | 11.9315 |       21.4 |  40.528 | 44.25% |
-| Limit sell completion | p95        |   33.282 |  19.163 |     43.034 | 102.466 | 55.47% |
-| Limit sell completion | p99        |  119.066 |  71.529 |    114.601 | 218.354 | 37.58% |
-| Cancel dispatch       | p50        |    6.222 |   4.969 |     10.353 |   18.05 | 52.00% |
-| Cancel dispatch       | p95        |   11.896 |   8.554 |     18.741 |  44.389 | 54.36% |
-| Cancel dispatch       | p99        |   62.477 |  47.004 |     68.369 |  128.82 | 31.25% |
-| Cancel completion     | p50        |    8.276 |   7.159 |     15.683 | 27.2935 | 54.35% |
-| Cancel completion     | p95        |   15.935 |   12.18 |     30.789 |  68.057 | 60.44% |
-| Cancel completion     | p99        |   78.108 |   58.76 |     92.595 | 178.115 | 36.54% |
+We ran twelve fresh processes sequentially on a shared Linux x64 host with Node 24.22.3. We used the original timing harness, warmups, rotation schedule and sample counts. The primary panel contains 43,200 timed calls per operation and client configuration, or 777,600 in total. No samples were removed. All requests used dummy keys and local simulated replies. No live orders were placed.
 
-## How repeatable was it?
+## All 18 targets
 
-We ran four consecutive groups of three fresh processes. Each group used each starting rotation once. We kept every timed call, including stalls. The primary panel has 43,200 calls per operation and client configuration, or 777,600 in total. The smallest lead across the 72 group results was 15.70%. The original scoring script from `57a382b` produced the same pooled CSV as the new one.
+Times are in microseconds. The previous column gives our timings from the [previous panel](https://github.com/Pairlens/fast-exchange-connectors/blob/d4de6f8/docs/order-latency.md). The new, best rival and CCXT columns give pooled times from this panel. The two panels ran at different times on a shared host. The pooled lead and minimum lead are the reductions in elapsed time from the fastest rival in the full panel and the least favorable balanced triple respectively.
 
-| Group  | Previous passes | New passes | Market buy p99 dispatch lead | Market buy p99 completion lead |
-| ------ | --------------: | ---------: | ---------------------------: | -----------------------------: |
-| 1      |           15/18 |      18/18 |                       29.26% |                         18.74% |
-| 2      |           18/18 |      18/18 |                       22.96% |                         15.70% |
-| 3      |           16/18 |      18/18 |                       20.94% |                         18.09% |
-| 4      |           18/18 |      18/18 |                       31.39% |                         24.52% |
-| Pooled |           16/18 |      18/18 |                       27.13% |                         19.70% |
+| Operation             | Percentile | Previous |    New | Best rival |    CCXT | Pooled lead | Minimum lead | Passes |
+| --------------------- | ---------- | -------: | -----: | ---------: | ------: | ----------: | -----------: | -----: |
+| Market buy dispatch   | p50        |   8.0175 |  7.742 |     15.168 |   31.12 |      48.96% |       47.71% |  64/64 |
+| Market buy dispatch   | p95        |    17.24 | 14.458 |     38.737 |  93.914 |      62.68% |       46.35% |  64/64 |
+| Market buy dispatch   | p99        |   75.206 | 65.368 |     93.294 | 210.957 |      29.93% |       19.18% |  64/64 |
+| Market buy completion | p50        |   12.431 | 11.433 |     20.659 |  44.045 |      44.66% |       43.33% |  64/64 |
+| Market buy completion | p95        |   28.751 | 22.019 |     53.015 |  132.86 |      58.47% |       48.37% |  64/64 |
+| Market buy completion | p99        |  105.782 | 85.467 |    116.309 | 274.011 |      26.52% |       18.62% |  64/64 |
+| Limit sell dispatch   | p50        |    8.364 |  8.182 |     16.493 |  31.043 |      50.39% |       48.86% |  64/64 |
+| Limit sell dispatch   | p95        |   12.912 | 13.834 |     29.019 |  77.937 |      52.33% |       39.44% |  64/64 |
+| Limit sell dispatch   | p99        |   54.382 | 70.503 |      96.58 | 177.986 |      27.00% |       16.24% |  64/64 |
+| Limit sell completion | p50        |  11.9315 | 11.845 |     22.033 |  41.638 |      46.24% |       44.37% |  64/64 |
+| Limit sell completion | p95        |   19.163 | 21.492 |     45.909 |  103.86 |      53.19% |       33.70% |  64/64 |
+| Limit sell completion | p99        |   71.529 |  89.78 |    122.044 |  222.34 |      26.44% |       15.90% |  64/64 |
+| Cancel dispatch       | p50        |    4.969 |  4.829 |     10.544 |  18.365 |      54.20% |       53.49% |  64/64 |
+| Cancel dispatch       | p95        |    8.554 |  8.318 |     17.399 |   45.91 |      52.19% |       47.61% |  64/64 |
+| Cancel dispatch       | p99        |   47.004 | 44.933 |     69.559 | 129.378 |      35.40% |       26.74% |  64/64 |
+| Cancel completion     | p50        |    7.159 |  6.886 |     15.931 |  27.641 |      56.78% |       56.14% |  64/64 |
+| Cancel completion     | p95        |    12.18 | 11.775 |     28.756 |  70.029 |      59.05% |       52.95% |  64/64 |
+| Cancel completion     | p99        |    58.76 | 57.193 |     92.432 |  174.26 |      38.12% |       27.18% |  64/64 |
 
-We also tried every way of selecting one launch per rotation from the twelve. Of 64 possible groups, 61 cleared all 18 targets, up from 11 in the previous panel. These combinations reuse launches, so they cannot estimate a probability of success. All 64 passed dispatch p99, with a minimum lead of 12.97%. The only three misses were market buy completion at p99, where the minimum lead was 5.21%.
+## Repeatability
 
-A fresh three-launch check of `57a382b` before the changes also passed 16/18. Market buy p99 took 85.689 versus 84.566 microseconds at dispatch and 106.698 versus 109.424 at completion. The new pooled completion time of 105.782 is close to that fresh baseline. The competing time also moved, so the 19.70% lead should not be read as a 19.70% improvement due to the code alone.
+A balanced triple uses one launch from each of three starting rotations. Each rotation occurred four times, giving 4 × 4 × 4 = 64 possible triples. Each triple pools 10,800 calls per operation per client. We selected the fastest rival separately for each triple and target. The combinations share samples. They do not represent 64 independent trials or establish the probability of passing in production.
 
-Three additional launches without pauses passed 18/18. Market buy p99 took 72.044 versus 96.723 microseconds at dispatch and 99.460 versus 120.151 at completion. This separate burst test does not count towards the primary result.
+| Consecutive group | Targets passed | Market buy p99 dispatch lead | Market buy p99 completion lead |
+| ----------------- | -------------: | ---------------------------: | -----------------------------: |
+| 1                 |          18/18 |                       21.39% |                         21.41% |
+| 2                 |          18/18 |                       32.16% |                         26.02% |
+| 3                 |          18/18 |                       37.12% |                         30.65% |
+| 4                 |          18/18 |                       31.13% |                         19.52% |
+
+The independent check sorted the timings as integer nanoseconds and compared the exact median or nearest rank against the fastest rival. It agreed with the JavaScript scorer on all 1,152 decisions and all 64 minimum margins. The previous scorer produced the same pooled CSV, and the new scorer reproduced 61/64 on the previous panel.
+
+### What changed between trials
+
+Each row below represents twelve separate launches. No launch carried over between versions.
+
+| Order path                                              | Combinations passing all targets | Smallest lead | Weakest target            |
+| ------------------------------------------------------- | -------------------------------: | ------------: | ------------------------- |
+| Previous branch at `d4de6f8`                            |                            61/64 |         5.21% | Market buy completion p99 |
+| First fill and validation changes                       |                            51/64 |        -7.01% | Market buy completion p99 |
+| Short number parser and signing buffer reuse            |                            63/64 |         7.30% | Cancel dispatch p99       |
+| Direct cancellation for a single destination            |                            60/64 |         0.37% | Market buy completion p99 |
+| Separate signed requests and simpler Binance formatting |                            64/64 |        15.90% | Limit sell completion p99 |
+
+Tail latency on the shared host varied between runs. The table shows the path to the measured result. It cannot isolate how much each change contributed. As a cross-check, we alternated the previous branch and the final order path within four Node processes, with 48,000 timed market buys per version and no pacing. In that separate test, dispatch p99 fell from 58.10 to 49.48 microseconds and completion p99 fell from 90.62 to 72.17. Those calls are excluded from the competitor comparison.
+
+A separate three-launch burst test of the installed package passed all 18 targets without the pause between blocks. Market buy p99 took 62.587 versus 90.917 microseconds at dispatch and 84.286 versus 114.022 at completion. The burst calls do not enter any of the 64 combinations.
 
 ## What changed
 
-- Simple decimal ticks can accept exact, already formatted amounts without converting to and from big integers. Other steps, conversions and price rules keep the exact arithmetic. No order is rounded to fit.
-- Synchronous signatures go straight to request assembly. Async signers still wait, preserve omitted fields, mask failures and release key state after close. Binance builds fewer temporary strings and objects for orders and cancellations.
-- SHA-256 signing reuses temporary storage for short messages and hex output. The code clears the used bytes. Callers that need a byte array receive their own copy of the result.
-- Built-in adapters select the account helpers they use. Custom adapters using the public `withAccount` keep the full set. Anyone overriding internal account or socket plumbing should check the change from `TopicPool.say` to `request` and `sayOn`. The internal signer may now return a signature directly or a promise.
-- The package build follows the public declaration imports and leaves out 62 unreachable declaration files. It keeps all 109 JavaScript modules.
+- The order validator checks each field on the order itself without allocating a list of field names. It creates the additional order description only for rules that use it. The request path checks signed headers without a temporary array and reuses an error handler for key cooldowns.
+- Short unsigned decimal strings accumulate at most 15 digits exactly before conversion to a bigint. Larger values, signs, whitespace and exponents keep the general parser. Scaling reuses a bounded set of powers of ten. Average prices that divide exactly to whole numbers skip the fractional formatting. All other prices retain the existing exact division and truncation rules.
+- Signing can reuse a byte view when the UTF-8 length is unchanged. Each message is encoded and signed afresh. Used bytes are cleared after signing.
+- Signed requests go directly to their own transport or page sequence. Public reads retain duplicate suppression. Single-destination cancellations skip the loop over possible endpoints. Empty, missing and ambiguous replies keep their distinct recovery rules.
 
-## Bundle sizes and checks
+## Correctness and browser sizes
 
-We built one trading page and one live price page per adapter with esbuild, Bun, Vite 7, Vite 8 and webpack. All 210 builds shrank in minified, gzip and Brotli bytes against both `57a382b` and `main` at `b0d5018` (v0.2.3). The table shows the range of bytes saved from `57a382b`.
+The source and installed package each passed 1,756 tests across 67 files. We checked 29 typed entry points, their runtime exports and entry declarations, six README examples on TypeScript 5, 6 and 7, and all 21 adapters offline. Formatting, type checking, the package build and package lint passed. No live venue was asked to accept an order.
 
-| Page        | Builds |     Minified |       Gzip |     Brotli |
-| ----------- | -----: | -----------: | ---------: | ---------: |
-| Trading     |    105 | 374 to 2,085 | 139 to 758 | 110 to 772 |
-| Live prices |    105 |   340 to 473 |  87 to 144 |  14 to 187 |
+Against `d4de6f8`, the additional checks matched 60,200 order validations, 116,964 simulated market fill responses or errors, 110,224 exact divisions, 28,672 Binance Spot and Futures request descriptions and signatures, and 7,478 complete signed requests. We also independently checked 20,352 HMAC outputs. After the latency trials, six other adapter modules adopted the same exact quotient helper. All 39 local JavaScript modules loaded by the Binance benchmark were byte identical to the final build.
 
-The npm archive fell from 252,074 to 225,594 bytes, a 10.5% reduction. Unpacked size fell from 867,775 to 781,260 bytes.
+The npm archive grew by 412 bytes from 225,594 to 226,006. Unpacked size grew from 781,260 to 782,589 bytes. We built a live price page and a trading page for each of the 21 adapters with esbuild, Bun, Vite 7, Vite 8 and webpack. All 210 builds remain smaller in all three measures than `main` at `b0d5018` (v0.2.3). The table shows the change in bytes from the previous performance branch at `d4de6f8`. A positive value means a larger download.
 
-The combined esbuild pages below show minified, gzip and Brotli bytes in that order. When all accounts load together, the bundle retains all the optional helpers and their selection code. The combined trading page grew by 604 bytes gzip from the previous branch, and importing every entry grew by 676 bytes gzip. All three builds remain smaller than on `main` by all three measures.
+| Page        | Builds |     Minified |         Gzip |      Brotli |
+| ----------- | -----: | -----------: | -----------: | ----------: |
+| Live prices |    105 |  +31 to +359 |   -7 to +144 | -54 to +182 |
+| Trading     |    105 | +431 to +619 | +144 to +281 | +40 to +313 |
+
+The combined esbuild results show minified, gzip and Brotli bytes in that order. The combined trading bundle grew by 252 bytes gzip from the previous branch. All three builds remain smaller than on `main`. The smallest difference is 19 bytes for Brotli with every export included.
 
 | Combined page              |                        Main |             Previous branch |                         New |
 | -------------------------- | --------------------------: | --------------------------: | --------------------------: |
-| All 21 live price adapters |   169,698 / 60,704 / 52,828 |   160,514 / 59,404 / 51,807 |   159,957 / 59,329 / 51,738 |
-| All 21 trading adapters    | 399,734 / 146,712 / 121,922 | 387,164 / 144,251 / 120,265 | 388,157 / 144,855 / 120,684 |
-| All 29 entry points        | 401,947 / 147,651 / 122,532 | 391,721 / 146,122 / 121,766 | 392,785 / 146,798 / 122,266 |
-
-All 1,746 tests passed from source and again against the installed package. The package checks covered all 29 entry points and six README examples on TypeScript 5, 6 and 7. We compared runtime exports and entry declarations, allowing for the `withAccount` re-export. Formatting, type checks, the build and package lint passed.
-
-Additional checks matched 60,200 order validations, including refusal messages, 28,672 Binance Spot and Futures request descriptions and signatures, and 7,478 complete signed requests. We independently checked 20,352 HMAC outputs. Two final price parser edits affected Coinbase and HTX. All 39 local JavaScript modules loaded by the primary Binance benchmark were byte identical to the final build. The separate burst check used the final package build. No live orders were placed. The offline checks cover 21 adapters but cannot confirm how a live venue would handle an order.
+| All 21 live price adapters |   169,698 / 60,704 / 52,828 |   159,957 / 59,329 / 51,738 |   160,304 / 59,450 / 51,760 |
+| All 21 trading adapters    | 399,734 / 146,712 / 121,922 | 388,157 / 144,855 / 120,684 | 388,754 / 145,107 / 121,041 |
+| All 29 entry points        | 401,947 / 147,651 / 122,532 | 392,785 / 146,798 / 122,266 | 393,382 / 147,067 / 122,513 |
 
 ## How to reproduce the order trials
 
@@ -108,10 +122,12 @@ for n in 0 1 2; do
     "$work/specialists" "$work/unified" "$work/single" --burst > "$work/burst-$n.csv"
 done
 node scripts/competition/summarize-orders.mjs "$work/burst-"*.csv
-node scripts/competition/summarize-orders.mjs --consistent "$work/group-"*.csv
+node scripts/competition/summarize-orders.mjs --consistent --combinations "$work/group-"*.csv
 ```
 
-The last command checks both the pooled result and each consecutive group of three files in command line order. It requires at least two groups. Each group must contain all three starting rotations, with full runs on the primary schedule. It rejects repeated paths and duplicate run data. Use `--json` to see which groups missed a target. To inspect just one group, pass its three files with `--gate` instead. That option checks the pooled result alone. To compare with the previous branch, build `57a382b` in a separate checkout and pass its `dist` directory to the current script. Keep the results separate.
+The last command checks all 64 balanced triples, the four consecutive groups and the pooled result. `--combinations` takes exactly twelve full, clock-bounded runs. It infers the starting rotations and requires four of each. The order of files determines the run numbers, starting at one. `--consistent` also checks each consecutive group of three, so list the files in their original order. Both options reject repeated paths and duplicate data. Add `--json` for the run numbers, minimum lead and every miss in each triple. For one balanced triple, use `--gate` alone.
+
+Run `node --test scripts/competition/check-order-combinations.mjs` to test the scorer. The test includes a panel where only one of the 64 triples misses, even though its displayed lead rounds to 10.00%. To compare against the previous branch, build `d4de6f8` in a separate checkout and pass its `dist` directory to the current script. Keep the results separate.
 
 ## What the timer includes
 
