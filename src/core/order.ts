@@ -56,15 +56,13 @@ function above0(text: unknown, what: string): Decimal {
 // A canonical amount at a decimal tick already fits if it has no
 // more fractional places than the tick. Other rules need exact arithmetic.
 const TICK = /^0\.0*1$/
-const WHOLE = /^[1-9]\d*$/
-const FRACTION = /^(?:0|[1-9]\d*)\.\d*[1-9]$/
+const AMOUNT = /^(?:[1-9]\d*|(?:0|[1-9]\d*)\.\d*[1-9])$/
 function fitsTick(text: unknown, tick: string): text is string {
-  return (
-    typeof text === 'string' &&
-    TICK.test(tick) &&
-    (WHOLE.test(text) ||
-      (FRACTION.test(text) && text.length - text.indexOf('.') < tick.length))
-  )
+  if (typeof text !== 'string' || !TICK.test(tick) || !AMOUNT.test(text))
+    return false
+  const dot = text.indexOf('.')
+  // Compare from the dot, skipping the tick's leading zero.
+  return dot < 0 || text.length - dot <= tick.length - 1
 }
 
 function priceOf(text: unknown, what: string, market: Market): string {

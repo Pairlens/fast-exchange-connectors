@@ -257,6 +257,43 @@ describe('an order on Binance', () => {
     })
   }
 
+  it('keeps canonical quantities and checks other spellings exactly', async () => {
+    const { net, account } = start(binance)
+    for (const [price, coins, sentPrice, quantity] of [
+      ['12', '1', '12', '1'],
+      ['0.01', '0.00001', '0.01', '0.00001'],
+      ['00012.300', '0.0000100', '12.3', '0.00001'],
+      ['1.23e2', '1e-4', '123', '0.0001'],
+    ]) {
+      net.answer('POST', raw())
+      const answer = await account.placeOrder({
+        ...spot,
+        price,
+        size: { coins },
+      })
+      expect(answer.state).toBe('accepted')
+      expect(partsOf(net.sent.at(-1)!)[1]).toMatchObject({
+        price: sentPrice,
+        quantity,
+      })
+    }
+    for (const [price, coins] of [
+      ['0', '1'],
+      ['12.301', '1'],
+      ['12', '0.000001'],
+      ['1.2.3', '1'],
+      ['1', '0'],
+    ]) {
+      const answer = await account.placeOrder({
+        ...spot,
+        price,
+        size: { coins },
+      })
+      expect(answer.state).toBe('refused')
+    }
+    expect(net.sent).toHaveLength(4)
+  })
+
   it('sends nothing if the account closes while resolving the market', async () => {
     const { net, account } = start(binance)
     const result = account.placeOrder(spot)
