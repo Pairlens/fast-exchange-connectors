@@ -47,6 +47,7 @@ const info = {
     'scripts',
     'bun.lock',
     'README.md',
+    'LICENSE',
     'CHANGELOG.md',
     'package.json',
     'tsconfig.json',

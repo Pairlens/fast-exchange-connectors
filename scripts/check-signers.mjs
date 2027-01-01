@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Compare the two implementations from an installed tarball on Node.
 import assert from 'node:assert/strict'
+import { realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -9,7 +10,10 @@ import { pathToFileURL } from 'node:url'
 export async function checkSigners(dist) {
   const local = createRequire(join(dist, 'index.js'))
   const selected = local.resolve('#hmac')
-  assert.equal(selected, join(dist, 'core/node-hmac.js'))
+  assert.equal(
+    realpathSync(selected),
+    realpathSync(join(dist, 'core/node-hmac.js')),
+  )
   const native = await import(pathToFileURL(selected))
   const portable = await import(pathToFileURL(join(dist, 'core/hmac.js')))
   assert.deepEqual(Object.keys(native), Object.keys(portable))
