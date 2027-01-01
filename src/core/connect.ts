@@ -219,6 +219,7 @@ type WithAccount<KeyField extends string, BrokerField extends string> = {
  * An exchange that somebody can trade at: its prices, and what it takes to have
  * an account there. That comes as a function, so a bundler sees that nothing
  * happens here and leaves all of it out of an app that asks for prices only.
+ * @internal
  */
 export const withAccount = <
   KeyField extends string,

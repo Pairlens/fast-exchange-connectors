@@ -64,7 +64,8 @@ import type {
   Timeframe,
   Trade,
 } from '../types'
-import type { Hear, HearState, Source } from './watch'
+import type { Hear, HearState } from './hears'
+import type { Source } from './watch'
 
 /**
  * A list of markets, when it came, and which of the exchange's addresses gave

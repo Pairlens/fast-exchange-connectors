@@ -63,7 +63,7 @@ import type {
 import type { Asker, Signer } from './asker'
 import type { MarketLike, Stop } from './exchange'
 import { sayOn, type LineState, type TopicPool } from './pool'
-import type { Hear, HearState, StreamState } from './watch'
+import type { Hear, HearState, StreamState } from './hears'
 
 export type OrderAnswer =
   | {
@@ -149,6 +149,7 @@ export type Account = {
   close: () => void
 }
 
+/** @internal */
 export type AccountDeps = {
   tools?: AccountTools
   host: Pick<
@@ -223,6 +224,7 @@ const idsOf = (all: Array<{ marketId: string }>) =>
 /**
  * The parts a built-in account file can leave behind. A custom file gets
  * all of them, since only its author knows which questions it can ask.
+ * @internal
  */
 export type AccountTools = {
   notPassed?: typeof notPassed
@@ -232,6 +234,7 @@ export type AccountTools = {
   look?: typeof look
 }
 
+/** @internal */
 export async function say<T>(deps: AccountDeps, what: Say<T>): Promise<T> {
   const { trouble, unreadable, file: exchange } = deps.host
   const { name } = exchange
@@ -251,6 +254,7 @@ export async function say<T>(deps: AccountDeps, what: Say<T>): Promise<T> {
   }
 }
 
+/** @internal */
 export function look<T>(
   deps: AccountDeps,
   what: Look<T>,
@@ -307,6 +311,7 @@ export function look<T>(
   return mine
 }
 
+/** @internal */
 export function createAccount(deps: AccountDeps): Account {
   const { file, key, where, host, mode, tools = {} } = deps
   const {

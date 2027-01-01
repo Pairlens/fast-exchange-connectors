@@ -36,6 +36,7 @@ export function sortCandlesAscending(candles: Array<Candle>): Array<Candle> {
 }
 
 // Returns false only when a late update is too old for this view.
+/** @internal */
 export function putCandle(
   bars: Array<Candle>,
   candle: Candle,
@@ -61,7 +62,9 @@ export function putCandle(
   return true
 }
 
-/** The first bar at or after a time, or strictly after it if exclusive. */
+/** The first bar at or after a time, or strictly after it if exclusive.
+ * @internal
+ */
 export function firstAt(
   candles: ReadonlyArray<Candle>,
   ts: number,

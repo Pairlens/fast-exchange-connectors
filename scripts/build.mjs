@@ -29,6 +29,7 @@ function compile() {
     noEmit: 'false',
     declaration: 'true',
     emitDeclarationOnly: 'true',
+    stripInternal: 'true',
     outDir: DIST,
     rootDir: 'src',
   }
@@ -62,6 +63,32 @@ function compile() {
   )
 }
 
+function linkSigners() {
+  // Browser bundlers and other runtimes use the portable signer. Node
+  // has an equivalent synchronous implementation in its standard library.
+  // Keep the private imports with the compiled modules, including when a
+  // consumer copies dist to a standalone directory.
+  const portable = './core/hmac.js'
+  fs.copyFileSync('platform/node-hmac.js', path.join(DIST, 'core/node-hmac.js'))
+  fs.writeFileSync(
+    path.join(DIST, 'package.json'),
+    JSON.stringify({
+      type: 'module',
+      sideEffects: false,
+      imports: {
+        '#encoding': './core/encoding.js',
+        '#hmac': {
+          browser: portable,
+          bun: portable,
+          deno: portable,
+          node: './core/node-hmac.js',
+          default: portable,
+        },
+      },
+    }),
+  )
+}
+
 /** Every import that names a file of ours, in the code and in the types. */
 const IMPORTS = [
   // import x from './y'   |   export * from './y'   |   import './y'
@@ -76,6 +103,7 @@ const IMPORTS = [
  * fails on one that leads nowhere.
  */
 function completeImports() {
+  const signing = path.resolve(DIST, 'core/hmac')
   const lost = []
   const types = new Map()
   const files = fs
@@ -100,6 +128,13 @@ function completeImports() {
         if (at !== undefined)
           imports.push(path.resolve(path.dirname(file), at + '.d.ts'))
         else lost.push(`${file} -> ${spec}`)
+        if (
+          file.endsWith('.js') &&
+          at !== undefined &&
+          path.resolve(path.dirname(file), at) === signing
+        ) {
+          return `${keyword}${gap}${quote}#hmac${quote}`
+        }
         return `${keyword}${gap}${quote}${at ?? spec}.js${quote}`
       })
     }
@@ -146,9 +181,10 @@ function completeImports() {
   for (const file of types.keys()) {
     if (!needed.has(file)) fs.unlinkSync(file)
   }
-  log(`${files.length - types.size + needed.size} files in ${DIST}`)
+  log(`${files.length - types.size + needed.size + 1} files in ${DIST}`)
 }
 
 fs.rmSync(DIST, { recursive: true, force: true })
 compile()
+linkSigners()
 completeImports()

@@ -25,7 +25,7 @@ export type {
   OrderName,
 } from './core/account'
 export type { Rounding } from './fit'
-export type { StreamState } from './core/watch'
+export type { StreamState } from './core/hears'
 export type { ErrorKind } from './errors'
 export type { ExchangeFile, PriceFile } from './format'
 export type {

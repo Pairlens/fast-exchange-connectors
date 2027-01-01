@@ -12,6 +12,7 @@
 //      version of TypeScript that people still build with.
 //   5. With --test-built, runs the test suite against the installed JavaScript.
 
+import { checkSigners } from './check-signers.mjs'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
@@ -339,6 +340,8 @@ function testBuilt() {
 try {
   install()
   load()
+  await checkSigners(inWork(path.join('node_modules', name, 'dist')))
+  log('The Node signer matches the portable signer')
   stream()
   bundle()
   readTypes()

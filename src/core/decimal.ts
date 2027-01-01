@@ -6,6 +6,7 @@
  * worked out here, exactly: 0.1 + 0.2 is 0.3.
  */
 
+import type { Rounding } from '../fit'
 import type { PriceRule } from '../types'
 
 /** `digits` divided by ten to the power of `places`. */
@@ -123,8 +124,6 @@ export function quotient(a: Decimal, b: Decimal, places: number): string {
   if (top % bottom === 0n) return String(top / bottom)
   return writeDecimal(divide(a, b, places))
 }
-
-export type Rounding = 'near' | 'down' | 'up'
 
 /**
  * The multiple of `step` next to it. Only for numbers above zero.

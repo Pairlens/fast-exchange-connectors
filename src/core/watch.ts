@@ -34,19 +34,10 @@ import type {
 } from '../types'
 import type { ErrorKind, ExchangeError } from '../errors'
 import type { Asker } from './asker'
+import type { Hear, HearState, StreamState } from './hears'
 import type { Listener, TopicPool } from './pool'
 
-export type StreamState =
-  /** Asked for, and nothing has come yet. */
-  | { is: 'starting' }
-  | { is: 'live' }
-  /**
-   * The connection is gone, and the next try is after this long. `since` is
-   * when it was last heard, and 0 when it never was.
-   */
-  | { is: 'waiting'; retryInMs: number; error: ExchangeError; since: number }
-  /** The exchange will not send this. It is not asked again. */
-  | { is: 'refused'; error: ExchangeError }
+export type { Hear, HearState, StreamState } from './hears'
 
 export type Out<T> = {
   say: (news: T) => void
@@ -59,9 +50,6 @@ export type Source<T> = {
   /** What somebody who comes later is told first. */
   now: () => T | null
 }
-
-export type Hear<T> = (news: T) => void
-export type HearState = (state: StreamState) => void
 
 export type Deps = {
   file: ExchangeFile

@@ -105,7 +105,9 @@ type Transport = Pick<
   'connect' | 'url' | 'onMessage' | 'ping'
 >
 
-/** Equal jitter spreads clients that lost the same endpoint at once. */
+/** Equal jitter spreads clients that lost the same endpoint at once.
+ * @internal
+ */
 export function retryDelay(
   attempt: number,
   base = DEFAULT_BASE_BACKOFF_MS,

@@ -33,7 +33,9 @@ export type Signer = (ask: Ask<unknown>) => Signature | Promise<Signature>
 
 export type Asker = <T>(ask: Ask<T>, sign?: Signer) => Promise<T>
 
-/** Several requests that make one answer. */
+/** Several requests that make one answer.
+ * @internal
+ */
 export async function askAll<T, TAsk>(
   ask: (one: TAsk) => Promise<unknown>,
   { asks, more, evenSome, read }: Asks<T, TAsk>,
@@ -68,6 +70,7 @@ async function those(
 /** What nobody can send in a header, `fetch` refuses before anything leaves. */
 const FITS_HEADER = /^[\t\x20-\x7e\x80-\xff]*$/
 
+/** @internal */
 export type AskerOptions = {
   file: ExchangeFile
   network: RequestNetwork
@@ -77,6 +80,7 @@ export type AskerOptions = {
   timeoutMs?: number
 }
 
+/** @internal */
 export function createAsker(options: AskerOptions): Asker {
   const { file, network, where, trouble, unreadable } = options
   const budgets = new Map<string, RequestLimiter>()
@@ -340,6 +344,7 @@ const reasons: Partial<Record<ErrorKind, string>> = {
   gone: 'has no such open order',
 }
 
+/** @internal */
 export function sentence(name: string, kind: ErrorKind): string {
   return `${name} ${reasons[kind] ?? 'said no'}`
 }
@@ -359,6 +364,7 @@ function done() {}
  * Lets what only reads go out one after the other, for an exchange whose
  * signatures count up: of two that leave together the second may arrive first,
  * and then the other one is refused. An order waits for none of that.
+ * @internal
  */
 export function inTurn(ask: Asker): Asker {
   const orders = new Set<Promise<unknown>>()

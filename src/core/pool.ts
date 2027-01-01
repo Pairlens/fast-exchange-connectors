@@ -56,6 +56,7 @@ export type Listener = {
   line: (state: LineState) => void
 }
 
+/** @internal */
 export type PoolOptions = {
   exchange: string
   rule: SocketRule
@@ -104,6 +105,7 @@ export type TopicPool = {
 
 type Wire = TopicPool & { topics: Map<string, Channel> }
 
+/** @internal */
 export function createPool(opts: PoolOptions): TopicPool {
   const { rule, network, exchange, keep, signIn } = opts
   const wires: Array<Wire> = []
@@ -468,7 +470,9 @@ const isAboutKey = (error: unknown): error is ExchangeError =>
   isExchangeError(error) && (error.kind === 'key' || error.kind === 'needs-app')
 
 /** Only an account that asks on its socket needs a pending request.
- * Its badge is the one in effect at send time, after login. */
+ * Its badge is the one in effect at send time, after login.
+ * @internal
+ */
 export function sayOn(
   pool: TopicPool,
   frame: (number: number, badge: Badge) => string,
