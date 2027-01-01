@@ -10,7 +10,7 @@ A version on npm cannot be taken back or replaced. What went wrong is put right 
 
 ## Check both signing implementations
 
-Keep `dist/package.json` with the compiled modules. Its private import map selects Node's synchronous signer on Node and the portable noble implementation in browsers, Bun and Deno. The smoke test compares both implementations in the installed package and checks that the price pages omit signing code. Run `bun run smoke --test-built` to include the full suite against the installed JavaScript.
+Keep the root `package.json` with the compiled `dist` directory. Its private import map selects Node's synchronous signer on Node and the portable noble implementation in browsers, Bun and Deno. The smoke test compares both implementations in the installed package and checks that the price pages omit signing code. Run `bun run smoke --test-built` to include the full suite against the installed JavaScript.
 
 A website that serves raw modules and uses a handwritten import map also needs a mapping for `#hmac` alongside its existing noble mappings. For example, when the package is served under `/vendor/connectors/`, merge this scope into the map.
 

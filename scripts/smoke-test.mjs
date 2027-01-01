@@ -326,6 +326,14 @@ function testBuilt() {
     recursive: true,
     filter: (file) => !file.endsWith('.d.ts'),
   })
+  // Let the package's private imports and the tests' relative imports
+  // resolve to the very same modules, including their key state.
+  fs.mkdirSync(path.join(cwd, 'dist'))
+  fs.symlinkSync(
+    path.join(cwd, 'src/core'),
+    path.join(cwd, 'dist/core'),
+    'junction',
+  )
   for (const file of ['package.json', 'README.md'])
     fs.copyFileSync(path.join(installed, file), path.join(cwd, file))
   for (const dir of ['src/__tests__', 'scripts/nightly'])

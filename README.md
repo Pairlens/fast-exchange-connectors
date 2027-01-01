@@ -28,7 +28,7 @@
 npm i @pairlens/fast-exchange-connectors
 ```
 
-`bun add`, `pnpm add` and `yarn add` work the same way. It is made of ES modules with type declarations and runs in browsers, Node 22 and later, Bun and Deno. It uses two [noble](https://paulmillr.com/noble/) packages for signatures, `@noble/hashes` and `@noble/curves`. A bundler can leave both out of a page that uses only prices.
+`bun add`, `pnpm add` and `yarn add` work the same way. It is made of ES modules with type declarations and runs in browsers, Node 22 and later, Bun and Deno. It uses `@noble/hashes` and `@noble/curves` for signatures, with built-in HMAC on Node. A bundler can leave both packages out of a page that uses only prices. If you serve raw modules with a handwritten import map, map `#hmac` to the package's `dist/core/hmac.js`.
 
 ## A live order book
 

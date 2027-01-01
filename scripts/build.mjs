@@ -63,32 +63,6 @@ function compile() {
   )
 }
 
-function linkSigners() {
-  // Browser bundlers and other runtimes use the portable signer. Node
-  // has an equivalent synchronous implementation in its standard library.
-  // Keep the private imports with the compiled modules, including when a
-  // consumer copies dist to a standalone directory.
-  const portable = './core/hmac.js'
-  fs.copyFileSync('platform/node-hmac.js', path.join(DIST, 'core/node-hmac.js'))
-  fs.writeFileSync(
-    path.join(DIST, 'package.json'),
-    JSON.stringify({
-      type: 'module',
-      sideEffects: false,
-      imports: {
-        '#encoding': './core/encoding.js',
-        '#hmac': {
-          browser: portable,
-          bun: portable,
-          deno: portable,
-          node: './core/node-hmac.js',
-          default: portable,
-        },
-      },
-    }),
-  )
-}
-
 /** Every import that names a file of ours, in the code and in the types. */
 const IMPORTS = [
   // import x from './y'   |   export * from './y'   |   import './y'
@@ -103,6 +77,7 @@ const IMPORTS = [
  * fails on one that leads nowhere.
  */
 function completeImports() {
+  // The package import map selects native signing on Node and noble elsewhere.
   const signing = path.resolve(DIST, 'core/hmac')
   const lost = []
   const types = new Map()
@@ -181,10 +156,10 @@ function completeImports() {
   for (const file of types.keys()) {
     if (!needed.has(file)) fs.unlinkSync(file)
   }
-  log(`${files.length - types.size + needed.size + 1} files in ${DIST}`)
+  log(`${files.length - types.size + needed.size} files in ${DIST}`)
 }
 
 fs.rmSync(DIST, { recursive: true, force: true })
 compile()
-linkSigners()
+fs.copyFileSync('platform/node-hmac.js', path.join(DIST, 'core/node-hmac.js'))
 completeImports()
