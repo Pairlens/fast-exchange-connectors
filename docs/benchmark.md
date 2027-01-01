@@ -2,7 +2,7 @@
 
 The [weekly run](https://github.com/Pairlens/fast-exchange-connectors/actions/workflows/benchmark.yml) compares the package built from a commit with the latest published clients. It tests local work with recorded and synthetic replies. It uses dummy credentials and sends no orders to an exchange.
 
-See [the latest latency and memory review](benchmark-memory.md), [browser size and CPU against binance-api-node](benchmark-web.md), [the previous comparison](benchmark-ids.md) and the [first full run](benchmark-results.md) for worked examples.
+See [the latest performance retest](benchmark-retest.md), [the previous latency and memory review](benchmark-memory.md), [browser size and CPU against binance-api-node](benchmark-web.md), [the previous comparison](benchmark-ids.md) and the [first full run](benchmark-results.md) for worked examples.
 
 ## Run it yourself
 
