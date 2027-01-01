@@ -16,12 +16,23 @@ const frames = (name) =>
 // With two paths, alternate which build goes first. A single slow run
 // should not determine which version appears faster.
 const args = process.argv.slice(2)
-const onlyFrames = args.includes('--frames')
-const onlyBooks = args.includes('--books')
-const paths = args.filter((arg) => arg !== '--frames' && arg !== '--books')
+const modes = args.filter((arg) => arg.startsWith('--'))
+const paths = args.filter((arg) => !arg.startsWith('--'))
+const contracts = modes.includes('--contracts')
+const onlyFrames = contracts || modes.includes('--frames')
+const onlyBooks = modes.includes('--books')
+const onlySockets = modes.includes('--socket-orders')
+const fresh = modes.includes('--fresh-account')
+const onlySigned = fresh || modes.includes('--signed')
+if (
+  paths.length > 2 ||
+  modes.length > 1 ||
+  (modes.length && !onlyFrames && !onlyBooks && !onlySigned && !onlySockets)
+)
+  throw Error(
+    'Usage: bench.mjs [--frames | --books | --contracts | --signed | --fresh-account | --socket-orders] [dist [other/dist]]',
+  )
 if (!paths.length) paths.push('dist')
-if (paths.length > 2 || (onlyBooks && onlyFrames))
-  throw Error('Usage: bench.mjs [--frames | --books] [dist [other/dist]]')
 const paired = paths.length === 2
 const cpu =
   !process.versions.bun && typeof process.threadCpuUsage === 'function'
@@ -100,6 +111,14 @@ async function* workloads(dist) {
   if (onlyBooks) {
     const { replayBooks } = await import('./book-replay.mjs')
     return yield* replayBooks(load, frames, createExchange)
+  }
+  if (onlySigned) {
+    const { signedRequests } = await import('./signed-requests.mjs')
+    return yield* signedRequests(load, createExchange, fresh)
+  }
+  if (onlySockets) {
+    const { socketOrders } = await import('./socket-requests.mjs')
+    return yield* socketOrders(load, createExchange)
   }
   const venue = await load('exchanges/okx')
   const okx = onlyFrames ? venue.okxPrices : venue.okx
@@ -249,7 +268,14 @@ async function* workloads(dist) {
     const price = JSON.stringify(tick)
     let heard = 0
     let last
-    exchange.watchBook({ ...spot, id: books[0].arg.instId }, (book) => {
+    const instrument = { ...spot, id: books[0].arg.instId }
+    // Keep the original replay intact. The optional run exercises conversion
+    // on the same updates with a synthetic contract worth 0.01 coins.
+    if (contracts) {
+      instrument.kind = 'perp'
+      instrument.contractSize = 0.01
+    }
+    exchange.watchBook(instrument, (book) => {
       last = book
       if (book.bids.length) heard++
     })
@@ -264,11 +290,18 @@ async function* workloads(dist) {
       return structuredClone(last)
     })
     assert.equal(heard, texts.length)
+    if (contracts) {
+      const size = Number(books[0].data[0].bids[0][1])
+      assert.equal(history[0].bids[0][1], Number((size * 0.01).toPrecision(14)))
+    }
     yield { history }
-    for (const [name, frames, count] of [
-      ['Ticker frame to listener', [price], 20000],
-      ['Book frame to listener', texts, 8000],
-    ]) {
+    const cases = contracts
+      ? [['Fractional book frame to listener', texts, 8000]]
+      : [
+          ['Ticker frame to listener', [price], 20000],
+          ['Book frame to listener', texts, 8000],
+        ]
+    for (const [name, frames, count] of cases) {
       yield job(name, count, (n) => {
         heard = 0
         for (let i = 0; i < n; i++) receive(frames[i % frames.length])
@@ -509,6 +542,78 @@ async function* workloads(dist) {
     )
   }
 
+  {
+    const newest = Array.from({ length: 300 }, (_, i) => ({ ts: 299 - i }))
+    const page = {
+      ask: async () => newest,
+      perAsk: () => 300,
+      limit: 300,
+      until: 300,
+      spanMs: 1,
+    }
+    yield job('Read 300 bars, newest first', 2000, async (n) => {
+      for (let i = 0; i < n; i++) {
+        const rows = await pagesBack(page)
+        assert.equal(rows[0].ts, 0)
+        assert.equal(rows.length, 300)
+        assert.equal(rows[299].ts, 299)
+      }
+      assert.equal(newest[0].ts, 299)
+      return n
+    })
+  }
+  {
+    const { createRequestLimiter } = await load('core/limiter')
+    // Let a mixed queue run through several budget windows on a virtual clock.
+    let time = 0
+    const limiter = createRequestLimiter({
+      capacity: 32,
+      windowMs: 1000,
+      now: () => time,
+      delay: async (ms) => {
+        time += ms
+      },
+    })
+    const requests = new Array(128)
+    yield job('Admit a burst of 128 requests', 16, async (n) => {
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < requests.length; j++)
+          requests[j] = limiter.acquire(1, j % 2 === 0)
+        await Promise.all(requests)
+      }
+      assert.equal(limiter.waiting(), 0)
+      return n
+    })
+  }
+  {
+    const { createOutcomes } = await load('core/outcomes')
+    const outcomes = createOutcomes([])
+    const ids = Array.from({ length: 500 }, (_, i) => 'event-' + i)
+    outcomes.learn(
+      ids.map((id) => ({
+        ...spot,
+        id,
+        kind: 'outcome',
+        outcome: {
+          label: 'Yes',
+          question: id,
+          event: id,
+          paid: 0,
+          endsAt: null,
+        },
+      })),
+    )
+    yield job('Resolve 500 cached outcomes', 100, async (n) => {
+      for (let i = 0; i < n; i++) {
+        const found = await outcomes.find(ids)
+        assert.equal(found.length, ids.length)
+        assert.equal(found[0].id, ids[0])
+        assert.equal(found.at(-1).id, ids.at(-1))
+      }
+      return n
+    })
+  }
+
   // Preallocate inputs so this counts the connector's retained state, including
   // the array it shows to a listener, and excludes the decoded wire messages.
   if (global.gc) {
@@ -615,6 +720,49 @@ async function* workloads(dist) {
         },
       )
     }
+
+    // Measure the standalone session separately from a pool. Share the
+    // caller's callbacks, and let every mock connection finish opening.
+    const { SocketSession } = await load('core/session')
+    const ignore = () => {}
+    const settings = {
+      url: () => 'wss://offline',
+      onMessage: ignore,
+      connect: async () => ({ send: ignore, close: ignore }),
+    }
+    const spec = { state: null, subscribe: ignore, unsubscribe: ignore }
+    const subscribe = async (session) => {
+      session.acquire('book', spec, ignore)
+      await new Promise((resolve) => setImmediate(resolve))
+      assert.ok(session.isReady)
+    }
+    for (const [name, use] of [
+      ['Idle socket session'],
+      ['Socket session with one key', subscribe],
+    ]) {
+      yield held(
+        name,
+        2000,
+        () => new SocketSession(settings),
+        use,
+        (session) => session.destroy(),
+      )
+    }
+
+    // Keep the queue alive after its caller lets go of a private response.
+    // Each read must have its own result for retained bytes to be visible.
+    const { inTurn } = await load('core/asker')
+    const listOrders = async () =>
+      Array.from({ length: 1000 }, (_, id) => ({ id, amount: 1.5 }))
+    yield held(
+      'Signed read queue after 1,000 rows',
+      200,
+      () => inTurn(listOrders),
+      async (ask) => {
+        assert.equal((await ask({ signed: true }, ignore)).length, 1000)
+        await new Promise((resolve) => setImmediate(resolve))
+      },
+    )
   }
 }
 console.log(

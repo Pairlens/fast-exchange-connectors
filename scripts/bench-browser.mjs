@@ -6,9 +6,19 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 
-const [before, after, tools = '.'] = process.argv.slice(2)
-if (!before || !after)
-  throw Error('Usage: bench-browser.mjs previous/dist dist [tools directory]')
+const args = process.argv.slice(2)
+const contracts = args[0] === '--contracts'
+if (contracts) args.shift()
+const [before, after, tools = '.'] = args
+if (
+  !before ||
+  !after ||
+  args.length > 3 ||
+  args.some((arg) => arg.startsWith('--'))
+)
+  throw Error(
+    'Usage: bench-browser.mjs [--contracts] previous/dist dist [tools directory]',
+  )
 const load = createRequire(resolve(tools, 'package.json'))
 const { build } = load('esbuild')
 const { chromium } = load('playwright')
@@ -39,7 +49,7 @@ export {${file} as okx} from "./exchanges/okx.js"`,
 
 // Playwright runs this whole function in the page. Only the inputs and
 // finished timings cross the boundary to Node.
-async function compare({ bundles, reads, books, tick, full }) {
+async function compare({ bundles, reads, books, tick, full, contracts }) {
   const rows = books.map((x) => JSON.stringify(x))
   const price = JSON.stringify(tick)
   const check = (ok, message) => {
@@ -110,7 +120,12 @@ async function compare({ bundles, reads, books, tick, full }) {
     }
     let heard = 0
     let lastBook, lastPrice
-    ex.watchBook({ ...spot, id: books[0].arg.instId, contractSize: 1 }, (b) => {
+    const instrument = { ...spot, id: books[0].arg.instId, contractSize: 1 }
+    if (contracts) {
+      instrument.kind = 'perp'
+      instrument.contractSize = 0.01
+    }
+    ex.watchBook(instrument, (b) => {
       if (b.bids.length) heard++
       lastBook = b
     })
@@ -130,6 +145,13 @@ async function compare({ bundles, reads, books, tick, full }) {
       return structuredClone(lastBook)
     })
     check(heard === rows.length, 'Missing book update')
+    if (contracts) {
+      const size = Number(books[0].data[0].bids[0][1])
+      check(
+        history[0].bids[0][1] === Number((size * 0.01).toPrecision(14)),
+        'Incorrect contract size',
+      )
+    }
     receive(price)
     check(heard === rows.length + 1, 'Missing ticker')
     history.push(structuredClone(lastPrice))
@@ -174,9 +196,8 @@ async function compare({ bundles, reads, books, tick, full }) {
   }
 
   const times = {}
-  for (const operation of full
-    ? ['book', 'place', 'cancel']
-    : ['book', 'ticker']) {
+  const operations = full ? ['book', 'place', 'cancel'] : ['book', 'ticker']
+  for (const operation of contracts ? ['book'] : operations) {
     const batch = operation === 'book' || operation === 'ticker' ? 1600 : 400
     const samples = [[], []]
     for (let round = 0; round < 4 + 17; round++) {
@@ -218,13 +239,14 @@ try {
       books: frames('book').filter((f) => f.arg.channel === 'books'),
       tick: frames('other').find((f) => f.arg?.channel === 'tickers' && f.data),
       full: file === 'okx',
+      contracts,
     })
     if (errors.length) throw errors[0]
     for (const [operation, [a, b]] of Object.entries(times)) {
       const changes = b.map((t, i) => t / a[i] - 1)
       console.log(
         file,
-        operation,
+        contracts ? 'fractional-book' : operation,
         median(a).toFixed(3),
         median(b).toFixed(3),
         (median(changes) * 100).toFixed(1) + '%',
