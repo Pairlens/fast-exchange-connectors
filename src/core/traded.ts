@@ -169,8 +169,7 @@ export function candleSource(
         }
       }
       // A late trade was left out above, so only the last bar can repeat.
-      if (changed.at(-1)?.ts === ts) changed.pop()
-      changed.push(now)
+      putCandle(changed, now, Infinity)
       putCandle(buffer, now, max)
     }
     return changed
@@ -248,8 +247,9 @@ export function candleSource(
       function load(limit: number, since: number | null) {
         stopAsking()
         waiting = true
-        stopAsking = keepAsking(() => history(limit), {
-          got(candles) {
+        stopAsking = keepAsking(
+          () => history(limit),
+          (candles) => {
             let from = since
             const last = candles.at(-1)
             let all: Array<Candle>
@@ -290,7 +290,7 @@ export function candleSource(
             if (whole && from !== null) change(all.slice(firstAt(all, from)))
             else show()
           },
-          failed(error) {
+          (error) => {
             if (isFinal(error)) {
               stop()
               out.state({ is: 'refused', error })
@@ -303,7 +303,7 @@ export function candleSource(
             bars = []
             trades = []
           },
-        })
+        )
       }
 
       /** Ask history for the final numbers after a candle closes. */
@@ -324,13 +324,11 @@ export function candleSource(
         )
       }
 
-      const leave = listen(deps, { topics: stream?.topics ?? [] }, out, {
-        asked() {
-          if (direct) fresh = true
-          else if (whole)
-            load(missing(settled || Date.now()), buffer.at(-1)?.ts ?? null)
-        },
-        news(news) {
+      const leave = listen(
+        deps,
+        { topics: stream?.topics ?? [] },
+        out,
+        (news) => {
           const last = buffer.at(-1)
           let candles: Array<Candle>
           if (direct) {
@@ -377,7 +375,13 @@ export function candleSource(
             timers.add(timer)
           }
         },
-      })
+        undefined,
+        () => {
+          if (direct) fresh = true
+          else if (whole)
+            load(missing(settled || Date.now()), buffer.at(-1)?.ts ?? null)
+        },
+      )
       function stop() {
         stopped = true
         stopAsking()

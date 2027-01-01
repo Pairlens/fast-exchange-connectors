@@ -695,21 +695,23 @@ const mirrored = (price: number, isSame: boolean): number =>
 function trades(all: Array<RawTrade>, which: Market): Array<Trade> {
   const other = otherOf(which)
   const seen = new Map<string, number>()
-  return all.flatMap((raw) => {
+  const out: Array<Trade> = []
+  for (const raw of all) {
     const isSame = raw.token_id === which.id
-    if (!isSame && raw.token_id !== other) return []
+    if (!isSame && raw.token_id !== other) continue
     // One order that took two others of the same size is told twice, alike.
     const name = `${raw.transaction_hash} ${raw.token_id.slice(-6)} ${raw.price} ${raw.size}`
     const count = (seen.get(name) ?? 0) + 1
     seen.set(name, count)
-    return {
+    out.push({
       id: `${name} ${count}`,
       price: mirrored(raw.price, isSame),
       size: raw.size,
       side: sideOf(raw.side, isSame),
       ts: raw.timestamp * SECOND_MS,
-    }
-  })
+    })
+  }
+  return out
 }
 
 const levels = (all: Array<RawLevel>): Array<Level> =>
@@ -762,7 +764,7 @@ const middlesOn = (line: Line) =>
 const epochsOn = (line: Line) =>
   note(line, 'epochs', () => new Map<string, string>())
 
-function join(asks: Array<Wanted>, line: Line): Array<string> {
+function join(asks: Array<Wanted>, _: unknown, line: Line): Array<string> {
   const isFirst = !line.notes.has('held')
   const held = heldOn(line)
   const fresh = new Set<string>()
@@ -789,40 +791,50 @@ function join(asks: Array<Wanted>, line: Line): Array<string> {
   ]
 }
 
-function leave(asks: Array<Wanted>, line: Line): Array<string> {
+function leave(asks: Array<Wanted>, _: unknown, line: Line): Array<string> {
   const held = heldOn(line)
-  const gone = asks
-    .flatMap(({ ids }) => ids)
-    .filter((id) => {
+  const gone: Array<string> = []
+  for (const { ids } of asks)
+    for (const id of ids) {
       const count = (held.get(id) ?? 1) - 1
       if (count > 0) held.set(id, count)
       else held.delete(id)
-      return count === 0
-    })
+      if (count === 0) gone.push(id)
+    }
   if (gone.length === 0) return []
   return [JSON.stringify({ operation: 'unsubscribe', assets_ids: gone })]
 }
 
-/** What an answer costs, when that is not what it did a moment ago. */
-function pricesNow(
+/** Send the book and any change to the best prices in the same batch. */
+function showBook(
+  news: Array<News>,
   id: string,
-  best: { bid?: string | number; ask?: string | number },
+  book: BookNews,
+  bestBid: string | number | undefined,
+  bestAsk: string | number | undefined,
   ts: number,
   line: Line,
 ): Array<News> {
-  const [bid, ask] = [quoted(best.bid), quoted(best.ask)]
+  news.push({ on: `book:${id}`, book })
+  const bid = quoted(bestBid)
+  const ask = quoted(bestAsk)
   const middles = middlesOn(line)
   const now = `${bid} ${ask}`
-  if (middles.get(id) === now) return []
-  middles.set(id, now)
-  const on = `tape:${id}`
-  // Where nobody bids it takes 0 for the bid, and where nobody asks 1.
-  const last = Number((((bid ?? 0) + (ask ?? 1)) / 2).toFixed(6))
-  if (bid === null && ask === null) return [{ on, ticker: { bid, ask, ts } }]
-  return [
-    { on, ticker: { last, bid, ask, ts } },
-    { on, prices: [{ price: last, ts }] },
-  ]
+  if (middles.get(id) !== now) {
+    middles.set(id, now)
+    const on = `tape:${id}`
+    if (bid === null && ask === null)
+      news.push({ on, ticker: { bid, ask, ts } })
+    else {
+      // Where nobody bids it takes 0 for the bid, and where nobody asks 1.
+      const last = Number((((bid ?? 0) + (ask ?? 1)) / 2).toFixed(6))
+      news.push(
+        { on, ticker: { last, bid, ask, ts } },
+        { on, prices: [{ price: last, ts }] },
+      )
+    }
+  }
+  return news
 }
 
 function readBook(raw: RawBook, line: Line): Array<News> {
@@ -835,10 +847,7 @@ function readBook(raw: RawBook, line: Line): Array<News> {
   let ask = Infinity
   for (const [price] of book.bids) bid = Math.max(bid, price)
   for (const [price] of book.asks) ask = Math.min(ask, price)
-  return [
-    { on: `book:${id}`, book },
-    ...pricesNow(id, { bid, ask }, Number(raw.timestamp), line),
-  ]
+  return showBook([], id, book, bid, ask, Number(raw.timestamp), line)
 }
 
 function readChanges(
@@ -873,10 +882,7 @@ function readChanges(
     if (epoch && (epochs.get(id) ?? epoch) !== epoch) {
       return [{ lost: 'It began to count its changes anew' }]
     }
-    news.push(
-      { on: `book:${id}`, book },
-      ...pricesNow(id, { bid, ask }, ts, line),
-    )
+    showBook(news, id, book, bid, ask, ts, line)
   }
   return news
 }
@@ -964,8 +970,8 @@ export const polymarketPrices: PriceFile = {
       url: () => 'wss://ws-subscriptions-clob.polymarket.com/ws/market',
       ping: { everyMs: 10_000, frame: () => 'PING' },
       room: 200,
-      join: (asks, _, line) => join(asks, line),
-      leave: (asks, _, line) => leave(asks, line),
+      join,
+      leave,
       read: (frame: Frame | Array<Frame> | string, line) => {
         if (frame === 'PONG') return ['pong']
         // It has a word for what it did not need to do, such as NO NEW ASSETS.

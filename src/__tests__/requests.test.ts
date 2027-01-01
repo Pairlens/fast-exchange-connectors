@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 /** Requests: the budget, the no in each of its forms, and what it lists. */
 import { describe, expect, it } from 'bun:test'
+import { inTurn } from '../core/asker'
 import { createExchange } from '../core/exchange'
 import { isExchangeError } from '../errors'
 import { FakeNet, keptList, market, pretend, until, wait } from './pretend'
@@ -304,6 +305,44 @@ describe('a list in pages', () => {
 })
 
 describe('a request', () => {
+  it('lets orders pass a read and waits for every order before the next signed read', async () => {
+    const first = Promise.withResolvers<void>()
+    const order = Promise.withResolvers<void>()
+    const cancel = Promise.withResolvers<void>()
+    const sent: Array<string> = []
+    const ask = inTurn(async ({ to, read }) => {
+      sent.push(to)
+      if (to === '/balances') await first.promise
+      if (to === '/order') await order.promise
+      if (to === '/cancel') await cancel.promise
+      return read(to)
+    })
+    const send = (to: string, urgent?: true) =>
+      ask(
+        { to, signed: true, urgent, read: (text: string) => text },
+        async () => ({ to }),
+      )
+
+    const balances = send('/balances').catch((error) => error)
+    await until(() => sent.length === 1)
+    const positions = send('/positions')
+    const placed = send('/order', true).catch((error) => error)
+    const cancelled = send('/cancel', true)
+    expect(sent).toEqual(['/balances', '/order', '/cancel'])
+
+    const lost = new Error('No answer')
+    first.reject(lost)
+    expect(await balances).toBe(lost)
+    order.reject(lost)
+    expect(await placed).toBe(lost)
+    await wait(0)
+    expect(sent).not.toContain('/positions')
+    cancel.resolve()
+    expect(await cancelled).toBe('/cancel')
+    expect(await positions).toBe('/positions')
+    expect(sent).toEqual(['/balances', '/order', '/cancel', '/positions'])
+  })
+
   it('goes out once when it is asked twice at the same time', async () => {
     const { net, exchange } = start()
     net.answer('AUSD', { bids: [[1, 1]], asks: [] })

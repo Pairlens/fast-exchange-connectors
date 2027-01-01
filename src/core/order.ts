@@ -7,6 +7,7 @@
  */
 
 import {
+  ONE,
   ZERO,
   compare,
   decimal,
@@ -30,8 +31,6 @@ import type {
 } from '../format'
 import type { Book, Market, Order, Side, StopAndTarget } from '../types'
 import type { Decimal } from './decimal'
-
-const ONE = decimal(1)
 
 const KNOWN = new Set(
   (
@@ -57,17 +56,14 @@ function above0(text: unknown, what: string): Decimal {
 function priceOf(text: unknown, what: string, market: Market): string {
   const price = above0(text, what)
   if (!isPrice(price, market.price)) {
+    const message = `${what} of ${text} does not fit ${market.id}, `
     const { below } = market.price
     if (below !== undefined && compare(price, decimal(below)) >= 0) {
-      no(
-        `${what} of ${text} does not fit ${market.id}, where every price is below ${below}`,
-      )
+      no(message + `where every price is below ${below}`)
     }
     const near = fitPrice(price, market.price, 'near')
     const fits = near.digits > 0n ? near : fitPrice(price, market.price, 'up')
-    no(
-      `${what} of ${text} does not fit ${market.id}, ${writeDecimal(fits)} would`,
-    )
+    no(message + `${writeDecimal(fits)} would`)
   }
   return writeDecimal(price)
 }
@@ -123,7 +119,7 @@ export function worse(
   market: Market,
 ): string {
   const by = decimal(share)
-  const times = side === 'buy' ? plus(ONE, by) : minus(ONE, by)
+  const times = (side === 'buy' ? plus : minus)(ONE, by)
   return writeDecimal(fitPrice(multiply(price, times), market.price, 'near'))
 }
 
@@ -296,6 +292,10 @@ function middleOf({ bids: [bid], asks: [ask] }: Book): Decimal | null {
   return divide(plus(decimal(best[0]), decimal((ask ?? best)[0])), decimal(2))
 }
 
+function nobody(isBuy: boolean, market: Market, where = 'right now'): never {
+  return no(`Nobody ${isBuy ? 'sells' : 'buys'} ${market.id} ${where}`)
+}
+
 /** The worst price for a market order, from the book as it is now. */
 export function worstFromBook(
   book: Book,
@@ -303,13 +303,10 @@ export function worstFromBook(
   share: number,
   market: Market,
 ): string {
-  const others = side === 'buy' ? book.asks : book.bids
+  const isBuy = side === 'buy'
   const middle = middleOf(book)
-  if (others.length === 0 || !middle) {
-    return no(
-      `Nobody ${side === 'buy' ? 'sells' : 'buys'} ${market.id} right now`,
-    )
-  }
+  if (!(isBuy ? book.asks : book.bids).length || !middle)
+    return nobody(isBuy, market)
   return worse(middle, side, share, market)
 }
 
@@ -324,9 +321,7 @@ export function walk(
 ): Pick<OrderOut, 'price' | 'worth' | 'gets'> {
   const isBuy = side === 'buy'
   const levels = isBuy ? book.asks : book.bids
-  const nobody = (where: string) =>
-    no(`Nobody ${isBuy ? 'sells' : 'buys'} ${market.id} ${where}`)
-  if (levels.length === 0) return nobody('right now')
+  if (levels.length === 0) return nobody(isBuy, market)
   const [[best]] = levels
   const by = decimal(reach(best))
   const last = price
@@ -356,7 +351,7 @@ export function walk(
     if (isEnough) break
     left = minus(left, has)
   }
-  if (!end) return nobody(`at ${price} or better`)
+  if (!end) return nobody(isBuy, market, `at ${price} or better`)
   const fits =
     last.digits > 0n
       ? fitPrice(last, market.price, isBuy ? 'down' : 'up')

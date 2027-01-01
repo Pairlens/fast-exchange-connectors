@@ -18,6 +18,7 @@
  */
 
 import {
+  ONE,
   compare,
   decimal,
   divide,
@@ -26,7 +27,7 @@ import {
   toStep,
   writeDecimal,
 } from '../core/decimal'
-import { base64, fromBase64, hmacSha256 } from '../core/hmac'
+import { base64, signSha256Url } from '../core/hmac'
 import { UnclearOrder } from '../core/order'
 import { sumOf } from '../core/order-keeper'
 import { addressOf, checksummed } from '../core/wallet'
@@ -85,12 +86,9 @@ function sign(ask: Ask<unknown>, key: Key, at: number): Signature {
 function signed(words: string, key: Key, at: number): Record<string, string> {
   const ts = String(Math.floor(at / 1_000))
   // It hands the secret out in the spelling for addresses, and wants that back.
-  const secret = fromBase64(
-    key.secret.replaceAll('-', '+').replaceAll('_', '/'),
-  )
   return {
     POLY_ADDRESS: checksummed(key.signer),
-    POLY_SIGNATURE: base64(hmacSha256(secret, ts + words))
+    POLY_SIGNATURE: base64(signSha256Url(key, ts + words))
       .replaceAll('+', '-')
       .replaceAll('/', '_'),
     POLY_TIMESTAMP: ts,
@@ -174,7 +172,7 @@ function onTheChain({ signer, wallet }: Key): Asks<Key | string> | null {
 // Orders
 
 /** Its two kinds that take what is there right now, all of it or a part. */
-const AT_MARKET = new Set(['FAK', 'FOK'])
+const immediate = (type: string) => type === 'FAK' || type === 'FOK'
 
 type RawOrder = {
   id: string
@@ -232,10 +230,10 @@ function order(
   raw: RawOrder,
   state: OrderState,
   updatedAt: number | null,
-  fills: Array<Fill> = [],
+  fills?: Array<Fill>,
 ): OrderNews {
-  const sum = sumOf(fills.filter(({ orderId }) => orderId === raw.id))
-  const isMarket = AT_MARKET.has(raw.order_type)
+  const sum = fills?.length ? sumOf(fills) : null
+  const isMarket = immediate(raw.order_type)
   const createdAt = moment(raw.created_at)
   const filled = writeDecimal(decimal(raw.size_matched))
   return {
@@ -247,7 +245,7 @@ function order(
     price: isMarket ? null : writeDecimal(decimal(raw.price)),
     // At a better price than its worst one the same money buys more of them.
     size:
-      isMarket && isAll(raw)
+      isMarket && state === 'filled'
         ? filled
         : writeDecimal(decimal(raw.original_size)),
     filled,
@@ -257,8 +255,6 @@ function order(
     updatedAt: updatedAt ?? createdAt,
   }
 }
-
-const ONE = decimal(1)
 
 /** What our orders got in a trade. `isOurs` says which of its sides is ours. */
 function fillsIn(
@@ -308,6 +304,11 @@ const isMaker =
   ({ apiKey, wallet }: Key) =>
   (maker: RawMaker): boolean =>
     maker.owner === apiKey || maker.maker_address.toLowerCase() === wallet
+
+function matches(all: Array<RawTrade>, key: Key) {
+  const ours = isMaker(key)
+  return all.flatMap((raw) => fillsIn(raw, ours))
+}
 
 const CENT = decimal('0.01')
 
@@ -448,9 +449,6 @@ const own = <T>(
   }
 }
 
-/** How it says that there is no page after this one. */
-const LAST = new Set(['', 'LTE='])
-
 /** A list that comes in pages, all of it. */
 const pages = <T>(
   path: string,
@@ -461,7 +459,7 @@ const pages = <T>(
     read(answers.flatMap(({ data }) => data ?? [])),
   ),
   next: ({ next_cursor: cursor = '' }: { next_cursor?: string }) =>
-    LAST.has(cursor)
+    cursor === '' || cursor === 'LTE='
       ? null
       : own(path, { ...about, next_cursor: cursor }, () => {}).to,
 })
@@ -471,18 +469,41 @@ const trades = (
   about: Record<string, string>,
 ): Record<string, string> => ({ maker_address: checksummed(wallet), ...about })
 
-const hasFilled = (raw: RawOrder): boolean => Number(raw.size_matched) > 0
-
 /** The trades of these orders, asked for one question at a time. */
 function tradesOf(all: Array<RawOrder>, key: Key): Array<Ask<Array<RawTrade>>> {
   const since = new Map<string, number>()
-  for (const raw of all.filter(hasFilled)) {
+  for (const raw of all) {
+    if (!(Number(raw.size_matched) > 0)) continue
     const at = Math.floor(moment(raw.created_at) / 1_000) - 1
     since.set(raw.market, Math.min(since.get(raw.market) ?? at, at))
   }
   return [...since].map(([market, after]) =>
     pages('/data/trades', trades(key, { market, after: String(after) })),
   )
+}
+
+/** Index the fills once. A page may report trades for many orders. */
+function priced(
+  all: Array<RawOrder>,
+  fills: Array<Fill>,
+  past: boolean,
+): Array<OrderNews> {
+  const groups = new Map<string, Array<Fill>>()
+  for (const fill of fills) {
+    const group = groups.get(fill.orderId)
+    if (group) group.push(fill)
+    else groups.set(fill.orderId, [fill])
+  }
+  const orders: Array<OrderNews> = []
+  for (const raw of all) {
+    const state = stateOf(raw)
+    if (past && state === 'open') continue
+    const got = groups.get(raw.id)
+    const last =
+      past && got ? got.reduce((ts, fill) => Math.max(ts, fill.ts), 0) : null
+    orders.push(order(raw, state, last || null, got))
+  }
+  return orders
 }
 
 /** Orders, and what they filled at where they did. */
@@ -494,8 +515,8 @@ const withTrades = <T>(
   asks: [ask],
   more: ([all]: [Array<RawOrder>]) => tradesOf(all, key),
   read: ([all, ...told]: [Array<RawOrder>, ...Array<Array<RawTrade>>]) => {
-    const fills = told.flat().flatMap((raw) => fillsIn(raw, isMaker(key)))
-    return pick(all.map((raw) => order(raw, stateOf(raw), null, fills)))
+    const fills = matches(told.flat(), key)
+    return pick(priced(all, fills, false))
   },
 })
 
@@ -520,7 +541,7 @@ const pastOrders = (key: Key): Questions<Array<OrderNews>> => ({
     ),
   ],
   more: ([all]: [Array<RawTrade>]) => {
-    const fills = all.flatMap((raw) => fillsIn(raw, isMaker(key)))
+    const fills = matches(all, key)
     const ids = new Set(
       fills.sort((a, b) => b.ts - a.ts).map(({ orderId }) => orderId),
     )
@@ -530,16 +551,8 @@ const pastOrders = (key: Key): Questions<Array<OrderNews>> => ({
     }))
   },
   read: ([all, ...found]: [Array<RawTrade>, ...Array<Array<RawOrder>>]) => {
-    const fills = all.flatMap((raw) => fillsIn(raw, isMaker(key)))
-    return found
-      .flat()
-      .filter((raw) => stateOf(raw) !== 'open')
-      .map((raw) => {
-        const last = fills
-          .filter(({ orderId }) => orderId === raw.id)
-          .reduce((ts, fill) => Math.max(ts, fill.ts), 0)
-        return order(raw, stateOf(raw), last || null, fills)
-      })
+    const fills = matches(all, key)
+    return priced(found.flat(), fills, true)
   },
 })
 
@@ -604,7 +617,7 @@ function stateAfter(raw: Extract<RawEvent, { event_type: 'order' }>) {
   // What takes only what is there never waits for the rest.
   return raw.type === 'PLACEMENT' &&
     raw.status === 'MATCHED' &&
-    AT_MARKET.has(raw.order_type)
+    immediate(raw.order_type)
     ? 'cancelled'
     : 'open'
 }
@@ -656,7 +669,9 @@ export const accountSocket: SocketRule = {
     }
     const key = held.get('key')
     if (typeof frame === 'string' || typeof key !== 'object') return []
-    return [frame].flat().flatMap((each) => readEvent(each, key))
+    return Array.isArray(frame)
+      ? frame.flatMap((each) => readEvent(each, key))
+      : readEvent(frame, key)
   },
 }
 

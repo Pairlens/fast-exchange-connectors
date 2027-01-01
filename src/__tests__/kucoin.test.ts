@@ -153,6 +153,32 @@ describe('KuCoin', () => {
     expect(bids[0]).toEqual(reads.book.data.bids[0].map(Number) as never)
   })
 
+  it('groups older subscriptions in the order each channel and symbol appeared', () => {
+    const names = [
+      '/market/snapshot:BTC-USDT',
+      '/market/candles:ETH-USDT_1min',
+      '/market/snapshot:ETH-USDT',
+      '/market/candles:BTC-USDT_5min',
+      '/market/snapshot:SOL-USDT',
+    ]
+    const topics = [
+      '/market/snapshot:BTC-USDT,ETH-USDT,SOL-USDT',
+      '/market/candles:ETH-USDT_1min,BTC-USDT_5min',
+    ]
+    const { join, leave } = kucoin.sockets.figures
+    const badge = { token: '' }
+    const line = { notes: new Map(), answer: () => {} }
+    for (const type of ['subscribe', 'unsubscribe']) {
+      const send = type === 'subscribe' ? join : leave
+      expect(send(names, badge, line)).toEqual(
+        topics.map((topic) =>
+          JSON.stringify({ id: topic, type, topic, response: true }),
+        ),
+      )
+      expect(send([], badge, line)).toEqual([])
+    }
+  })
+
   it('hears prices on one socket, and the day and candles on an older one', async () => {
     const { exchange, asked, opens } = spot()
     const tickers: Array<Ticker> = []

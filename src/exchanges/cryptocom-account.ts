@@ -116,38 +116,34 @@ function order(raw: RawOrder, waits: boolean): OrderNews {
   const state = told === 'cancelled' && isSpent ? 'filled' : told
   const rate = Number(raw.maker_fee_rate ?? 0)
   const createdAt = Number(raw.create_time)
-  return {
+  const news: OrderNews = {
     id: `${waits ? WAITS : ''}${raw.order_id}`,
     ownId: raw.client_oid || undefined,
     marketId: raw.instrument_name,
     side: raw.side === 'SELL' ? 'sell' : 'buy',
     type: isLimit ? 'limit' : 'market',
     price: isLimit ? plain(raw.limit_price) : null,
-    ...(kind && raw.ref_price
-      ? { trigger: { kind, price: plain(raw.ref_price) } }
-      : {}),
-    size: isSpent ? filled : plain(raw.quantity),
-    filled,
-    averagePrice: hasTraded ? plain(raw.avg_price) : null,
-    ...(hasTraded && raw.cumulative_fee && raw.fee_instrument_name && rate >= 0
-      ? {
-          fee: {
-            amount: plain(raw.cumulative_fee).replace('-', ''),
-            currency: raw.fee_instrument_name,
-          },
-        }
-      : {}),
-    ...(became === null ? {} : { nowId: became }),
-    // One that is over and bought nothing went on under its other number.
-    ...(became !== null && !hasTraded && /filled|cancelled/.test(state)
-      ? {}
-      : { state }),
-    ...(state === 'refused'
-      ? { why: plainly(raw.reject_reason) ?? plainly(raw.reason) }
-      : {}),
-    createdAt,
-    updatedAt: Number(raw.update_time ?? createdAt),
   }
+  if (kind && raw.ref_price)
+    news.trigger = { kind, price: plain(raw.ref_price) }
+  news.size = isSpent ? filled : plain(raw.quantity)
+  news.filled = filled
+  news.averagePrice = hasTraded ? plain(raw.avg_price) : null
+  if (hasTraded && raw.cumulative_fee && raw.fee_instrument_name && rate >= 0) {
+    news.fee = {
+      amount: plain(raw.cumulative_fee).replace('-', ''),
+      currency: raw.fee_instrument_name,
+    }
+  }
+  if (became !== null) news.nowId = became
+  // One that is over and bought nothing went on under its other number.
+  if (became === null || hasTraded || !/filled|cancelled/.test(state))
+    news.state = state
+  if (state === 'refused')
+    news.why = plainly(raw.reject_reason) ?? plainly(raw.reason)
+  news.createdAt = createdAt
+  news.updatedAt = Number(raw.update_time ?? createdAt)
+  return news
 }
 
 const ORDERS = 'user.order'
@@ -179,15 +175,21 @@ function flat(fields: Fields): string {
   return text
 }
 
-function seal(method: string, params: Fields, key: Key, at: number) {
+function seal(
+  method: string,
+  params: Fields | undefined,
+  key: Key,
+  at: number,
+) {
   const { apiKey } = key
-  const said = `${method}${at}${apiKey}${flat(params)}${at}`
+  const said = `${method}${at}${apiKey}${params === undefined ? '' : flat(params)}${at}`
   return {
     id: at,
     method,
     api_key: apiKey,
     nonce: at,
     sig: hex(signSha256(key, said)),
+    params,
   }
 }
 
@@ -228,7 +230,7 @@ const user = socket('user', ({ subscription, data }) =>
 export const cryptocomAccountSocket: SocketRule = {
   ...user,
   perFrame: 1,
-  signIn: (key, at) => JSON.stringify(seal('public/auth', {}, key, at)),
+  signIn: (key, at) => JSON.stringify(seal('public/auth', undefined, key, at)),
   read: (frame: Frame, line) => {
     const { id, method, channel } = frame
     if (method === 'public/auth') {
@@ -240,13 +242,12 @@ export const cryptocomAccountSocket: SocketRule = {
       line.answer(spell('subscribe', [WAITING_TOO]))
       return []
     }
-    return user
-      .read(frame, line)
-      .map((news) =>
-        typeof news === 'object' && 'on' in news && news.on === WAITING_TOO
-          ? { ...news, on: WAITING }
-          : news,
-      )
+    // The socket creates these messages for this frame alone.
+    const items = user.read(frame, line)
+    for (const each of items)
+      if (typeof each === 'object' && 'on' in each && each.on === WAITING_TOO)
+        each.on = WAITING
+    return items
   },
 }
 
@@ -266,23 +267,30 @@ const number = ({ order_id: id }: { order_id: string | number }): string => {
 const PAST_MS = 30 * 86_400_000
 const MOST = '100'
 
-const past = (path: string, waits: boolean): Ask<Array<OrderNews>> => {
-  const read = ({ data }: { data: Array<RawOrder> }) =>
-    data.map((raw) => order(raw, waits))
-  const since = Date.now() - PAST_MS
+/** Read the two lists in the same order for current and past orders. */
+function orders(past: boolean) {
+  const list = (waits: boolean): Ask<Array<OrderNews>> => {
+    const path =
+      (waits ? 'advanced/' : '') +
+      (past ? 'get-order-history' : 'get-open-orders')
+    const read = ({ data }: { data: Array<RawOrder> }) =>
+      data.map((raw) => order(raw, waits))
+    if (!past) return ask(path, {}, read)
+    return {
+      ...ask(
+        path,
+        { start_time: String(Date.now() - PAST_MS), limit: MOST },
+        read,
+      ),
+      // It tells of the last day to whoever names no day.
+      orElse: () => ask(path, { limit: MOST }, read),
+    }
+  }
   return {
-    ...ask(path, { start_time: String(since), limit: MOST }, read),
-    // It tells of the last day to whoever names no day.
-    orElse: () => ask(path, { limit: MOST }, read),
+    asks: [list(true), list(false)],
+    read: (lists: Array<Array<OrderNews>>) => lists.flat(),
   }
 }
-
-const list = (path: string, waits: boolean): Ask<Array<OrderNews>> =>
-  ask(path, {}, ({ data }: { data: Array<RawOrder> }) =>
-    data.map((raw) => order(raw, waits)),
-  )
-
-const both = (lists: Array<Array<OrderNews>>) => lists.flat()
 
 export const cryptocomAccount: AccountFile<ApiKey, 'code'> = {
   keyFields: ['apiKey', 'secret'],
@@ -291,7 +299,7 @@ export const cryptocomAccount: AccountFile<ApiKey, 'code'> = {
     return {
       to,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...seal(to.slice(1), params, key, at), params }),
+      body: JSON.stringify(seal(to.slice(1), params, key, at)),
     }
   },
   hidesNo: true,
@@ -309,18 +317,17 @@ export const cryptocomAccount: AccountFile<ApiKey, 'code'> = {
         instrument_name: market.id,
         side: side.toUpperCase(),
         type: trigger ? TYPES[trigger.kind][type] : type.toUpperCase(),
-        ...(isMoney ? { notional: size } : { quantity: size }),
-        ...(type === 'limit' && price !== null ? { price } : {}),
+        notional: isMoney ? size : undefined,
+        quantity: isMoney ? undefined : size,
+        price: type === 'limit' ? (price ?? undefined) : undefined,
         client_oid: out.id,
-        ...(out.postOnly ? { exec_inst: ['POST_ONLY'] } : {}),
-        ...(type === 'limit' ? { time_in_force: 'GOOD_TILL_CANCEL' } : {}),
-        ...(trigger
-          ? { ref_price: trigger.price, ref_price_type: 'LAST_PRICE' }
-          : // With the money that is there, and none that is borrowed.
-            {
-              spot_margin: 'SPOT',
-              ...(broker ? { broker_id: broker.code } : {}),
-            }),
+        exec_inst: out.postOnly ? ['POST_ONLY'] : undefined,
+        time_in_force: type === 'limit' ? 'GOOD_TILL_CANCEL' : undefined,
+        ref_price: trigger?.price,
+        ref_price_type: trigger ? 'LAST_PRICE' : undefined,
+        // With the money that is there, and none that is borrowed.
+        spot_margin: trigger ? undefined : 'SPOT',
+        broker_id: trigger ? undefined : broker?.code,
       },
       (said): Placed => ({ id: `${trigger ? WAITS : ''}${number(said)}` }),
     )
@@ -341,20 +348,8 @@ export const cryptocomAccount: AccountFile<ApiKey, 'code'> = {
     const { path, number: order_id } = placeOf(which.id)
     return [find(path, { order_id })]
   },
-  openOrders: () => ({
-    asks: [
-      list('advanced/get-open-orders', true),
-      list('get-open-orders', false),
-    ],
-    read: both,
-  }),
-  pastOrders: () => ({
-    asks: [
-      past('advanced/get-order-history', true),
-      past('get-order-history', false),
-    ],
-    read: both,
-  }),
+  openOrders: () => orders(false),
+  pastOrders: () => orders(true),
   watch: () =>
     [ORDERS, WAITING].map((name) => ({ name, ask: name, socket: 'account' })),
 

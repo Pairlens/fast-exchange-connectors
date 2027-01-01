@@ -19,7 +19,7 @@ import {
 } from '../errors'
 import { readJson } from './json'
 import { createRequestLimiter } from './limiter'
-import { createSocket } from './socket'
+import { Socket, retryDelay } from './socket'
 import type {
   Badge,
   Line,
@@ -72,7 +72,11 @@ export type PoolOptions = {
   onError?: (error: ExchangeError) => void
 }
 
-type Channel = { topic: Topic; listeners: Set<Listener> }
+class Channel extends Set<Listener> {
+  constructor(readonly topic: Topic) {
+    super()
+  }
+}
 
 type Say = (
   frame: (number: number, badge: Badge) => string,
@@ -136,7 +140,7 @@ export function createPool(opts: PoolOptions): TopicPool {
 
     function deliver(news: Heard): void {
       const group = topics.get(news.on)
-      if (group) for (const listener of group.listeners) listener.hear(news)
+      if (group) for (const listener of group) listener.hear(news)
     }
 
     function refuse(said: string, kind: ErrorKind): void {
@@ -167,7 +171,7 @@ export function createPool(opts: PoolOptions): TopicPool {
         return
       }
       for (const each of news) {
-        if (each === 'pong') socket.notePong()
+        if (each === 'pong') socket.pong()
         else if (each === 'ready') {
           welcomed = true
           whenReady?.()
@@ -191,7 +195,7 @@ export function createPool(opts: PoolOptions): TopicPool {
             'The exchange ended the connection',
             { said: each.lost },
           )
-          socket.restart()
+          socket.reset()
           return
         }
       }
@@ -203,19 +207,19 @@ export function createPool(opts: PoolOptions): TopicPool {
       clearTimeout(again)
       if (!ms || closed) return
       again = setTimeout(async () => {
-        if (!socket.isOpen) return
+        if (!socket.open) return
         const original = line
         const same = current.keep && keep
         try {
           const fresh = same
             ? await same(current).then(() => current)
             : await opts.address()
-          if (original !== line || !socket.isOpen) return
-          if (fresh.url !== current.url) return socket.restart()
+          if (original !== line || !socket.open) return
+          if (fresh.url !== current.url) return socket.reset()
           setAddress(fresh)
         } catch (error) {
-          if (original !== line || !socket.isOpen) return
-          if (same && !isTemporary(error)) socket.restart()
+          if (original !== line || !socket.open) return
+          if (same && !isTemporary(error)) socket.reset()
           else renew(current, ADDRESS_RETRY_MS)
         }
       }, ms)
@@ -245,7 +249,7 @@ export function createPool(opts: PoolOptions): TopicPool {
         setAddress(next)
         // Set this before connect. An adapter may deliver a frame as it opens.
         welcomed = false
-        line = { answer: socket.send, notes: new Map() }
+        line = { answer: (data) => socket.send(data), notes: new Map() }
         join.clear()
         leave.clear()
         lastError = null
@@ -281,56 +285,55 @@ export function createPool(opts: PoolOptions): TopicPool {
       })
     }
 
-    const socket = createSocket(
-      {
-        connect: network.connect,
-        wakeSource: network.wake,
-        url,
-        onMessage: read,
-        ping: rule.ping && {
-          intervalMs: () => address?.pingEveryMs ?? rule.ping!.everyMs,
-          frame: rule.ping.frame,
-        },
-        livenessTimeoutMs: rule.silenceMs,
-        authenticate: rule.waits || signIn ? authenticate : undefined,
-        onLatencySample: opts.onLatency,
-        onConnectError(error) {
-          lastError = error
-        },
-        onReconnectScheduled(retryInMs) {
-          whenReady?.()
-          // An order placed after the disconnect belongs to the next socket.
-          const lost = [...pending.values()]
-          // The reason may only be known when the connect attempt settles.
-          queueMicrotask(() => {
-            if (closed) return
-            const error = asExchangeError(
-              lastError,
-              exchange,
-              lastError
-                ? 'The exchange could not be reached'
-                : 'The connection to the exchange broke',
-            )
-            failAll(error, lost)
-            const state: LineState = {
-              is: 'waiting',
-              retryInMs,
-              error,
-              since: socket.heardAt,
-            }
-            for (const group of topics.values()) tell(group, state)
-          })
-        },
+    const socket = new Socket({
+      connect: network.connect,
+      url,
+      onMessage: read,
+      ping: rule.ping && {
+        intervalMs: () => address?.pingEveryMs ?? rule.ping!.everyMs,
+        frame: rule.ping.frame,
       },
-      () => topics.size + pending.size > 0,
-      () => {
+      login: rule.waits || signIn ? authenticate : undefined,
+      cancel: () => whenReady?.(),
+      delay: retryDelay,
+      wake: network.wake,
+      silenceMs: rule.silenceMs,
+      onLatency: opts.onLatency,
+      onError(error) {
+        lastError = error
+      },
+      retry(retryInMs) {
+        // An order placed after the disconnect belongs to the next socket.
+        const lost = [...pending.values()]
+        // The reason may only be known when the connect attempt settles.
+        queueMicrotask(() => {
+          if (closed) return
+          const error = asExchangeError(
+            lastError,
+            exchange,
+            lastError
+              ? 'The exchange could not be reached'
+              : 'The connection to the exchange broke',
+          )
+          failAll(error, lost)
+          const state: LineState = {
+            is: 'waiting',
+            retryInMs,
+            error,
+            since: socket.since,
+          }
+          for (const group of topics.values()) tell(group, state)
+        })
+      },
+      wanted: () => topics.size + pending.size > 0,
+      restore() {
         for (const group of topics.values()) want(group)
         for (const call of pending.values()) call.send()
       },
-    )
+    })
 
     function tell(group: Channel, state: LineState): void {
-      for (const listener of [...group.listeners]) listener.line(state)
+      for (const listener of [...group]) listener.line(state)
     }
 
     function want(group: Channel): void {
@@ -373,7 +376,7 @@ export function createPool(opts: PoolOptions): TopicPool {
         replacing = true
         await pace?.acquire()
         replacing = false
-        if (!socket.isReady || !topics.size) return
+        if (!socket.ready || !topics.size) return
         join.clear()
         leave.clear()
         const asks = Array.from(topics.values(), (group) => group.topic.ask)
@@ -387,22 +390,17 @@ export function createPool(opts: PoolOptions): TopicPool {
         const { name } = topic
         let group = topics.get(name)
         if (!group) {
-          group = { topic, listeners: new Set([listener]) }
+          group = new Channel(topic).add(listener)
           homes.set(name, wire)
           topics.set(name, group)
-          if (socket.isReady) want(group)
-          else void socket.ensure()
-        } else group.listeners.add(listener)
+          if (socket.ready) want(group)
+          else void socket.start()
+        } else group.add(listener)
         return () => {
-          if (
-            !group.listeners.delete(listener) ||
-            group.listeners.size ||
-            closed
-          )
-            return
+          if (!group.delete(listener) || group.size || closed) return
           topics.delete(name)
           homes.delete(name)
-          if (socket.isReady && !join.delete(name)) {
+          if (socket.ready && !join.delete(name)) {
             leave.set(name, group.topic)
             gather()
           }
@@ -420,7 +418,7 @@ export function createPool(opts: PoolOptions): TopicPool {
           }
           const call: Said = {
             send() {
-              if (sent || !socket.isReady) return
+              if (sent || !socket.ready) return
               try {
                 const text = frame(number, badge)
                 // A custom transport may reply or drop inline. Once send is
@@ -459,26 +457,25 @@ export function createPool(opts: PoolOptions): TopicPool {
             withinMs,
           )
           pending.set(number, call)
-          if (socket.isReady) call.send()
-          else void socket.ensure()
+          if (socket.ready) call.send()
+          else void socket.start()
         })
       },
       again(topic) {
-        if (!socket.isReady) return
+        if (!socket.ready) return
         leave.set(topic.name, topic)
         join.set(topic.name, topic)
         gather()
       },
       restart() {
         kept = undefined
-        socket.restart()
+        socket.reset()
       },
       close() {
         failAll(isClosed())
         clearTimeout(gathering)
         clearTimeout(again)
-        whenReady?.()
-        socket.destroy()
+        socket.close()
         topics.clear()
       },
     }

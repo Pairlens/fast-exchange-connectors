@@ -12,9 +12,9 @@ import type { PriceRule } from '../types'
 export type Decimal = { readonly digits: bigint; readonly places: number }
 
 export const ZERO: Decimal = { digits: 0n, places: 0 }
-const ONE: Decimal = { digits: 1n, places: 0 }
+export const ONE: Decimal = { digits: 1n, places: 0 }
 
-const WRITTEN = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d{1,3}))?$/
+const WRITTEN = /^(-?\d+)(?:\.(\d+))?(?:[eE]([+-]?\d{1,3}))?$/
 
 const power = (exponent: number): bigint => 10n ** BigInt(exponent)
 
@@ -22,9 +22,9 @@ const power = (exponent: number): bigint => 10n ** BigInt(exponent)
 export function readDecimal(text: string): Decimal | null {
   const found = WRITTEN.exec(text.trim())
   if (!found) return null
-  const [, sign, whole, part = '', exponent = '0'] = found
-  const places = part.length - Number(exponent)
-  const digits = BigInt(sign + whole + part)
+  const part = found[2] ?? ''
+  const places = part.length - Number(found[3] ?? 0)
+  const digits = BigInt(found[1] + part)
   return places >= 0
     ? { digits, places }
     : { digits: digits * power(-places), places: 0 }
@@ -45,7 +45,7 @@ export function decimal(value: string | number): Decimal {
 export function writeDecimal({ digits, places }: Decimal): string {
   if (digits === 0n || places === 0) return String(digits)
   const sign = digits < 0n ? '-' : ''
-  const all = String(digits < 0n ? -digits : digits).padStart(places + 1, '0')
+  const all = String(sign ? -digits : digits).padStart(places + 1, '0')
   const at = all.length - places
   let end = all.length
   while (end > at && all[end - 1] === '0') end--
@@ -68,6 +68,7 @@ export function compare(a: Decimal, b: Decimal): number {
 }
 
 export function plus(a: Decimal, b: Decimal): Decimal {
+  if (a === ZERO) return b
   const places = width(a, b)
   return { digits: at(a, places) + at(b, places), places }
 }
@@ -92,12 +93,19 @@ export function divide(a: Decimal, b: Decimal, places = 18): Decimal {
 
 export type Rounding = 'near' | 'down' | 'up'
 
-/** The multiple of `step` next to it. Only for numbers above zero. */
+/**
+ * The multiple of `step` next to it. Only for numbers above zero.
+ * Return the original object exactly when it already fits. The order checks
+ * below use this to reject a change without another comparison of bigints.
+ */
 export function toStep(value: Decimal, step: Decimal, how: Rounding): Decimal {
+  // For a step like 0.001, anything with at most three places fits.
+  if (step.digits === 1n && value.places <= step.places) return value
   const places = width(value, step)
   const wide = at(value, places)
   const size = at(step, places)
   const rest = wide % size
+  if (rest === 0n) return value
   const down = wide - rest
   const up =
     rest > 0n && (how === 'up' || (how === 'near' && rest * 2n >= size))
@@ -105,8 +113,7 @@ export function toStep(value: Decimal, step: Decimal, how: Rounding): Decimal {
 }
 
 export function isMultiple(value: Decimal, step: Decimal): boolean {
-  const places = width(value, step)
-  return at(value, places) % at(step, places) === 0n
+  return toStep(value, step, 'down') === value
 }
 
 /**
@@ -160,6 +167,7 @@ function fitStep(price: Decimal, rule: PriceRule, how: Rounding): Decimal {
   return step === undefined ? short : toStep(short, decimal(step), how)
 }
 
+// Rounding down at either step can only lower the price. Once it is below
+// the ceiling, it fits if both steps leave it alone.
 export const isPrice = (price: Decimal, rule: PriceRule): boolean =>
-  !isAtTheEnd(price, rule) &&
-  compare(fitPrice(price, rule, 'down'), price) === 0
+  !isAtTheEnd(price, rule) && price === fitStep(price, rule, 'down')

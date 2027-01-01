@@ -77,6 +77,16 @@ describe('numbers as text', () => {
 })
 
 describe('prices', () => {
+  it('checks decimal places, steps and the upper bound without rounding the order', () => {
+    const rule = { decimals: 3, step: '0.025', below: '10' }
+    for (const price of ['1', '1.00000', '9975e-3', '9.97500000000000000']) {
+      expect(isPrice(d(price), rule)).toBe(true)
+    }
+    for (const price of ['9.97499999999999999', '9.976', '10', '1001e-2']) {
+      expect(isPrice(d(price), rule)).toBe(false)
+    }
+  })
+
   it('fit five figures, and any whole number does', () => {
     const rule = { figures: 5, decimals: 6 }
     for (const [price, fits] of [

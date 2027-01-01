@@ -84,12 +84,7 @@ const BOOK_RETRY_MS = [0, 1_000, 2_000, 5_000, 15_000, 30_000]
 /** How long a book has to hold before a hole in it counts as the first again. */
 const BOOK_STEADY_MS = 60_000
 
-type Listening<T> = {
-  hear: Hear<T>
-  onState?: HearState
-  /** Was told what there is. Until then nothing is told in between. */
-  isIn: boolean
-}
+type Listening<T> = { hear?: Hear<T>; onState?: HearState }
 
 export type Shared<T> = {
   add: (hear: Hear<T>, onState?: HearState) => () => void
@@ -118,37 +113,40 @@ export function share<T>(source: Source<T>, onEmpty: () => void): Shared<T> {
      * `const stop = watch(…, () => stop())` works.
      */
     add(hear: Hear<T>, onState?: HearState): () => void {
-      const isFirst = all.size === 0
-      const mine: Listening<T> = { hear, onState, isIn: false }
+      // Wait to install the callbacks until the caller can stop listening.
+      const mine: Listening<T> = { hear: undefined, onState: undefined }
       all.add(mine)
-      if (isFirst) {
+      if (all.size === 1) {
         stop = source.start({
           say: (news) => {
             if (last.is === 'refused') return
             // Whoever leaves while it goes round is not in here any more.
-            for (const each of all) if (each.isIn) tell(each.hear, news)
+            for (const each of all) tell(each.hear, news)
           },
           state: (state) => {
-            if (last.is === 'live' && (!state || state.is === 'live')) return
+            if (
+              last.is === 'refused' ||
+              (last.is === 'live' && (!state || state.is === 'live'))
+            )
+              return
             state ??= { is: 'live' }
-            // One no is enough, and nothing is left running behind it.
-            if (last.is === 'refused') return
             last = state
             if (state.is === 'refused') queueMicrotask(halt)
-            for (const each of all) if (each.isIn) tell(each.onState, state)
+            for (const each of all) tell(each.onState, state)
           },
         })
       }
       queueMicrotask(() => {
         if (!all.has(mine)) return
-        mine.isIn = true
+        mine.hear = hear
+        mine.onState = onState
         tell(onState, last)
         const now = all.has(mine) ? source.now() : null
         if (now !== null) tell(hear, now)
       })
       return () => {
         if (!all.delete(mine) || all.size > 0) return
-        end()
+        halt()
         onEmpty()
       }
     },
@@ -164,25 +162,18 @@ const stepOf = (steps: Array<number>, attempt: number): number =>
  */
 export function keepAsking<T>(
   ask: () => Promise<T>,
-  then: {
-    got: (answer: T) => void
-    /** `retryInMs` means nothing for an error that will not pass. */
-    failed: (error: unknown, retryInMs: number) => void
-  },
+  // Only a failed attempt can return a delay to repeat().
+  got: (answer: T) => undefined,
+  /** A retry time means nothing for an error that will not pass. */
+  failed: (error: unknown, retryInMs: number) => void,
 ): () => void {
   let tries = 0
-  return repeat(
-    ask,
-    (answer) => {
-      then.got(answer)
-    },
-    (error) => {
-      const asked = isExchangeError(error) ? (error.retryAfterMs ?? 0) : 0
-      const wait = Math.max(asked, stepOf(RETRY_MS, tries++))
-      then.failed(error, wait)
-      if (isTemporary(error)) return wait
-    },
-  )
+  return repeat(ask, got, (error) => {
+    const asked = isExchangeError(error) ? (error.retryAfterMs ?? 0) : 0
+    const wait = Math.max(asked, stepOf(RETRY_MS, tries++))
+    failed(error, wait)
+    if (isTemporary(error)) return wait
+  })
 }
 
 export function refuseWatch(say: HearState, error: ExchangeError) {
@@ -213,17 +204,18 @@ export function watchWhen<T>(
   queueMicrotask(() => {
     if (pending.has(cancel)) say({ is: 'starting' })
   })
-  stop = keepAsking(find, {
-    got: (found) => {
+  stop = keepAsking(
+    find,
+    (found) => {
       pending.delete(cancel)
       stop = start(found)
     },
-    failed: (error, retryInMs) => {
+    (error, retryInMs) => {
       const state = turnOf(broken(error), retryInMs)
       if (state.is === 'refused') cancel()
       say(state)
     },
-  })
+  )
   if (!pending.has(cancel)) stop()
   return cancel
 }
@@ -233,13 +225,11 @@ export function listen<T>(
   deps: Deps,
   { topics, first }: Stream<T>,
   out: Out<never>,
-  on: {
-    news: Listener['hear']
-    /** A head start while the stream has nothing to say. */
-    first?: (answer: T) => void
-    /** Everything has been asked for anew on a fresh connection. */
-    asked?: () => void
-  },
+  hear: Listener['hear'],
+  /** A head start while the stream has nothing to say. */
+  onFirst?: (answer: T) => void,
+  /** Everything has been asked for anew on a fresh connection. */
+  asked?: () => void,
 ): () => void {
   let stopped = false
   const leave: Array<() => void> = []
@@ -248,10 +238,10 @@ export function listen<T>(
     for (const each of leave) each()
     leave.length = 0
   }
-  if (first && on.first) {
+  if (first && onFirst) {
     deps.ask(first).then(
       (answer) => {
-        if (!stopped) on.first?.(answer)
+        if (!stopped) onFirst(answer)
       },
       () => {},
     )
@@ -268,11 +258,11 @@ export function listen<T>(
             out.state({ is: 'refused', error })
             return
           }
-          on.news(news)
+          hear(news)
         },
         line: (state) => {
           if (stopped) return
-          if (state.is === 'asked') on.asked?.()
+          if (state.is === 'asked') asked?.()
           else out.state(state)
         },
       }),
@@ -415,6 +405,10 @@ export function foldedSource(
 
 // Tickers
 
+function scaled(value: number | undefined | null, units: number) {
+  return value == null ? null : units === 1 ? value : times(value, units)
+}
+
 /** A whole ticker from what an exchange said, or null while there is no price. */
 export function fullTicker(
   { dayInCoins }: Pick<ExchangeFile, 'dayInCoins'>,
@@ -429,10 +423,7 @@ export function fullTicker(
     ask: said.ask ?? null,
     high24h: said.high24h ?? null,
     low24h: said.low24h ?? null,
-    volume24h:
-      units !== 1 && !dayInCoins && volume24h != null
-        ? times(volume24h, units)
-        : (volume24h ?? null),
+    volume24h: scaled(volume24h, dayInCoins ? 1 : units),
     quoteVolume24h: said.quoteVolume24h ?? null,
     change24h:
       dayAgo !== undefined && dayAgo > 0
@@ -441,10 +432,7 @@ export function fullTicker(
     mark: said.mark ?? null,
     index: said.index ?? null,
     funding: said.funding ?? null,
-    openInterest:
-      units !== 1 && openInterest != null
-        ? times(openInterest, units)
-        : (openInterest ?? null),
+    openInterest: scaled(openInterest, units),
     ts: said.ts ?? Date.now(),
     last,
   }
@@ -485,22 +473,25 @@ export function tickerSource(deps: Deps, market: Market): Source<Ticker> {
       }
       const stream = file.watchTicker?.(market) ?? { topics: [] }
       let live = false
-      return listen(deps, stream, out, {
-        first: (news) => {
-          // What the stream has said already is newer, and may be only a part.
-          if (!live) tell(over(said, news))
-          else if (Object.keys(news).some((what) => !(what in said))) {
-            tell(over({ ...news }, said))
-          }
-        },
-        news: (news) => {
+      return listen(
+        deps,
+        stream,
+        out,
+        (news) => {
           if (!('ticker' in news)) return
           live = true
           out.state()
           said.ts = news.ticker.ts ?? Date.now()
           tell(over(said, news.ticker))
         },
-      })
+        (news) => {
+          // What the stream has said already is newer, and may be only a part.
+          if (!live) tell(over(said, news))
+          else if (Object.keys(news).some((what) => !(what in said))) {
+            tell(over({ ...news }, said))
+          }
+        },
+      )
     },
   }
 }
@@ -527,16 +518,17 @@ export function hearPrices(
       if (error) reject(error)
       else resolve(found)
     }
-    const enough = () => over()
-    const late = setTimeout(enough, PRICES_MS)
+    const late = setTimeout(over, PRICES_MS)
     const done = (id: string): void => {
       if (!waiting.delete(id)) return
       if (waiting.size === 0) {
-        enough()
-        return
+        return over()
       }
       clearTimeout(quiet)
-      quiet = setTimeout(enough, NO_MORE_MS)
+      quiet = setTimeout(over, NO_MORE_MS)
+    }
+    const line: Listener['line'] = (state) => {
+      if (state.is === 'waiting') over(state.error)
     }
     for (const market of markets) {
       const said: TickerNews = {}
@@ -548,14 +540,11 @@ export function hearPrices(
         if (ticker) found.set(market.id, ticker)
         done(market.id)
       }
-      const line: Listener['line'] = (state) => {
-        if (state.is === 'waiting') over(state.error)
-      }
       for (const topic of deps.file.watchTicker?.(market).topics ?? []) {
         leave.push(deps.pool(topic).listen(topic, { hear, line }))
       }
     }
-    if (markets.length === 0) enough()
+    if (!markets.length) over()
   })
 }
 
@@ -633,17 +622,20 @@ export function tradeSource(
           : () => {}
       }
       let live = false
-      return listen(deps, stream, out, {
-        first: (trades) => {
-          if (!live) add(trades)
-        },
-        news: (news) => {
+      return listen(
+        deps,
+        stream,
+        out,
+        (news) => {
           if (!('trades' in news)) return
           live = true
           out.state()
           add(news.trades)
         },
-      })
+        (trades) => {
+          if (!live) add(trades)
+        },
+      )
     },
   }
 }
@@ -698,8 +690,9 @@ export function bookSource(
       const askForWhole = (): void => {
         if (!stream.whole || stopAsking) return
         const { whole } = stream
-        stopAsking = keepAsking(() => deps.ask(whole), {
-          got: (news) => {
+        stopAsking = keepAsking(
+          () => deps.ask(whole),
+          (news) => {
             stopAsking = undefined
             const waited = early
             early = []
@@ -708,16 +701,16 @@ export function bookSource(
               if (keeper.take(each) === 'gap') return mend()
             show()
           },
-          failed: (error) => {
+          (error) => {
             if (!isFinal(error)) return
             stop()
             out.state({ is: 'refused', error })
           },
-        })
+        )
       }
 
       /** Throws the book away and asks for it again, slower each time. */
-      const mend = (): void => {
+      const mend = (): undefined => {
         keeper.reset()
         early = []
         const now = Date.now()
@@ -734,23 +727,11 @@ export function bookSource(
         )
       }
 
-      const leave = listen(deps, stream, out, {
-        first: (news) => {
-          if (keeper.ready || shown) return
-          shown = fullBook(news, market, levels)
-          out.say(shown)
-        },
-        asked: () => {
-          // A new connection supplies its own snapshot. An older repair
-          // timer must neither hide that snapshot nor subscribe us twice.
-          clearTimeout(mending)
-          mending = undefined
-          keeper.reset()
-          early = []
-          stopAsking?.()
-          stopAsking = undefined
-        },
-        news: (news) => {
+      const leave = listen(
+        deps,
+        stream,
+        out,
+        (news) => {
           if (!('book' in news) || mending !== undefined) return
           const taken = keeper.take(news.book)
           if (taken === 'gap') mend()
@@ -760,7 +741,22 @@ export function bookSource(
             askForWhole()
           }
         },
-      })
+        (news) => {
+          if (keeper.ready || shown) return
+          shown = fullBook(news, market, levels)
+          out.say(shown)
+        },
+        () => {
+          // A new connection supplies its own snapshot. An older repair
+          // timer must neither hide that snapshot nor subscribe us twice.
+          clearTimeout(mending)
+          mending = undefined
+          keeper.reset()
+          early = []
+          stopAsking?.()
+          stopAsking = undefined
+        },
+      )
       const stop = () => {
         clearTimeout(mending)
         stopAsking?.()

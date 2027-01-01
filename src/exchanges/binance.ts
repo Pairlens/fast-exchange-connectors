@@ -52,7 +52,11 @@ export const isUs = ({ region, paper }: Where): boolean =>
   !paper && region?.toUpperCase() === 'US'
 
 function market(raw: BinanceMarket): Market {
-  const { step, min, max } = sizes(raw)
+  const {
+    stepSize = '1',
+    minQty = '0',
+    maxQty = '0',
+  } = rule(raw.filters, 'LOT_SIZE')
   const { minNotional } = rule(raw.filters, 'NOTIONAL', 'MIN_NOTIONAL')
   return {
     id: raw.symbol,
@@ -62,22 +66,13 @@ function market(raw: BinanceMarket): Market {
     open: raw.status === 'TRADING',
     price: { step: plain(rule(raw.filters, 'PRICE_FILTER').tickSize ?? '1') },
     size: {
-      step,
-      min,
-      max,
+      step: plain(stepSize),
+      min: plain(minQty),
+      max: plain(maxQty),
       ...(minNotional ? { minWorth: plain(minNotional) } : {}),
     },
     contractSize: 1,
   }
-}
-
-function sizes({ filters }: Pick<BinanceMarket, 'filters'>) {
-  const {
-    stepSize = '1',
-    minQty = '0',
-    maxQty = '0',
-  } = rule(filters, 'LOT_SIZE')
-  return { step: plain(stepSize), min: plain(minQty), max: plain(maxQty) }
 }
 
 const LEVELS = 1000

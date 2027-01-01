@@ -9,23 +9,22 @@
 const TOO_LONG = 16
 const LONG_VALUE = /([:[,]\s*)(-?\d{16,})(?=\s*[,}\]])/g
 
-/** The codes of 0 and 9. */
-const isDigit = (code: number): boolean => code >= 48 && code <= 57
-
 /**
  * Check a window of 16 characters from its last one. Every run that starts
  * anywhere in that window has to include its last character. As soon as we
  * meet a non-digit we can skip every start up to and including it.
  */
 export function hasLong(text: string): boolean {
-  let end = TOO_LONG - 1
-  while (end < text.length) {
-    let at = end
-    while (isDigit(text.charCodeAt(at))) {
+  let at = TOO_LONG - 1
+  while (at < text.length) {
+    let count = 0
+    // Subtract the code of 0. Reading the difference as unsigned also
+    // excludes every character below 0 with this one comparison.
+    while ((text.charCodeAt(at) - 48) >>> 0 < 10) {
+      if (++count === TOO_LONG) return true
       at--
-      if (end - at === TOO_LONG) return true
     }
-    end = at + TOO_LONG
+    at += TOO_LONG
   }
   return false
 }

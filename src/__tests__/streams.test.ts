@@ -237,13 +237,16 @@ describe('candles', () => {
     expect(second).toBe('BUSD&2')
   })
 
-  it('round folded volume to 14 significant digits at the integer boundary', () => {
+  it('round folded volume to 14 significant digits for whole and fractional amounts', () => {
     const part = (volume: number, minute: number) => ({
       ...bar(0, volume),
       ts: minute * MINUTE,
     })
     for (const [a, b] of [
       [0.1, 0.2],
+      [999_999.99999999, 0],
+      [1_000_000.00000001, 0],
+      [1e-12, 2e-12],
       [99_999_999_999_998, 1],
       [99_999_999_999_999, 8],
     ]) {

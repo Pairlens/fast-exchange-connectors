@@ -44,12 +44,12 @@ import type {
   Placed,
   Question,
   Questions,
-  Refusal,
   Say,
   Topic,
   Where,
 } from '../format'
-import type { ExchangeError, Trouble, ErrorKind } from '../errors'
+import type { ExchangeError } from '../errors'
+import type { Host } from './connect'
 import type {
   AccountOrder,
   Balance,
@@ -57,7 +57,6 @@ import type {
   Key,
   Leverage,
   Market,
-  MarketKind,
   Order,
   Position,
 } from '../types'
@@ -151,33 +150,27 @@ export type Account = {
 }
 
 export type AccountDeps = {
-  name: string
+  host: Pick<
+    Host,
+    | 'kinds'
+    | 'trouble'
+    | 'broken'
+    | 'unreadable'
+    | 'find'
+    | 'named'
+    | 'onError'
+    | 'file'
+  >
   file: AccountFile
   key: Key
   where: Where
   mode: 'live' | 'paper'
-  kinds: Array<MarketKind>
   ask: Asker
   sign: Signer
-  trouble: (kind: ErrorKind, message: string, more?: Trouble) => ExchangeError
-  unreadable: (cause: unknown) => ExchangeError
-  /** Anything that was thrown while asking, as an error of ours. */
-  broken: (error: unknown) => ExchangeError
-  /**
-   * The markets of these names, and as many others as it knows. One that nobody
-   * lists is missing. `isMissing` when one was, and the list may be too old.
-   */
-  named: (ids: Array<string>, isMissing?: boolean) => Promise<Array<Market>>
-  /** It knows only those it was asked for, so any order may be of a new one. */
-  isAskedEach?: boolean
-  find: (which: MarketLike) => Promise<Market>
   /** Only the best of each side, unless told to bring more. */
   book: (market: Market, levels?: number) => Promise<Book>
-  /** Whether an answer is a no. */
-  refusal: (answer: unknown) => Refusal | null
   /** Sockets that carry nothing but this account. */
   pool: (topic: Pick<Topic, 'socket'>) => TopicPool
-  onError?: (error: ExchangeError) => void
   onClose: () => void
   /** How long to wait before each look for an order whose answer got lost. */
   lookAfterMs?: Array<number>
@@ -227,7 +220,19 @@ const idsOf = (all: Array<{ marketId: string }>) =>
   all.map(({ marketId }) => marketId)
 
 export function createAccount(deps: AccountDeps): Account {
-  const { file, key, name, trouble, where, unreadable } = deps
+  const { file, key, where, host } = deps
+  const {
+    trouble,
+    unreadable,
+    find,
+    named,
+    broken: asBroken,
+    kinds,
+    onError,
+    file: exchange,
+  } = host
+  const name = exchange.name
+  const isAskedEach = exchange.outcomes !== undefined
   const ownId = (id: string): string => file.ownId(id, where.broker)
   // The client id, the spelling used on the wire and the exchange's order
   // number can all be different. An account that only reads needs none of these.
@@ -251,7 +256,7 @@ export function createAccount(deps: AccountDeps): Account {
   const say = async <T>(what: Say<T>): Promise<T> => {
     const { socket, frame, orElse, read } = what
     const answer = await deps.pool({ socket }).say(frame, ANSWER_MS)
-    const no = deps.refusal(answer)
+    const no = exchange.refusal?.(200, answer)
     if (no) {
       const { kind, said, retryAfterMs } = no
       const other = said === undefined ? null : orElse?.(said)
@@ -383,40 +388,46 @@ export function createAccount(deps: AccountDeps): Account {
     ids: Array<string>,
     isMissing = false,
   ): Promise<ReadonlyMap<string, Market>> => {
-    const markets = await deps.named(ids, isMissing)
+    const markets = await named(ids, isMissing)
     const found = marketsById(markets, file.marketNames)
     // It may be too new for an old list, and what is not listed is not told.
-    return isMissing || deps.isAskedEach || ids.every((id) => found.has(id))
-      ? found
-      : byId(ids, true)
+    if (!isMissing && !isAskedEach) {
+      for (const id of ids) if (!found.has(id)) return byId(ids, true)
+    }
+    return found
   }
 
   /** Orders with what they filled at, for an exchange that says it apart. */
   const whole = async (
     news: Array<OrderNews>,
   ): Promise<Array<AccountOrder>> => {
+    if (!news.length) return []
     const listed = await byId(idsOf(news))
-    const known = news.filter(({ marketId }) => listed.has(marketId))
-    const needsFills =
+    const tradesOf =
       file.fills &&
-      known.some(
-        ({ filled = '0', averagePrice, fee, quoteFee }) =>
+      news.some(
+        ({ filled = '0', averagePrice, fee, quoteFee, marketId }) =>
+          listed.has(marketId) &&
           Number(filled) > 0 &&
           // What it cost is left out where only the trades say it.
           (!averagePrice || (fee === undefined && quoteFee === undefined)),
       )
-    const tradesOf =
-      file.fills && needsFills ? fillsOf(await ask(file.fills(key))) : null
-    return known
-      .map((each) =>
-        wholeOrder(
-          each,
-          listed.get(each.marketId) as Market,
-          tradesOf ? sumOf(tradesOf(each)) : null,
-          nameOf(each),
-        ),
-      )
-      .sort((a, b) => b.updatedAt - a.updatedAt)
+        ? fillsOf(await ask(file.fills(key)))
+        : null
+    const orders: Array<AccountOrder> = []
+    for (const each of news) {
+      const market = listed.get(each.marketId)
+      if (market)
+        orders.push(
+          wholeOrder(
+            each,
+            market,
+            tradesOf ? sumOf(tradesOf(each)) : null,
+            nameOf(each),
+          ),
+        )
+    }
+    return orders.sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
   // Orders
@@ -430,7 +441,7 @@ export function createAccount(deps: AccountDeps): Account {
 
   const rules = { mode: deps.mode, name, file, ownId }
   const prepare = async (order: Order): Promise<OrderOut> => {
-    const out = readOrder(order, await deps.find(order.market), rules)
+    const out = readOrder(order, await find(order.market), rules)
     if (!isKeyFine && file.checkFirst?.(shapeOf(out))) {
       const wrong = await check()
       if (wrong) throw new UnclearOrder(wrong)
@@ -547,7 +558,7 @@ export function createAccount(deps: AccountDeps): Account {
   const checkOrder: Account['checkOrder'] = async (order) => {
     try {
       if (typeof tryOut === 'string') return tryOut
-      readOrder(order, await deps.find(order.market), rules)
+      readOrder(order, await find(order.market), rules)
       return null
     } catch (error) {
       if (
@@ -575,7 +586,7 @@ export function createAccount(deps: AccountDeps): Account {
     let market: Market
     let id: string
     try {
-      market = await deps.find(which)
+      market = await find(which)
       const order = theirs(by)
       if ('id' in order) id = order.id
       else {
@@ -622,20 +633,19 @@ export function createAccount(deps: AccountDeps): Account {
   const pastOf = async (
     which: MarketLike | undefined,
   ): Promise<Questions<Array<OrderNews>> | Look<Array<OrderNews>>> => {
-    if (file.pastOrders) return file.pastOrders(key, deps.kinds)
+    if (file.pastOrders) return file.pastOrders(key, kinds)
     if (!file.pastOrdersOf) throw cannot('past orders')
-    if (which) return file.pastOrdersOf(await deps.find(which), key)
+    if (which) return file.pastOrdersOf(await find(which), key)
     throw trouble(
       'refused',
       `${name} tells past orders one market at a time, and none was named`,
     )
   }
 
-  const balances = (): Promise<Array<Balance>> =>
-    all(file.balances(key, deps.kinds))
+  const balances = (): Promise<Array<Balance>> => all(file.balances(key, kinds))
 
   const leverage: Account['leverage'] = async (which) => {
-    const market = await deps.find(which)
+    const market = await find(which)
     if (!file.leverage) throw cannot('leverage')
     return all(file.leverage(market, key))
   }
@@ -646,7 +656,7 @@ export function createAccount(deps: AccountDeps): Account {
     times: number,
     more?: { isolated?: boolean },
   ): Promise<{ to: Leverage; isSet: boolean }> => {
-    const market = await deps.find(which)
+    const market = await find(which)
     if (!file.setLeverage) {
       throw trouble('refused', `${name} takes no leverage`)
     }
@@ -699,13 +709,14 @@ export function createAccount(deps: AccountDeps): Account {
   // when the account is first watched.
   const topics = tryOut ? [] : file.watch(key)
   let feed: ReturnType<typeof createFeed> | undefined
-  function listen() {
-    if (closed) {
-      const deny = (_: unknown, onState?: HearState) =>
-        refuseWatch(orComplain(onState, deps.onError), closedError())
-      return { watchOrders: deny, watchBalances: deny }
-    }
-    return (feed ??= createFeed())
+  type Listener = {
+    order?: Hear<AccountOrder>
+    money?: Hear<Array<Balance>>
+    say?: HearState
+  }
+  function listen(each: Listener, onState?: HearState) {
+    if (closed) return refuseWatch(orComplain(onState, onError), closedError())
+    return (feed ??= createFeed()).watch(each, onState)
   }
 
   return {
@@ -715,7 +726,7 @@ export function createAccount(deps: AccountDeps): Account {
     checkOrder,
     cancelOrder,
     order: async (which, by) => {
-      const market = await deps.find(which)
+      const market = await find(which)
       if (tryOut) return null
       const found = await findOrder(market, theirs(by))
       return found && ((await whole([found]))[0] ?? null)
@@ -734,22 +745,27 @@ export function createAccount(deps: AccountDeps): Account {
       if (!file.positions) throw cannot('positions')
       if (tryOut) return []
       // A list that has to come first is on its way meanwhile.
-      const listing = deps.named([])
+      const listing = named([])
       listing.catch(() => {})
       const held = await all(file.positions(key))
       await listing
       const listed = await byId(idsOf(held))
-      return held.flatMap(({ marketId, size, ...position }) => {
+      const positions: Array<Position> = []
+      for (const { marketId, size, ...position } of held) {
         const market = listed.get(marketId)
-        if (!market) return []
-        const held = coins(String(size).replace('-', ''), market)
-        return [{ market, ...position, size: held }]
-      })
+        if (market)
+          positions.push({
+            market,
+            ...position,
+            size: coins(String(size).replace('-', ''), market),
+          })
+      }
+      return positions
     },
     leverage,
     setLeverage,
-    watchOrders: (hear, onState) => listen().watchOrders(hear, onState),
-    watchBalances: (hear, onState) => listen().watchBalances(hear, onState),
+    watchOrders: (hear, onState) => listen({ order: hear }, onState),
+    watchBalances: (hear, onState) => listen({ money: hear }, onState),
     close: () => {
       if (closed) return
       closed = true
@@ -764,10 +780,9 @@ export function createAccount(deps: AccountDeps): Account {
     /** Its open orders are all there is to go by. */
     const isAsked = file.asksEveryMs !== undefined && askOpenOrders
     const listEveryMs = deps.listEveryMs ?? file.asksEveryMs ?? LIST_EVERY_MS
-    type Listener<T> = { hear: Hear<T>; say?: HearState }
-    const orders = new Set<Listener<AccountOrder>>()
-    const money = new Set<Listener<Array<Balance>>>()
-    const states = new Set<{ say?: HearState }>()
+    const orders = new Set<Listener>()
+    let money: Set<Listener> | undefined
+    const states = new Set<Listener>()
     let state: StreamState = { is: 'starting' }
     const turn = (now: StreamState): void => {
       if (now.is === 'live' && state.is === 'live') return
@@ -802,13 +817,13 @@ export function createAccount(deps: AccountDeps): Account {
       follows: file.became !== undefined,
       forgets: file.forgets !== undefined,
       say: (order) => {
-        for (const { hear } of orders) tell(hear, order)
+        for (const each of orders) tell(each.order, order)
         if (isAsked) askForMoney(MONEY_AFTER_MS)
       },
     })
 
     const askForMoney = (after: number): void => {
-      if (stopped || !money.size) return
+      if (stopped || !money?.size) return
       const at = Date.now() + after
       // An account that never rests is asked all the same.
       if (asking && askingAt <= at) return
@@ -816,12 +831,12 @@ export function createAccount(deps: AccountDeps): Account {
       askingAt = at
       asking = setTimeout(async () => {
         asking = null
-        if (!money.size) return
+        if (!money?.size) return
         try {
           const all = await balances()
-          if (!stopped) for (const { hear } of money) tell(hear, all)
+          if (!stopped) for (const each of money) tell(each.money, all)
         } catch (error) {
-          if (isExchangeError(error)) tell(deps.onError, error)
+          if (isExchangeError(error)) tell(onError, error)
         }
         if (!asking) askForMoney(MONEY_EVERY_MS)
       }, after)
@@ -831,7 +846,7 @@ export function createAccount(deps: AccountDeps): Account {
     /** How often in a row nobody answered. */
     let misses = 0
     const learn = async (news: Array<{ marketId: string }>): Promise<void> => {
-      if (!deps.isAskedEach) return
+      if (!isAskedEach) return
       const ids = idsOf(news)
       if (ids.every(known)) return
       for (const [id, market] of await byId(ids)) remember(id, market)
@@ -844,7 +859,7 @@ export function createAccount(deps: AccountDeps): Account {
       then: () => void,
     ): void => {
       if (
-        !deps.isAskedEach ||
+        !isAskedEach ||
         (!learning && news.every(({ marketId }) => known(marketId)))
       ) {
         then()
@@ -898,7 +913,7 @@ export function createAccount(deps: AccountDeps): Account {
       turn({
         is: 'waiting',
         retryInMs,
-        error: deps.broken(error),
+        error: asBroken(error),
         since: 0,
       })
     }
@@ -971,54 +986,46 @@ export function createAccount(deps: AccountDeps): Account {
     // An order says its market by name only, so the list comes first. It is used
     // for as long as somebody listens, so an old one will not do.
     leave.push(
-      keepAsking(() => byId([], true), {
-        got: (all) => {
+      keepAsking(
+        () => byId([], true),
+        (all) => {
           listed = all
           learned = undefined
           join()
           askForMoney(0)
         },
-        failed: (error, retryInMs) =>
-          turn(turnOf(deps.broken(error), retryInMs)),
-      }),
+        (error, retryInMs) => turn(turnOf(asBroken(error), retryInMs)),
+      ),
     )
-    const watch = <T>(
-      all: Set<Listener<T>>,
-      hear: Hear<T>,
-      onState?: HearState,
-    ): Stop => {
-      // The same function twice is two that listen.
-      const each: Listener<T> = { hear }
-      all.add(each)
-      states.add(each)
-      if (states.size > 1) askForMoney(0)
-      // Whoever listens has the way to stop it in their hands by then.
-      queueMicrotask(() => {
-        if (!all.has(each)) return
-        each.say = orComplain(onState, deps.onError)
-        tell(each.say, state)
-      })
-      return () => {
-        all.delete(each)
-        if (!states.delete(each) || states.size) return
-        feed = undefined
-        end()
-      }
-    }
-
     return {
       keeper,
       look: () => {
         if (isAsked && listing) askForList(LIST_AFTER_MS)
       },
       know: (market: Market) => remember(market.id, market),
-      watchOrders: (hear: Hear<AccountOrder>, onState?: HearState) =>
-        watch(orders, hear, onState),
-      watchBalances: (hear: Hear<Array<Balance>>, onState?: HearState) =>
-        watch(money, hear, onState),
+      watch(each: Listener, onState?: HearState): Stop {
+        const all = Object.hasOwn(each, 'money')
+          ? (money ??= new Set())
+          : orders
+        all.add(each)
+        states.add(each)
+        if (states.size > 1) askForMoney(0)
+        // Whoever listens has the way to stop it in their hands by then.
+        queueMicrotask(() => {
+          if (!all.has(each)) return
+          each.say = orComplain(onState, onError)
+          tell(each.say, state)
+        })
+        return () => {
+          all.delete(each)
+          if (!states.delete(each) || states.size) return
+          feed = undefined
+          end()
+        }
+      },
       close: () => {
         orders.clear()
-        money.clear()
+        money?.clear()
         states.clear()
         feed = undefined
         end()

@@ -556,6 +556,44 @@ describe('what became of an order', () => {
     expect(all.map(({ id }) => id).sort()).toEqual(['0xa', '0xz'])
   })
 
+  it('keeps prices with the right order across trade pages', async () => {
+    const { net, account } = start()
+    const other = {
+      ...trade,
+      id: 't-2',
+      taker_order_id: '0xz',
+      price: '0.31',
+      size: '2',
+      maker_orders: [],
+    }
+    net
+      .answer('/data/orders', {
+        data: [
+          { ...raw, size_matched: '8' },
+          { ...raw, id: '0xz', size_matched: '2' },
+          { ...raw, id: '0xy' },
+        ],
+        next_cursor: 'LTE=',
+      })
+      .answer('next_cursor=Mg', {
+        data: [
+          { ...other, id: 't-3', taker_order_id: '0xa', price: '0.57' },
+          { ...other, id: 't-4', status: 'FAILED', price: '0.05' },
+        ],
+        next_cursor: 'LTE=',
+      })
+      .answer('/data/trades', { data: [trade, other], next_cursor: 'Mg' })
+    const orders = await account.openOrders()
+    // Four at 0.6, two at the other answer's 1 - 0.37 and two more at 0.57.
+    expect(
+      orders.map(({ id, filled, averagePrice }) => [id, filled, averagePrice]),
+    ).toEqual([
+      ['0xa', '8', '0.6'],
+      ['0xz', '2', '0.31'],
+      ['0xy', '0', null],
+    ])
+  })
+
   it('is found through its trades when it is over', async () => {
     const { net, account } = start()
     const ours = {

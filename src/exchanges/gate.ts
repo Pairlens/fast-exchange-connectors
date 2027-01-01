@@ -19,7 +19,7 @@
  * - A web page may read all of this, and nothing that needs a key.
  */
 
-import { spot } from '../core/rows'
+import { level, spot } from '../core/rows'
 import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import { gateAccount, gateAccountNews } from './gate-account'
@@ -168,8 +168,8 @@ const candleNews = (raw: GateCandleNews): Candle => ({
   volume: Number(raw.a),
 })
 
-const levels = (all: GateLevels = []): Array<Level> =>
-  all.map(([price, size]) => [Number(price), Number(size)])
+const levels = (all?: GateLevels): Array<Level> =>
+  all === undefined ? [] : all.map(level)
 
 // Streams
 

@@ -48,10 +48,18 @@ function placeOf(levels: Array<Level>, rank: number, direction: Direction) {
   return low
 }
 
-// Any whole amount that fits in fourteen digits is already exact.
+// A price or size displayed in coins keeps fourteen significant digits.
+// Six whole digits leave at least eight places for the fraction. Below
+// one million, a multiple of 1e-8 therefore fits, including 1e6 itself.
+// Half a rounding step is at least 5e-15 of the amount. Only take this
+// shortcut well inside that step, allowing for the binary division too.
 export function significant(amount: number): number {
-  return Number.isInteger(amount) && Math.abs(amount) < 1e14
-    ? amount
+  if (Number.isInteger(amount) && Math.abs(amount) < 1e14) return amount
+  const scaled = amount * 1e8
+  const nearest = Math.round(scaled) / 1e8
+  return Math.abs(scaled) < 1e14 &&
+    Math.abs(amount - nearest) <= Math.abs(amount) * 1e-15
+    ? nearest
     : Number(amount.toPrecision(14))
 }
 
@@ -170,7 +178,8 @@ function trim(
   book: Side,
   { keep, checksum }: BookRule,
   source: Array<Level>,
-): void {
+  spare: Array<Level>,
+): Array<Level> {
   const { levels, rest } = book
   // A checksum always gets the whole side, best first.
   if (
@@ -180,9 +189,15 @@ function trim(
   ) {
     const all = rest.length ? levels.concat(rest) : levels
     book.levels = all.slice(0, FRONT)
-    book.rest = all.slice(FRONT)
+    // A view always has its own array. When the next snapshot has the
+    // same depth, refill the private tail without retaining a larger one.
+    if (spare.length === all.length - FRONT) {
+      for (let i = 0; i < spare.length; i++) spare[i] = all[i + FRONT]
+      book.rest = spare
+    } else book.rest = all.slice(FRONT)
   } else if (levels === source) book.levels = levels.slice(0, keep)
   else if (keep !== undefined && levels.length > keep) levels.length = keep
+  return book.levels
 }
 
 function show(book: Side, most: number, units: number): Array<Level> {
@@ -246,6 +261,8 @@ export class BookKeeper {
 
   take(news: BookNews): Taken {
     const units = this.#rule.checksum ? 1 : this.#units
+    const previousBids = this.#bids
+    const previousAsks = this.#asks
     if (news.whole) {
       this.#bids = side(BIDS, news.bids, units, news.upTo)
       this.#asks = side(ASKS, news.asks, units, news.upTo)
@@ -254,44 +271,53 @@ export class BookKeeper {
       this.#seq = news.seq ?? null
       this.#overlaps = this.#rule.whole !== undefined
       this.#enough = (news.upTo ?? 0) / 2
-      return this.#settle(news)
-    }
-    if (!this.#loaded) return 'early'
-    const { seq, after, from } = news
-    const prev = this.#seq
-    if (seq !== undefined && prev !== null) {
-      // An explicit predecessor can also announce a sequence reset. Only
-      // the first range after a requested snapshot may straddle that reset.
-      if (after !== prev) {
-        if (seq <= prev) return 'in'
-        const joins = from !== undefined && from <= prev + 1
-        const next =
-          after === undefined && seq > prev && (from === undefined || joins)
-        if (!next && !(this.#overlaps && joins)) return 'gap'
+    } else {
+      if (!this.#loaded) return 'early'
+      const { seq, after, from } = news
+      const prev = this.#seq
+      if (seq !== undefined && prev !== null) {
+        // An explicit predecessor can also announce a sequence reset. Only
+        // the first range after a requested snapshot may straddle that reset.
+        if (after !== prev) {
+          if (seq <= prev) return 'in'
+          const joins = from !== undefined && from <= prev + 1
+          const next =
+            after === undefined && seq > prev && (from === undefined || joins)
+          if (!next && !(this.#overlaps && joins)) return 'gap'
+        }
+        this.#overlaps = false
       }
-      this.#overlaps = false
-    }
-    if (seq !== undefined) this.#seq = seq
-    const bids = this.#bids
-    const asks = this.#asks
-    if (news.gone) {
-      const [bidPlaces, askPlaces] = news.gone
-      if (
-        bidPlaces.some((place) => place >= count(bids)) ||
-        askPlaces.some((place) => place >= count(asks))
-      ) {
-        return 'gap'
+      if (seq !== undefined) this.#seq = seq
+      if (news.gone) {
+        const [bidPlaces, askPlaces] = news.gone
+        if (
+          bidPlaces.some((place) => place >= count(previousBids)) ||
+          askPlaces.some((place) => place >= count(previousAsks))
+        ) {
+          return 'gap'
+        }
+        drop(previousBids, bidPlaces)
+        drop(previousAsks, askPlaces)
       }
-      drop(bids, bidPlaces)
-      drop(asks, askPlaces)
+      if (news.bids.length) change(previousBids, news.bids, units, BIDS)
+      if (news.asks.length) change(previousAsks, news.asks, units, ASKS)
+      // The price has walked most of the way to where our knowledge ends.
+      const isThin =
+        (previousBids.edge !== null && count(previousBids) < this.#enough) ||
+        (previousAsks.edge !== null && count(previousAsks) < this.#enough)
+      if (isThin) return 'gap'
     }
-    if (news.bids.length) change(bids, news.bids, units, BIDS)
-    if (news.asks.length) change(asks, news.asks, units, ASKS)
-    // The price has walked most of the way to where our knowledge ends.
-    const isThin =
-      (bids.edge !== null && count(bids) < this.#enough) ||
-      (asks.edge !== null && count(asks) < this.#enough)
-    return isThin ? 'gap' : this.#settle(news)
+    const { checksum } = this.#rule
+    const bids = trim(this.#bids, this.#rule, news.bids, previousBids.rest)
+    const asks = trim(this.#asks, this.#rule, news.asks, previousAsks.rest)
+    this.#ts = news.ts ?? Date.now()
+    if (checksum && news.checksum !== undefined) {
+      const sum = checksum({ bids, asks })
+      if (sum !== null && sum !== news.checksum) return 'gap'
+    }
+    const isCrossed = bids[0]?.[0] >= asks[0]?.[0]
+    this.#crossed = isCrossed ? this.#crossed + 1 : 0
+    return this.#crossed > CROSSED_AT_MOST ? 'gap' : 'in'
   }
 
   /**
@@ -308,21 +334,5 @@ export class BookKeeper {
       asks: show(this.#asks, levels, units),
       ts: this.#ts,
     }
-  }
-
-  #settle(news: BookNews): Taken {
-    const { checksum } = this.#rule
-    const bids = this.#bids
-    const asks = this.#asks
-    trim(bids, this.#rule, news.bids)
-    trim(asks, this.#rule, news.asks)
-    this.#ts = news.ts ?? Date.now()
-    if (checksum && news.checksum !== undefined) {
-      const sum = checksum({ bids: bids.levels, asks: asks.levels })
-      if (sum !== null && sum !== news.checksum) return 'gap'
-    }
-    const isCrossed = bids.levels[0]?.[0] >= asks.levels[0]?.[0]
-    this.#crossed = isCrossed ? this.#crossed + 1 : 0
-    return this.#crossed > CROSSED_AT_MOST ? 'gap' : 'in'
   }
 }

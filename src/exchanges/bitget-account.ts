@@ -28,12 +28,17 @@ import {
   common,
   feeOf,
   get,
-  isMadeUp,
+  placeOrder,
+  placed,
+  cancel,
+  which,
+  numberOf,
   nameOf,
   order,
   pages,
   plain,
   signed,
+  sideOf,
 } from './bitget-shared'
 import { bitgetUnified, isUnified } from './bitget-unified'
 import type { Arg, BitgetFee, BitgetFrame } from './bitget-shared'
@@ -46,7 +51,7 @@ import type {
   OrderNews,
   Topic,
 } from '../format'
-import type { Balance, OrderState, Side } from '../types'
+import type { Balance, OrderState } from '../types'
 
 type BitgetOrder = {
   symbol: string
@@ -147,13 +152,9 @@ const reported = (
   price: string | undefined,
   averagePrice: string,
 ): OrderNews =>
-  order({
-    id: raw.orderId,
-    ownId: raw.clientOid,
+  order(raw, {
     marketId: raw.symbol.toUpperCase(),
-    side: raw.side,
     lasts: raw.force,
-    type: raw.orderType,
     price,
     size: raw.size,
     filled: raw.baseVolume,
@@ -170,13 +171,9 @@ const waiting = (raw: BitgetOpenOrder) =>
   reported(raw, raw.priceAvg, raw.basePrice)
 
 const told = (raw: BitgetOrderNews): OrderNews =>
-  order({
-    id: raw.orderId,
-    ownId: raw.clientOid,
+  order(raw, {
     marketId: raw.instId,
-    side: raw.side,
     lasts: raw.force,
-    type: raw.orderType,
     price: raw.price,
     size: raw.newSize,
     filled: raw.accBaseVolume,
@@ -186,8 +183,6 @@ const told = (raw: BitgetOrderNews): OrderNews =>
     createdAt: raw.cTime,
     updatedAt: raw.uTime,
   })
-
-const sideOf = (side: string): Side => (side === 'sell' ? 'sell' : 'buy')
 
 /** Nothing for one that went off: what became of it is told elsewhere. */
 const PLAN_STATES: Record<string, OrderState | undefined> = {
@@ -288,13 +283,6 @@ const openPlans = (
   },
 })
 
-const which = (by: { id: string } | { ownId: string }) =>
-  'id' in by
-    ? ({ orderId }: Pick<BitgetPlan, 'orderId' | 'clientOid'>) =>
-        orderId === by.id
-    : ({ clientOid }: Pick<BitgetPlan, 'orderId' | 'clientOid'>) =>
-        clientOid === by.ownId
-
 export const bitgetAccount: AccountFile<ApiKey | 'passphrase', 'code'> = {
   ...common,
   otherKind: { is: isUnified, file: bitgetUnified },
@@ -307,9 +295,8 @@ export const bitgetAccount: AccountFile<ApiKey | 'passphrase', 'code'> = {
   triggersByPrice: true,
 
   place: (out) => {
-    const { id, market, side, type, size, price, postOnly, trigger } = out
+    const { id, market, side, type, size, price, trigger } = out
     const about = { symbol: market.id, side, clientOid: id, size }
-    const read = ({ orderId }: { orderId: string }) => ({ id: orderId })
     if (trigger) {
       return act(
         `${TRADE}/place-plan-order`,
@@ -319,28 +306,17 @@ export const bitgetAccount: AccountFile<ApiKey | 'passphrase', 'code'> = {
           triggerType: 'fill_price',
           orderType: type,
           planType: 'amount',
-          ...(price === null ? {} : { executePrice: price }),
+          executePrice: price ?? undefined,
         },
-        read,
+        placed,
       )
     }
-    const isLimit = type === 'limit'
-    const atOnce = isMadeUp({ ...out, hasTrigger: false })
-    return act(
-      `${TRADE}/place-order`,
-      {
-        ...about,
-        orderType: isLimit || atOnce ? 'limit' : 'market',
-        force: atOnce ? 'ioc' : postOnly ? 'post_only' : 'gtc',
-        ...(price !== null && (isLimit || atOnce) ? { price } : {}),
-      },
-      read,
-    )
+    return placeOrder(`${TRADE}/place-order`, about, out)
   },
 
   cancel: ({ id: symbol }, orderId) => [
-    act(`${TRADE}/cancel-order`, { symbol, orderId }, () => {}),
-    act(`${TRADE}/cancel-plan-order`, { orderId }, () => {}),
+    cancel(`${TRADE}/cancel-order`, { symbol, orderId }),
+    cancel(`${TRADE}/cancel-plan-order`, { orderId }),
   ],
   order: ({ id: symbol }, by) => {
     const is = which(by)
@@ -352,7 +328,7 @@ export const bitgetAccount: AccountFile<ApiKey | 'passphrase', 'code'> = {
     return [
       signed(
         `${TRADE}/orderInfo`,
-        'id' in by ? { orderId: by.id } : { clientOid: by.ownId },
+        numberOf(by),
         (all: Array<BitgetOrder> | null) =>
           all?.[0] ? answered(all[0]) : null,
       ),
@@ -396,7 +372,7 @@ export const bitgetAccount: AccountFile<ApiKey | 'passphrase', 'code'> = {
         Array<BitgetPlan>,
         Array<BitgetOpenOrder>,
         ...Array<unknown>,
-      ]) => [...plans.read([all, ...prices]), ...open.map(waiting)],
+      ]) => plans.read([all, ...prices]).concat(open.map(waiting)),
     }
   },
   pastOrders: () => ({

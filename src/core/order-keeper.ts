@@ -65,7 +65,7 @@ type Kept = {
 
 /** An order nobody knows, until it is clear where it came from. */
 type Held = {
-  news: Array<[OrderNews, Array<Fill>]>
+  news: Array<[OrderNews, Array<Fill> | undefined]>
   timer: ReturnType<typeof setTimeout>
 }
 
@@ -166,7 +166,7 @@ export function wholeOrder(
   const isAll = compare(added, said) >= 0
   const filled = isAll ? added : said
   // One that closes a whole position may have no size at all.
-  const isFull = size.digits > 0n && compare(filled, size) >= 0
+  const hasSize = size.digits > 0n
   // Trades that are only part of it do not beat an order that says it all.
   const trades = isAll || !news.averagePrice ? sum : null
   const createdAt = news.createdAt ?? news.updatedAt ?? 0
@@ -183,7 +183,7 @@ export function wholeOrder(
     reduceOnly: news.reduceOnly ?? false,
     wholePosition: news.wholePosition ?? false,
     // One for so much money is as big as what it bought.
-    size: writeDecimal(size.digits > 0n ? size : filled),
+    size: writeDecimal(hasSize ? size : filled),
     filled: writeDecimal(filled),
     averagePrice: trades?.averagePrice ?? news.averagePrice ?? null,
     fee:
@@ -193,7 +193,10 @@ export function wholeOrder(
         ? { amount: news.quoteFee, currency: market.quote }
         : null),
     // Its trades say so a moment before the exchange does.
-    state: state === 'open' && isFull ? 'filled' : state,
+    state:
+      state === 'open' && hasSize && filled.digits && compare(filled, size) >= 0
+        ? 'filled'
+        : state,
     why: news.why ?? null,
     createdAt,
     updatedAt: news.updatedAt ?? createdAt,
@@ -240,7 +243,11 @@ export function addNews(known: OrderNews, news: OrderNews): OrderNews {
 export const asFirst = (
   { ownId: _, trigger: __, ...now }: OrderNews,
   id: string,
-): OrderNews => ({ ...now, id, nowId: now.nowId ?? now.id })
+): OrderNews => {
+  now.nowId ??= now.id
+  now.id = id
+  return now
+}
 
 /** Numbers of orders begin again on every market of some exchanges. */
 const placeOf = (marketId: string, id: string): string => `${marketId} ${id}`
@@ -250,16 +257,17 @@ function nameOf(
   firsts: Map<string, string> | undefined,
   news: OrderNews,
 ): OrderNews {
-  if (!firsts?.size) return news
+  if (!firsts) return news
   const first = firsts.get(placeOf(news.marketId, news.id))
   return first === undefined ? news : asFirst(news, first)
 }
 
 /** One list out of several that may tell of the same order. */
 export function joinNews(all: Array<OrderNews>): Array<OrderNews> {
-  const firsts = new Map<string, string>()
+  let firsts: Map<string, string> | undefined
   for (const { id, nowId, marketId } of all) {
-    if (nowId && nowId !== id) firsts.set(placeOf(marketId, nowId), id)
+    if (nowId && nowId !== id)
+      (firsts ??= new Map()).set(placeOf(marketId, nowId), id)
   }
   const found = new Map<string, OrderNews>()
   for (const news of all) {
@@ -428,7 +436,7 @@ export class OrderKeeper {
     this.#lookingUp?.clear()
   }
 
-  #take(said: OrderNews, fills: Array<Fill> = [], mayHold = false): void {
+  #take(said: OrderNews, fills?: Array<Fill>, mayHold = false): void {
     const market = this.#opts.market(said.marketId)
     if (!market) return
     const news = nameOf(this.#firsts, said)
@@ -476,7 +484,7 @@ export class OrderKeeper {
       this.#held?.delete(now)
       for (const [news, fills] of held.news) {
         kept.news = addNews(kept.news, asFirst(news, id))
-        for (const fill of fills) addFill(kept, fill)
+        if (fills) for (const fill of fills) addFill(kept, fill)
       }
     }
     const other = this.#kept.get(now)

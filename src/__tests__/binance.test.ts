@@ -101,6 +101,29 @@ describe('Binance', () => {
     for (const url of net.asked) expect(url).toContain('symbolStatus=')
   })
 
+  it('uses the first matching minimum and keeps defaults for absent filters', async () => {
+    const [listed] = reads.markets.symbols
+    const filters = [
+      { filterType: 'MIN_NOTIONAL', minNotional: '2.2300' },
+      ...listed.filters,
+    ]
+    const { exchange } = start(
+      binance,
+      new FakeNet()
+        .answer('symbolStatus=TRADING', {
+          symbols: [
+            { ...listed, filters },
+            { ...listed, symbol: 'BTCUSDC', quoteAsset: 'USDC', filters: [] },
+          ],
+        })
+        .answer('symbolStatus=HALT', reads.halted),
+    )
+    const [both, neither] = await exchange.markets()
+    expect(both.size.minWorth).toBe('2.23')
+    expect(neither.price).toEqual({ step: '1' })
+    expect(neither.size).toEqual({ step: '1', min: '0', max: '0' })
+  })
+
   it('has every price at once, and one', async () => {
     const { exchange } = spot()
     const btc = (await exchange.tickers()).get('BTCUSDT')

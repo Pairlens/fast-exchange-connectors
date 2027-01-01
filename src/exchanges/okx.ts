@@ -227,7 +227,8 @@ type Mine = {
 
 const socket = (path: string, mine?: Mine): SocketRule => ({
   url: (where) => {
-    const suffix = { eea: 'eea', us: 'us', global: '' }[companyOf(where)]
+    const company = companyOf(where)
+    const suffix = company === 'global' ? '' : company
     return `wss://ws${suffix}${where.paper ? 'pap' : ''}.okx.com/ws/v5/${path}`
   },
   // It hangs up after 30 seconds without a word from either side.
@@ -288,11 +289,9 @@ type Named = { channel: string; instId?: string }
 const nameOf = ({ channel, instId }: Named): string =>
   isAccountTopic(channel) ? channel : `${channel}:${instId}`
 
-const topic = (channel: string, instId: string, on = 'public') => ({
-  topics: [
-    { name: `${channel}:${instId}`, ask: { channel, instId }, socket: on },
-  ],
-})
+const topics = (channel: string, instId: string, socket = 'public') => [
+  { name: `${channel}:${instId}`, ask: { channel, instId }, socket },
+]
 
 const typesOf = (kinds: Array<string>) => {
   const others = kinds.includes('perp') ? PERPS : []
@@ -384,8 +383,9 @@ export const okxPrices: PriceFile = {
       (data) => data.map(candle),
     )
   },
-  watchCandles: ({ id }, every) =>
-    topic(`candle${TIMEFRAMES[every]}`, id, 'business'),
+  watchCandles: ({ id }, every) => ({
+    topics: topics(`candle${TIMEFRAMES[every]}`, id, 'business'),
+  }),
 
   ticker: lastPrice,
   tickers: (kinds) => ({
@@ -414,19 +414,19 @@ export const okxPrices: PriceFile = {
     },
   }),
   watchTicker: (market) => ({
-    ...topic('tickers', market.id),
+    topics: topics('tickers', market.id),
     first: lastPrice(market),
   }),
 
   trades: lastTrades,
   watchTrades: (market) => ({
-    ...topic('trades', market.id),
+    topics: topics('trades', market.id),
     first: lastTrades(market),
   }),
 
   book: ({ id }) =>
     get(`/market/books?instId=${id}&sz=400`, 1, ([raw]) => readBook(raw)),
-  watchBook: ({ id }) => ({ ...topic('books', id), keep: 400 }),
+  watchBook: ({ id }) => ({ topics: topics('books', id), keep: 400 }),
 
   fundingRates: () => ({
     asks: [

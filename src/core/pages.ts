@@ -136,16 +136,27 @@ export function chronological<T extends { ts: number }>(
   before: number | null = null,
 ): Array<T> {
   let last = -Infinity
+  // A page in strictly decreasing order can be reversed. Equal
+  // timestamps must keep their original order, even after overlap.
+  let newestFirst = true
   let ordered = true
   let count = 0
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]
-    if (before !== null && !(row.ts < before)) continue
-    if (row.ts < last) ordered = false
-    last = row.ts
+    const ts = row.ts
+    if (before !== null && !(ts < before)) continue
+    if (count) {
+      if (ts < last) ordered = false
+      else newestFirst = false
+    }
+    last = ts
     if (count !== i) rows[count] = row
     count++
   }
   if (count < rows.length) rows.length = count
-  return ordered ? rows : rows.sort((a, b) => a.ts - b.ts)
+  return ordered
+    ? rows
+    : newestFirst
+      ? rows.reverse()
+      : rows.sort((a, b) => a.ts - b.ts)
 }

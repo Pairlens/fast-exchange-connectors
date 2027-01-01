@@ -22,6 +22,7 @@ import { decimal, minus, writeDecimal } from '../core/decimal'
 import { pack } from '../core/msgpack'
 import {
   addressOf,
+  fieldsOf,
   hash,
   join,
   numberBytes,
@@ -131,6 +132,11 @@ const DOMAIN = {
   verifyingContract: '0x0000000000000000000000000000000000000000',
 }
 
+const AGENT = /* @__PURE__ */ fieldsOf({
+  source: 'string',
+  connectionId: 'bytes32',
+})
+
 const sign: AccountFile['sign'] = ({ to, headers, body }, key, at, where) => {
   const action = JSON.parse(body as string) as Packable
   // The zero stands for "not on behalf of a vault".
@@ -138,10 +144,7 @@ const sign: AccountFile['sign'] = ({ to, headers, body }, key, at, where) => {
   const signature = signHash(
     typedHash(DOMAIN, {
       type: 'Agent',
-      fields: [
-        { name: 'source', type: 'string' },
-        { name: 'connectionId', type: 'bytes32' },
-      ],
+      fields: AGENT,
       values: { source: where.paper ? 'b' : 'a', connectionId: hash(packed) },
     }),
     key.privateKey,

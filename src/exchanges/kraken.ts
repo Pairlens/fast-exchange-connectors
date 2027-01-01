@@ -77,31 +77,24 @@ type KrakenTrade = [
 ]
 type KrakenLevel = [price: string, volume: string, seconds: number]
 
-const get = <T>(
-  path: string,
-  about: Record<string, string | number | undefined>,
-  read: (result: any) => T,
-): Ask<T> => {
-  let to = `/0/public/${path}?`
-  for (const name of Object.keys(about)) {
-    const value = about[name]
-    if (value !== undefined) to += `${name}=${value}&`
-  }
-  return { to: to + 'assetVersion=1', read: ({ result }) => read(result) }
-}
+const field = (key: string, value: string | number | undefined) =>
+  value === undefined ? '' : `${key}=${value}&`
+
+const get = <T>(path: string, read: (result: any) => T): Ask<T> => ({
+  to: `/0/public/${path}assetVersion=1`,
+  read: ({ result }) => read(result),
+})
 
 /** A question about one pair has its answer under a name of its own. */
-const ofOne = <T>(result: Record<string, T>): T => {
-  const [found] = Object.entries(result)
-    .filter(([name]) => name !== 'last')
-    .map(([, value]) => value)
-  return found
+const ofOne = <T>(result: Record<string, T>): T | undefined => {
+  for (const name of Object.keys(result))
+    if (name !== 'last') return result[name]
 }
 
 const step = (places: number): string =>
   places === 0 ? '1' : `0.${'0'.repeat(places - 1)}1`
 
-const market = ([id, raw]: [string, KrakenPair]): Market => ({
+const market = (id: string, raw: KrakenPair): Market => ({
   id,
   kind: 'spot',
   base: coinOf(raw.base),
@@ -131,12 +124,12 @@ const candle = (raw: KrakenCandle): Candle => ({
   volume: Number(raw[6]),
 })
 
-const trade = ([price, size, seconds, side, , , id]: KrakenTrade): Trade => ({
-  id: String(id),
-  price: Number(price),
-  size: Number(size),
-  side: side === 'b' ? 'buy' : 'sell',
-  ts: Math.floor(seconds * 1_000),
+const trade = (row: KrakenTrade): Trade => ({
+  id: String(row[6]),
+  price: Number(row[0]),
+  size: Number(row[1]),
+  side: row[3] === 'b' ? 'buy' : 'sell',
+  ts: Math.floor(row[2] * 1_000),
 })
 
 const placesOf = ({ own }: Market) =>
@@ -169,8 +162,8 @@ export const krakenPrices: PriceFile = {
   refusal,
 
   markets: () => [
-    get('AssetPairs', {}, (all: Record<string, KrakenPair>) =>
-      Object.entries(all).map(market),
+    get('AssetPairs?', (all: Record<string, KrakenPair>) =>
+      Object.keys(all).map((id) => market(id, all[id])),
     ),
   ],
   guess: (base, quote, settle) =>
@@ -184,18 +177,18 @@ export const krakenPrices: PriceFile = {
   writesQuiet: true,
   candles: ({ id }, every, { limit, before }) =>
     get(
-      'OHLC',
-      {
-        pair: id,
-        interval: TIMEFRAMES[every],
-        since: before === null ? undefined : since(before, limit, every),
-      },
+      'OHLC?' +
+        field('pair', id) +
+        field('interval', TIMEFRAMES[every]) +
+        field(
+          'since',
+          before === null ? undefined : since(before, limit, every),
+        ),
       (result) =>
-        ofOne<Array<KrakenCandle>>(result)
+        ofOne<Array<KrakenCandle>>(result)!
           // One that never traded has a candle at the beginning of time.
           .filter(
-            ([opened]) =>
-              opened > 0 && (before === null || opened * 1_000 < before),
+            (row) => row[0] > 0 && (before === null || row[0] * 1000 < before),
           )
           .slice(-limit)
           .map(candle),
@@ -206,17 +199,17 @@ export const krakenPrices: PriceFile = {
   watchTicker: watchTicker('prices'),
 
   trades: ({ id }) =>
-    get('Trades', { pair: id, count: 100 }, (result) =>
-      ofOne<Array<KrakenTrade>>(result).map(trade),
+    get(`Trades?${field('pair', id)}count=100&`, (result) =>
+      ofOne<Array<KrakenTrade>>(result)!.map(trade),
     ),
   watchTrades: watchTrades('prices'),
 
   book: ({ id }) =>
-    get('Depth', { pair: id, count: LEVELS }, (result) => {
+    get(`Depth?${field('pair', id)}count=${LEVELS}&`, (result) => {
       const { bids, asks } = ofOne<{
         bids: Array<KrakenLevel>
         asks: Array<KrakenLevel>
-      }>(result)
+      }>(result)!
       return { bids: bids.map(level), asks: asks.map(level), whole: true }
     }),
   watchBook: watchBook('prices', placesOf),

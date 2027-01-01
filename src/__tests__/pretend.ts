@@ -25,8 +25,9 @@ export const wait = (ms: number) =>
 
 /** Waits for something to be so, or lets the expectation after it fail. */
 export async function until(is: () => boolean, ms = 2000): Promise<void> {
-  const end = Date.now() + ms
-  while (!is() && Date.now() < end) await wait(2)
+  // Time out even when a test keeps the exchange clock still.
+  const end = performance.now() + ms
+  while (!is() && performance.now() < end) await wait(2)
 }
 
 export class FakeSocket {

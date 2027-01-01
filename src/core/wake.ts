@@ -89,14 +89,16 @@ export class WakeMonitor {
       // Let a CLI exit when only this timer remains.
       const clock = timer as unknown as { unref?: () => void }
       clock.unref?.()
-      const offline = subscribeOnline(() =>
-        this.#notify({ reason: 'online', gapMs: 0 }),
-      )
+      // An online hook may run immediately and add another listener.
+      let offline: (() => void) | null
       this.#stop = () => {
+        this.#stop = undefined
         clearInterval(timer)
         offline?.()
-        this.#stop = undefined
       }
+      offline = subscribeOnline.call(this.#opts, () =>
+        this.#notify({ reason: 'online', gapMs: 0 }),
+      )
     }
     return () => {
       this.#listeners.delete(listener)

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 /** The past, page by page, held next to an exchange that knows all of it. */
 import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test'
-import { pagesBack } from '../core/pages'
+import { chronological, pagesBack } from '../core/pages'
 import type { PagesBack } from '../core/pages'
 import type { Page } from '../format'
 
@@ -55,6 +55,24 @@ beforeEach(() => {
 afterEach(() => void jest.useRealTimers())
 
 describe('pages of the past', () => {
+  it('keep ties in arrival order when the newest rows come first', () => {
+    for (const times of [
+      [7, 6, 5, 4, 3],
+      [7, 6, 5, 5, 4, 3],
+      [5, 4, 4, 6, 3],
+      [5, 3, 4, 3],
+      [3, 4, 5, 6],
+      [6, 7],
+      [],
+    ]) {
+      const rows = times.map((ts, at) => ({ ts, at }))
+      const expected = rows
+        .filter(({ ts }) => ts < 6)
+        .sort((a, b) => a.ts - b.ts)
+      expect(chronological(rows, 6)).toEqual(expected)
+    }
+  })
+
   it('are asked for at the same time', async () => {
     for (const until of [undefined, MIDDAY - 7 * MINUTE]) {
       const { pages, rounds, asked } = exchange(all(5_000))

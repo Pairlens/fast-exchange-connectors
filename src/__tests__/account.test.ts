@@ -484,12 +484,10 @@ describe('an answer that got lost', () => {
   ) {
     const net = new FakeNet().answer('/order', ...order)
     const deps: AccountDeps = {
-      name: 'Pretend',
       file: pretendAccount(more),
       key: { word: 'secret' },
       where: { region: null, paper: false, broker: null },
       mode: 'live',
-      kinds: ['spot', 'perp'],
       sign: async ({ to }) => ({ to }),
       ask: async (ask) => {
         if (ask.to === '/place') {
@@ -501,14 +499,17 @@ describe('an answer that got lost', () => {
         const answer = await net.network.fetch(ask.to, {})
         return ask.read(await answer.json())
       },
-      trouble: (kind, message, more) =>
-        new ExchangeError(kind, 'pretend', message, more),
-      broken: (error) => asExchangeError(error, 'pretend', 'Gone'),
-      unreadable: (cause) =>
-        new ExchangeError('unreadable', 'pretend', 'What is this', { cause }),
-      refusal: () => null,
-      named: async () => [A],
-      find: async () => A,
+      host: {
+        kinds: ['spot', 'perp'],
+        trouble: (kind, message, more) =>
+          new ExchangeError(kind, 'pretend', message, more),
+        broken: (error) => asExchangeError(error, 'pretend', 'Gone'),
+        unreadable: (cause) =>
+          new ExchangeError('unreadable', 'pretend', 'What is this', { cause }),
+        named: async () => [A],
+        find: async () => A,
+        file: pretend(),
+      },
       book: async () => ({ bids: [], asks: [], ts: 0 }),
       pool: () => {
         throw new Error('Nobody listens')
@@ -1114,6 +1115,25 @@ describe('listening to an account', () => {
     expect(marketsById([B], first).has('alternate')).toBe(false)
   })
 
+  it('reports a failed market lookup before starting the order stream', async () => {
+    const { net, account } = start()
+    net.answer('/markets', () => {
+      throw new TypeError('fetch failed')
+    })
+    const states: Array<unknown> = []
+    const stop = account.watchOrders(
+      () => {},
+      (state) => states.push(state),
+    )
+    await until(() => states.length > 1)
+    stop()
+    expect(states).toMatchObject([
+      { is: 'starting' },
+      { is: 'waiting', since: 0, error: { kind: 'network' } },
+    ])
+    expect(net.sockets).toHaveLength(0)
+  })
+
   it('asks for the list where the exchange does not send one', async () => {
     const all = start({ streamsOpenOrders: undefined })
     all.net.answer('/open', [order])
@@ -1337,6 +1357,18 @@ describe('asking for orders', () => {
     filled: '0',
     state: 'open',
     ...more,
+  })
+
+  it('asks for markets only when there are orders to show', async () => {
+    const { net, account } = start()
+    net.answer('/open', [], [row('1')]).answer('/past', [row('2')])
+    expect(await account.openOrders()).toEqual([])
+    // Nothing closed in this answer, so there is no history to look up.
+    expect(await account.pastOrders()).toEqual([])
+    expect(net.asked.some((url) => url.includes('/markets'))).toBe(false)
+
+    expect((await account.openOrders())[0].market.id).toBe(A.id)
+    expect(net.asked.filter((url) => url.includes('/markets'))).toHaveLength(1)
   })
 
   it('puts the rows of one order together', async () => {

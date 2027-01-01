@@ -161,9 +161,13 @@ const bookNews = (raw: BinanceBookNews): BookNews => ({
 /** One of the rules a market has for its orders. */
 export const rule = (
   filters: Array<BinanceFilter>,
-  ...names: Array<string>
-): Record<string, string | undefined> =>
-  filters.find(({ filterType }) => names.includes(filterType)) ?? {}
+  name: string,
+  other = name,
+): Record<string, string | undefined> => {
+  for (const filter of filters)
+    if (filter.filterType === name || filter.filterType === other) return filter
+  return {}
+}
 
 export const TIMEFRAMES: ExchangeFile['timeframes'] = {
   '1m': '1m',

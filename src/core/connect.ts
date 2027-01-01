@@ -74,8 +74,8 @@ export const openAccount: OpenAccount = (
   { key: given, region },
   onClose,
 ) => {
-  const { file, network, where, kinds, ask, onError } = host
-  const { trouble, broken, unreadable } = host
+  const { file, network, where, ask } = host
+  const { trouble, unreadable } = host
   const checked = (one: Key): Key => {
     const missing = rules.keyFields.find((field) => !one[field])
     const wrong = missing
@@ -151,25 +151,16 @@ export const openAccount: OpenAccount = (
       throw trouble('refused', `${file.name} takes no paper order from here`)
     }
     return createAccount({
-      name: file.name,
+      host,
       file: of,
       key,
       where: home,
       mode,
-      kinds,
       ask: asks,
-      refusal: (answer) => file.refusal?.(200, answer) ?? null,
       sign,
-      trouble,
-      broken,
-      unreadable,
-      named: host.named,
-      isAskedEach: file.outcomes !== undefined,
-      find: host.find,
       book: async (of, levels = 1) =>
         fullBook(await ask({ ...file.book(of), urgent: true }), of, levels),
       pool: host.poolIn(own, home, { ask: asks, sign, signIn }),
-      onError,
       onClose: end,
     })
   }
@@ -182,6 +173,7 @@ export const openAccount: OpenAccount = (
     return open(ofKind(isOther))
 
   return createLater({
+    host,
     mode,
     open: async () => {
       if (isLater) {
@@ -213,9 +205,6 @@ export const openAccount: OpenAccount = (
       }
       return open(of)
     },
-    closed: () => trouble('closed', 'This account was closed'),
-    onError,
-    odd: (cause) => trouble('refused', `${file.name} was not asked`, { cause }),
     onClose: end,
   })
 }

@@ -205,16 +205,13 @@ export function signIn(key: Key, at: number): string {
 
 // Orders
 
-const STATES: Record<string, OrderState> = {
-  live: 'open',
-  partially_filled: 'open',
+// Live and partially filled orders both stay open.
+const STATES: Partial<Record<string, OrderState>> = {
   filled: 'filled',
   canceled: 'cancelled',
   mmp_canceled: 'cancelled',
 }
 
-/** Came from one order that waited: a trigger, a stop or target, a trail. */
-const FROM_ONE = new Set(['6', '7', '25'])
 /** Somebody cancelled it, which needs no explaining. */
 const BY_USER = '1'
 
@@ -227,7 +224,11 @@ const forMoney = (money: string, price: string): string =>
 function order(raw: OkxOrder): OrderNews {
   const { algoId, source = '', ordType, avgPx } = raw
   const state = STATES[raw.state] ?? 'open'
-  const from = algoId && FROM_ONE.has(source) ? algoId : null
+  // A trigger, a stop or target, or a trailing order can give rise to this one.
+  const from =
+    algoId && (source === '6' || source === '7' || source === '25')
+      ? algoId
+      : null
   const isMarket = ordType === 'market' || ordType === 'optimal_limit_ioc'
   const filled = plain(raw.accFillSz)
   return {
@@ -369,7 +370,7 @@ export function refusal(_: number, answer: any): Refusal | null {
   // An answer about a list says 1 or 2 and has the reason next to the order.
   const code: string = first?.sCode || answer.code
   if (code === '0') return null
-  const said: string | undefined = first?.sMsg || answer.msg || undefined
+  let said: string | undefined = first?.sMsg || answer.msg || undefined
   if (code === '51001') return { kind: 'unlisted', said }
   // One number for two things.
   if (
@@ -382,35 +383,25 @@ export function refusal(_: number, answer: any): Refusal | null {
   if (IN_TROUBLE.has(code)) return { kind: 'network', said }
   if (ABOUT_KEY.has(code)) return { kind: 'key', said: `${said} (${code})` }
   if (code === '50102') {
-    return { kind: 'refused', said: `${said} The clock of this device is off` }
+    said = `${said} The clock of this device is off`
   }
   // A key has a list of coins and one of markets, and starts with neither full.
-  if (code === '50123') {
-    return {
-      kind: 'refused',
-      said: 'This API key may not trade this coin. On OKX, edit the key and add the coin to its list',
-    }
-  }
-  if (code === '50124') {
-    return {
-      kind: 'refused',
-      said: 'This API key may not trade this kind of market. On OKX, edit the key and tick it under Markets. X-Perps, the futures of European accounts, are under "Expiry" there. A demo key may not offer them',
-    }
+  else if (code === '50123') {
+    said =
+      'This API key may not trade this coin. On OKX, edit the key and add the coin to its list'
+  } else if (code === '50124') {
+    said =
+      'This API key may not trade this kind of market. On OKX, edit the key and tick it under Markets. X-Perps, the futures of European accounts, are under "Expiry" there. A demo key may not offer them'
   }
   // An account in its spot mode takes no futures.
-  if (code === '51010') {
+  else if (code === '51010') {
     const words = said?.replace(/\.$/, '')
-    return {
-      kind: 'refused',
-      said: `${words}. The mode is a setting on OKX itself, and futures need "Futures mode"`,
-    }
+    said = `${words}. The mode is a setting on OKX itself, and futures need "Futures mode"`
   }
   // It wants to hear whether an order is for the long or for the short one.
-  if (code === '51000' && said?.includes('posSide')) {
-    return {
-      kind: 'refused',
-      said: 'This account holds a long and a short of the same contract apart. The position mode is a setting on OKX itself, and orders from here need "One-way mode"',
-    }
+  else if (code === '51000' && said?.includes('posSide')) {
+    said =
+      'This account holds a long and a short of the same contract apart. The position mode is a setting on OKX itself, and orders from here need "One-way mode"'
   }
   return { kind: 'refused', said }
 }
@@ -605,13 +596,13 @@ export const okxAccount: AccountFile<ApiKey | 'passphrase', 'code'> = {
     read: balances,
   }),
   positions: () =>
-    ask('/account/positions', 4, (data: Array<OkxPosition>) =>
-      data
-        .filter(
-          ({ instType, pos }) => PERPS.includes(instType) && Number(pos) !== 0,
-        )
-        .map(position),
-    ),
+    ask('/account/positions', 4, (data: Array<OkxPosition>) => {
+      const all = []
+      for (const row of data)
+        if (PERPS.includes(row.instType) && Number(row.pos) !== 0)
+          all.push(position(row))
+      return all
+    }),
   // Whether a position has money of its own is said by each order there.
   onlyCross: true,
   leverage: ({ id }) =>

@@ -336,6 +336,8 @@ function waitOf(header: string | null): number | undefined {
   return Number.isNaN(moment) ? undefined : Math.max(0, moment - Date.now())
 }
 
+function done() {}
+
 /**
  * Lets what only reads go out one after the other, for an exchange whose
  * signatures count up: of two that leave together the second may arrive first,
@@ -343,7 +345,7 @@ function waitOf(header: string | null): number | undefined {
  */
 export function inTurn(ask: Asker): Asker {
   const orders = new Set<Promise<unknown>>()
-  let reads: Promise<unknown> = Promise.resolve()
+  let reads: Promise<void> = Promise.resolve()
   return <T>(question: Ask<T>, sign?: Signer): Promise<T> => {
     if (!sign) return ask(question)
     if (question.urgent) {
@@ -356,9 +358,9 @@ export function inTurn(ask: Asker): Asker {
       return order
     }
     const read = reads
-      .then(() => Promise.all(orders))
+      .then(() => (orders.size ? Promise.all(orders) : undefined))
       .then(() => ask(question, sign))
-    reads = read.catch(() => {})
+    reads = read.then(done, done)
     return read
   }
 }

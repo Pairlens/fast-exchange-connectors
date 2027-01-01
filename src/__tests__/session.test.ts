@@ -109,6 +109,31 @@ function candleSpec(log: Array<string>, key: string) {
 }
 
 describe('SocketSession — subscriptions', () => {
+  it('can be restarted and destroyed before the first subscription', () => {
+    let listeners = 0
+    const { session, connectAttempts } = makeSession({
+      wakeSource: {
+        subscribe() {
+          listeners++
+          return () => {
+            listeners--
+          }
+        },
+      },
+    })
+    expect(listeners).toBe(1)
+    session.send('early')
+    session.notePong()
+    session.restart()
+    expect(session.isOpen).toBe(false)
+    expect(session.isReady).toBe(false)
+    expect(session.heardAt).toBe(0)
+    session.destroy()
+    session.destroy()
+    expect(listeners).toBe(0)
+    expect(connectAttempts()).toBe(0)
+  })
+
   it('sends the wire subscribe once per key and unsubscribes after the last release', async () => {
     const log: Array<string> = []
     const { session } = makeSession()
@@ -138,6 +163,114 @@ describe('SocketSession — subscriptions', () => {
     expect(log).toContain('unsub:BTC')
 
     session.destroy()
+  })
+
+  it('releases a callback when subscribe throws before returning a disposer', () => {
+    const { session } = makeSession()
+    const seen: Array<unknown> = []
+    const spec = {
+      state: 'old',
+      subscribe: () => {
+        throw new Error('failed')
+      },
+      unsubscribe: () => {},
+    }
+    try {
+      expect(() =>
+        session.acquire('BTC', spec, () => seen.push('leaked')),
+      ).toThrow('failed')
+      session.emit('BTC', 1)
+      expect(seen).toEqual([])
+      expect(session.getState('BTC')).toBeUndefined()
+      const stop = session.acquire(
+        'BTC',
+        { ...spec, state: 'new', subscribe: () => {} },
+        (value) => seen.push(value),
+      )
+      expect(session.getState('BTC')).toBe('new')
+      session.emit('BTC', 2)
+      stop()
+      expect(seen).toEqual([2])
+    } finally {
+      session.destroy()
+    }
+  })
+
+  it('keeps a nested registration when the first subscribe throws', () => {
+    const { session } = makeSession()
+    const seen: Array<unknown> = []
+    let leave: () => void = () => {}
+    try {
+      const spec = {
+        state: 'first',
+        subscribe() {
+          leave = session.acquire('BTC', candleSpec([], 'other'), (value) =>
+            seen.push(value),
+          )
+          throw new Error('failed')
+        },
+        unsubscribe() {},
+      }
+      expect(() =>
+        session.acquire('BTC', spec, () => seen.push('leaked')),
+      ).toThrow('failed')
+      expect(session.getState('BTC')).toBe('first')
+      session.emit('BTC', 1)
+      leave()
+      session.emit('BTC', 2)
+      expect(seen).toEqual([1])
+      expect(session.getState('BTC')).toBeUndefined()
+    } finally {
+      session.destroy()
+    }
+  })
+
+  it('restores only keys still registered from before the socket opened', async () => {
+    const log: Array<string> = []
+    const { session } = makeSession()
+    try {
+      const btc = candleSpec(log, 'BTC')
+      const leave = session.acquire(
+        'BTC',
+        {
+          ...btc,
+          revive() {
+            leave()
+            session.acquire('ETH', candleSpec(log, 'ETH'), () => {})
+          },
+        },
+        () => {},
+      )
+      log.length = 0
+      await waitFor(() => session.isReady)
+      expect(log).toEqual(['unsub:BTC', 'sub:ETH'])
+    } finally {
+      session.destroy()
+    }
+  })
+
+  it('still idles after the last unsubscribe throws', async () => {
+    const { session, sockets } = makeSession({ gracePeriodMs: 0 })
+    try {
+      const leave = session.acquire(
+        'BTC',
+        {
+          ...candleSpec([], 'BTC'),
+          unsubscribe() {
+            throw new Error('failed')
+          },
+        },
+        () => {},
+      )
+      await waitFor(() => session.isReady)
+      expect(leave).toThrow('failed')
+      expect(session.getState('BTC')).toBeUndefined()
+      leave()
+      await waitFor(() => sockets[0].closed)
+      expect(sockets[0].closed).toBe(true)
+    } finally {
+      session.destroy()
+    }
   })
 
   it('hears an inline answer and releases repeated registrations independently', async () => {

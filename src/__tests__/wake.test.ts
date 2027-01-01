@@ -19,6 +19,30 @@ function fakeClock(start = 1_000_000) {
 }
 
 describe('WakeMonitor', () => {
+  it('shares one timer when an online event adds a listener during setup', () => {
+    let starts = 0
+    let stops = 0
+    let second: (() => void) | undefined
+    const options = {
+      subscribeOnline(handler: () => void) {
+        expect(this).toBe(options)
+        if (++starts === 1) handler()
+        return () => {
+          stops++
+        }
+      },
+    }
+    const monitor = new WakeMonitor(options)
+    const first = monitor.subscribe(() => {
+      second = monitor.subscribe(() => {})
+    })
+    expect(starts).toBe(1)
+    first()
+    expect(stops).toBe(0)
+    second!()
+    expect(stops).toBe(1)
+  })
+
   it('reports a resume when the clock jumps past the threshold', async () => {
     const clock = fakeClock()
     const seen: Array<WakeEvent> = []

@@ -30,7 +30,7 @@ const MAX_LIVENESS_CHECK_MS = 10_000
 
 // A change to the wall clock must not affect a round trip measurement.
 function monotonicNow(): number {
-  return typeof performance !== 'undefined' ? performance.now() : Date.now()
+  return globalThis.performance?.now() ?? Date.now()
 }
 
 export type SocketSessionOptions = {
@@ -85,100 +85,131 @@ export type SocketSessionOptions = {
   wakeSource?: WakeSource | null
 }
 
-export function createSocket(
-  opts: SocketSessionOptions,
-  wanted: () => boolean,
-  restore: () => void,
-) {
-  let socket: SocketConnection | undefined
-  let ready = false
-  let connecting = false
-  let destroyed = false
-  let attempt = 0
-  let generation = 0
-  let lastInbound = 0
-  let sent = 0
-  let pingTimer: ReturnType<typeof setInterval> | undefined
-  let watch: ReturnType<typeof setInterval> | undefined
-  let stable: ReturnType<typeof setTimeout> | undefined
-  let disconnect: ReturnType<typeof setTimeout> | undefined
-  let retry: ReturnType<typeof setTimeout> | undefined
-  let abandon: (() => void) | undefined
+/** Both a pool and a standalone session own the subscriptions and login. */
+type Events = {
+  login?: (socket: Socket) => Promise<void> | undefined
+  cancel: () => void
+  wanted: () => boolean
+  restore: () => void
+  delay: (attempt: number) => number
+  onError: (e: unknown) => void
+  onLatency?: SocketSessionOptions['onLatencySample']
+  retry: (ms: number, n: number) => void
+  silenceMs?: SocketSessionOptions['livenessTimeoutMs']
+  wake?: SocketSessionOptions['wakeSource']
+  grace?: SocketSessionOptions['gracePeriodMs']
+  stable?: SocketSessionOptions['stableResetMs']
+}
+type Transport = Pick<
+  SocketSessionOptions,
+  'connect' | 'url' | 'onMessage' | 'ping'
+>
+
+/** Equal jitter spreads clients that lost the same endpoint at once. */
+export function retryDelay(
+  attempt: number,
+  base = DEFAULT_BASE_BACKOFF_MS,
+  maximum = DEFAULT_MAX_BACKOFF_MS,
+  powers = DEFAULT_MAX_BACKOFF_EXPONENT,
+  random = Math.random,
+): number {
+  const half = Math.min(base * 2 ** Math.min(attempt, powers), maximum) / 2
+  return half + random() * half
+}
+
+export class Socket {
+  #socket: SocketConnection | undefined
+  ready = false
+  #connecting = false
+  #destroyed = false
+  #attempt = 0
+  #generation = 0
+  since = 0
+  #sent = 0
+  readonly #timers: Array<ReturnType<typeof setTimeout>> = []
+  #disconnect: ReturnType<typeof setTimeout> | undefined
+  #retry: ReturnType<typeof setTimeout> | undefined
+
+  readonly #source: Transport & Events
+  readonly #releaseWake: (() => void) | undefined
+
+  constructor(source: Transport & Events) {
+    this.#source = source
+    this.#releaseWake = this.#source.wake?.subscribe(() => {
+      if (!this.#wanted()) return
+      // A sleeping computer may have missed both its retry and a dropped socket.
+      this.#attempt = 0
+      this.#cancelTimers()
+      if (this.#socket) this.reset()
+      else this.#reconnect()
+    })
+  }
 
   // A socket that closed itself must not be closed a second time. Either
   // way, an old frame, login or close must never reach the next connection.
-  function retire(close: boolean): void {
-    const old = socket
-    socket = undefined
-    ready = false
-    generation++
-    sent = 0
-    clearInterval(pingTimer)
-    clearInterval(watch)
-    clearTimeout(stable)
-    pingTimer = watch = stable = undefined
-    abandon?.()
+  #retire(close: boolean): void {
+    const old = this.#socket
+    this.#socket = undefined
+    this.ready = false
+    this.#generation++
+    this.#sent = 0
+    // Intervals and timeouts share their handles. Retire both with the socket.
+    for (const timer of this.#timers) clearTimeout(timer)
+    this.#timers.length = 0
+    this.#source.cancel()
     if (close) old?.close()
   }
 
-  function cancelRetry(): void {
-    clearTimeout(retry)
-    retry = undefined
+  #cancelTimers(): void {
+    clearTimeout(this.#disconnect)
+    this.#disconnect = undefined
+    clearTimeout(this.#retry)
+    this.#retry = undefined
   }
 
-  function reconnect(): void {
-    if (destroyed || retry !== undefined || !wanted()) return
-    const base = opts.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS
-    const exponent = Math.min(
-      attempt,
-      opts.maxBackoffExponent ?? DEFAULT_MAX_BACKOFF_EXPONENT,
-    )
-    const cap = Math.min(
-      base * 2 ** exponent,
-      opts.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS,
-    )
-    // Equal jitter spreads clients that lost the same endpoint at once.
-    const ms = cap / 2 + (opts.random ?? Math.random)() * (cap / 2)
-    retry = setTimeout(() => {
-      retry = undefined
-      void ensure()
+  #wanted() {
+    return !this.#destroyed && this.#source.wanted()
+  }
+
+  #reconnect(): void {
+    if (this.#retry !== undefined || !this.#wanted()) return
+    const ms = this.#source.delay(this.#attempt)
+    this.#retry = setTimeout(() => {
+      this.#retry = undefined
+      void this.start()
     }, ms)
-    const tried = attempt++
-    opts.onReconnectScheduled?.(ms, tried)
+    this.#source.retry(ms, this.#attempt++)
   }
 
-  function restart(): void {
-    if (destroyed) return
-    retire(true)
-    reconnect()
+  reset(close = true): void {
+    if (this.#destroyed) return
+    this.#retire(close)
+    this.#reconnect()
   }
 
-  const releaseWake = opts.wakeSource?.subscribe(() => {
-    if (destroyed || !wanted()) return
-    // A sleeping computer may have missed both its retry and a dropped socket.
-    attempt = 0
-    cancelRetry()
-    if (socket) restart()
-    else reconnect()
-  })
-
-  function monitor(): void {
-    stable = setTimeout(() => {
-      attempt = 0
-    }, opts.stableResetMs ?? DEFAULT_STABLE_RESET_MS)
-    const { ping } = opts
-    const every = ping?.intervalMs
-    const interval = typeof every === 'function' ? every() : (every ?? 0)
+  #monitor(source: Transport & Events): void {
+    // Before the first retry there is no backoff to reset.
+    if (this.#attempt)
+      this.#timers.push(
+        setTimeout(() => {
+          this.#attempt = 0
+        }, source.stable ?? DEFAULT_STABLE_RESET_MS),
+      )
+    const { ping } = source
+    const every = ping?.intervalMs ?? 0
+    const interval = typeof every === 'function' ? every() : every
     if (ping) {
-      pingTimer = setInterval(() => {
-        if (!socket) return
-        sent = monotonicNow()
-        socket.send(ping.frame())
-      }, interval)
+      this.#timers.push(
+        setInterval(() => {
+          if (!this.#socket) return
+          this.#sent = monotonicNow()
+          this.#socket.send(ping.frame())
+        }, interval),
+      )
     }
     // Silence only means a half-open connection where there is a heartbeat.
     const limit =
-      opts.livenessTimeoutMs ??
+      source.silenceMs ??
       (ping
         ? Math.max(
             interval * LIVENESS_PING_MULTIPLIER,
@@ -186,115 +217,91 @@ export function createSocket(
           )
         : 0)
     if (limit <= 0) return
-    lastInbound = Date.now()
+    this.since = Date.now()
     const check = Math.min(
       Math.max(limit / LIVENESS_CHECK_DIVISOR, MIN_LIVENESS_CHECK_MS),
       MAX_LIVENESS_CHECK_MS,
       limit,
     )
-    watch = setInterval(() => {
-      if (socket && Date.now() - lastInbound > limit) restart()
-    }, check)
+    this.#timers.push(
+      setInterval(() => {
+        if (this.#socket && Date.now() - this.since > limit) this.reset()
+      }, check),
+    )
   }
 
-  async function ensure(): Promise<void> {
-    if (socket || connecting || destroyed || !wanted()) return
-    connecting = true
+  async start(): Promise<void> {
+    if (this.#socket || this.#connecting || !this.#wanted()) return
+    this.#connecting = true
     // A new request can bring the next attempt forward. Its own disconnect
     // must be able to schedule another retry, even before the old timer ran.
-    cancelRetry()
-    clearTimeout(disconnect)
-    disconnect = undefined
-    const id = ++generation
+    this.#cancelTimers()
+    const id = ++this.#generation
+    const source = this.#source
     try {
-      const url = await opts.url()
-      if (id !== generation) return
-      const opened = await opts.connect(url, {
-        onMessage(data) {
-          if (id !== generation) return
-          lastInbound = Date.now()
-          opts.onMessage(data)
+      const url = await source.url()
+      if (id !== this.#generation) return
+      const opened = await source.connect(url, {
+        onMessage: (data) => {
+          if (id !== this.#generation) return
+          this.since = Date.now()
+          source.onMessage(data)
         },
         onOpen: () => {},
-        onClose() {
-          if (id !== generation) return
-          retire(false)
-          reconnect()
+        onClose: () => {
+          if (id !== this.#generation) return
+          this.reset(false)
         },
         onError: () => {},
       })
-      if (id !== generation) {
+      if (id !== this.#generation) {
         opened.close()
         return
       }
 
-      socket = opened
-      monitor()
-      opts.onOpen?.()
-      if (id !== generation) return
-      if (opts.authenticate) {
-        // A restart while a login is pending must free the connect gate
-        // immediately, even when the exchange never answers that login.
-        const gone = new Promise<void>((resolve) => {
-          abandon = resolve
-        })
-        try {
-          await Promise.race([opts.authenticate(), gone])
-        } finally {
-          abandon = undefined
-        }
-        if (id !== generation) return
-      }
-      ready = true
-      restore()
+      this.#socket = opened
+      this.#monitor(source)
+      const login = source.login?.(this)
+      if (login) await login
+      if (id !== this.#generation) return
+      this.ready = true
+      source.restore()
     } catch (error) {
-      if (id === generation) retire(true)
-      if (!destroyed) opts.onConnectError?.(error)
+      if (id === this.#generation) this.#retire(true)
+      if (!this.#destroyed) source.onError(error)
     } finally {
-      connecting = false
+      this.#connecting = false
       // A retry that fell during an outstanding connect or login could
       // not run. Rearm it now the gate is open again.
-      if (!socket) reconnect()
+      if (!this.#socket) this.#reconnect()
     }
   }
 
-  return {
-    ensure,
-    idle() {
-      if (wanted()) return
-      cancelRetry()
-      clearTimeout(disconnect)
-      disconnect = setTimeout(() => {
-        disconnect = undefined
-        if (!wanted()) retire(true)
-      }, opts.gracePeriodMs ?? DEFAULT_GRACE_PERIOD_MS)
-    },
-    restart,
-    send(data: string) {
-      socket?.send(data)
-    },
-    get isOpen() {
-      return !!socket
-    },
-    get isReady() {
-      return ready
-    },
-    get heardAt() {
-      return lastInbound
-    },
-    notePong() {
-      if (sent === 0) return
-      const ms = monotonicNow() - sent
-      sent = 0
-      if (ms >= 0) opts.onLatencySample?.(ms)
-    },
-    destroy() {
-      if (destroyed) return
-      destroyed = true
-      releaseWake?.()
-      clearTimeout(disconnect)
-      cancelRetry()
-      retire(true)
-    },
+  idle() {
+    if (this.#source.wanted()) return
+    this.#cancelTimers()
+    this.#disconnect = setTimeout(() => {
+      this.#disconnect = undefined
+      if (!this.#source.wanted()) this.#retire(true)
+    }, this.#source.grace ?? DEFAULT_GRACE_PERIOD_MS)
+  }
+  send(data: string) {
+    this.#socket?.send(data)
+  }
+  get open() {
+    return !!this.#socket
+  }
+  pong() {
+    if (this.#sent === 0) return
+    const ms = monotonicNow() - this.#sent
+    this.#sent = 0
+    if (ms >= 0) this.#source.onLatency?.(ms)
+  }
+  close() {
+    if (this.#destroyed) return
+    this.#destroyed = true
+    this.#releaseWake?.()
+    this.#cancelTimers()
+    this.#retire(true)
   }
 }

@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: MIT
 /** One order out of the pieces an exchange tells it in. */
 import { afterEach, describe, expect, it } from 'bun:test'
-import { addNews, fillsOf, OrderKeeper } from '../core/order-keeper'
+import {
+  addNews,
+  fillsOf,
+  joinNews,
+  OrderKeeper,
+  wholeOrder,
+} from '../core/order-keeper'
 import { market, until, wait } from './pretend'
 import type { Fill, OrderNews, OrderOut } from '../format'
 import type { OrderKeeperOptions } from '../core/order-keeper'
@@ -89,6 +95,53 @@ function start(
 }
 
 describe('an order', () => {
+  it('distinguishes a complete fill from a fraction still open', () => {
+    const contract = { ...A, contractSize: 0.01 }
+    const size = '1000000000000.0000000000000001'
+    const filled = '10000000000.000000000000000001'
+    for (const amount of [size, size + '0']) {
+      expect(
+        wholeOrder(news({ size, filled: amount }), contract, null),
+      ).toMatchObject({
+        size: filled,
+        filled,
+        state: 'filled',
+      })
+    }
+    expect(
+      wholeOrder(news({ size, filled: '1000000000000' }), contract, null),
+    ).toMatchObject({
+      size: filled,
+      filled: '10000000000',
+      state: 'open',
+    })
+    expect(
+      wholeOrder(news({ size: '0', filled: size }), contract, null),
+    ).toMatchObject({
+      size: filled,
+      filled,
+      state: 'open',
+    })
+  })
+
+  it('links numbers only on the same market without changing the source orders', () => {
+    const original = Object.freeze(news({ id: 'a', nowId: 'b', ownId: 'mine' }))
+    const next = Object.freeze(news({ id: 'b', filled: '1', updatedAt: 200 }))
+    const other = Object.freeze(news({ id: 'b', marketId: 'BUSD' }))
+    const orders = joinNews([original, other, next])
+    expect(orders).toHaveLength(2)
+    expect(orders[0]).toMatchObject({
+      id: 'a',
+      ownId: 'mine',
+      nowId: 'b',
+      filled: '1',
+    })
+    expect(orders[1]).toEqual(other)
+    expect(next.id).toBe('b')
+    expect(next.nowId).toBeUndefined()
+    expect(original.filled).toBe('0')
+  })
+
   it('owns its first update even when there was no earlier order to merge', () => {
     const { keeper: at, heard } = start()
     const first = Object.freeze(news({ ownId: 'client', updatedAt: undefined }))

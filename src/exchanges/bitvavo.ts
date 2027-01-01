@@ -102,8 +102,7 @@ const market = (raw: Listed): Market => ({
   contractSize: 1,
 })
 
-function sinceYesterday(raw: Day): Partial<Ticker> {
-  const last = above0(raw.last)
+function sinceYesterday(raw: Day, last = above0(raw.last)): Partial<Ticker> {
   const open = above0(raw.open)
   return {
     high24h: above0(raw.high),
@@ -116,13 +115,12 @@ function sinceYesterday(raw: Day): Partial<Ticker> {
 
 function day(raw: Day): Partial<Ticker> {
   const last = above0(raw.last)
-  return {
-    ...sinceYesterday(raw),
-    ...(last === null ? {} : { last }),
-    bid: above0(raw.bid),
-    ask: above0(raw.ask),
-    ts: raw.timestamp,
-  }
+  const price = sinceYesterday(raw, last)
+  if (last !== null) price.last = last
+  price.bid = above0(raw.bid)
+  price.ask = above0(raw.ask)
+  price.ts = raw.timestamp
+  return price
 }
 
 const trade = (raw: RawTrade): Trade => ({
@@ -146,7 +144,7 @@ type Channel = 'book' | 'candles' | 'ticker' | 'ticker24h' | 'trades'
 type Wanted = { name: Channel; market: string; interval?: string }
 
 const topicOf = ({ name, market: id, interval }: Wanted): string =>
-  [name, ...(interval ? [interval] : []), id].join(':')
+  interval ? `${name}:${interval}:${id}` : `${name}:${id}`
 
 const hear = (name: Channel, id: string, interval?: string) => {
   const ask: Wanted = { name, market: id, interval }
@@ -179,9 +177,10 @@ function bookNews(frame: Frame, notes: Map<string, unknown>): Array<News> {
   const place = `count of ${frame.market}`
   const before = notes.get(place)
   notes.set(place, seq)
+  news.after = seq - 1
   return typeof before === 'number' && seq <= before
     ? [{ lost: 'It began to count its changes anew' }]
-    : [{ on, book: { ...news, after: seq - 1 } }]
+    : [{ on, book: news }]
 }
 
 function news(frame: Frame, notes: Map<string, unknown>): Array<News> {
@@ -199,11 +198,10 @@ function news(frame: Frame, notes: Map<string, unknown>): Array<News> {
     // Only what changed, and at once.
     case 'ticker': {
       const { lastPrice, bestBid, bestAsk } = frame
-      const ticker: Partial<Ticker> = {
-        ...(lastPrice ? { last: Number(lastPrice) } : {}),
-        ...(bestBid ? { bid: Number(bestBid) } : {}),
-        ...(bestAsk ? { ask: Number(bestAsk) } : {}),
-      }
+      const ticker: Partial<Ticker> = {}
+      if (lastPrice) ticker.last = Number(lastPrice)
+      if (bestBid) ticker.bid = Number(bestBid)
+      if (bestAsk) ticker.ask = Number(bestAsk)
       return [{ on: `ticker:${id}`, ticker }]
     }
     case 'trade':

@@ -2,15 +2,21 @@
 // SPDX-License-Identifier: MIT
 
 import { expect, it, spyOn } from 'bun:test'
+import { createHmac } from 'node:crypto'
 import { hmac } from '@noble/hashes/hmac.js'
 import { createExchange } from '../core/exchange'
 import {
   base64,
   base64url,
+  bytesOf,
   forgetKey,
   hex,
   hmacSha256,
   signSha256,
+  signSha256Url,
+  signSha384,
+  signSha512,
+  signSha512Bytes,
 } from '../core/hmac'
 import { FakeNet, pretend, pretendAccount } from './pretend'
 import type { Balance } from '../types'
@@ -61,6 +67,45 @@ it('signs each message exactly as a fresh key would, including after a change of
   )
 })
 
+it('keeps the digest and the spelling of a shared secret separate', () => {
+  const key = { secret: 'ZmVlZC1rZXk=' }
+  const text = 'message with €'
+  const bytes = bytesOf(text)
+  const plain = bytesOf(key.secret)
+  const decoded = Buffer.from(key.secret, 'base64')
+  const expected = (hash: string, value: Uint8Array) =>
+    createHmac(hash, value).update(text).digest('hex')
+  const prepare = spyOn(hmac, 'create')
+  try {
+    for (let pass = 0; pass < 2; pass++) {
+      expect(hex(signSha256(key, text))).toBe(expected('sha256', plain))
+      expect(hex(signSha384(key, text))).toBe(expected('sha384', plain))
+      expect(hex(signSha384(key, text))).toBe(expected('sha384', plain))
+      expect(hex(signSha512(key, text))).toBe(expected('sha512', plain))
+      expect(hex(signSha512Bytes(key, bytes))).toBe(expected('sha512', decoded))
+      expect(hex(signSha512(key, text))).toBe(expected('sha512', plain))
+      expect(hex(signSha256Url(key, text))).toBe(expected('sha256', decoded))
+    }
+    expect(prepare).toHaveBeenCalledTimes(12)
+    for (const [, secret] of prepare.mock.calls) {
+      expect(secret.every((byte) => byte === 0)).toBe(true)
+    }
+    key.secret = '-_8='
+    expect(hex(signSha256Url(key, text))).toBe(
+      expected('sha256', new Uint8Array([251, 255])),
+    )
+    key.secret = '$'
+    expect(() => signSha512Bytes(key, bytes)).toThrow()
+    expect(hex(signSha512(key, text))).toBe(expected('sha512', bytesOf('$')))
+    forgetKey(key)
+    expect(hex(signSha512(key, text))).toBe(expected('sha512', bytesOf('$')))
+    expect(prepare).toHaveBeenCalledTimes(15)
+  } finally {
+    prepare.mockRestore()
+    forgetKey(key)
+  }
+})
+
 it('retires a key even if a pending request signs after the account closes', async () => {
   const key = { secret: 'example' }
   const net = new FakeNet().answer('/money', [])
@@ -92,6 +137,29 @@ it('retires a key even if a pending request signs after the account closes', asy
   } finally {
     prepare.mockRestore()
     exchange.close()
+    forgetKey(key)
+  }
+})
+it('retires prepared keys on a change of signer, secret or owner', () => {
+  const key = { secret: 'example' }
+  const prepare = spyOn(hmac, 'create')
+  const bytes = bytesOf('another message')
+  try {
+    for (const text of ['one', 'two', 'three']) signSha512(key, text)
+    expect(prepare).toHaveBeenCalledTimes(2)
+    key.secret = 'new secret'
+    signSha512(key, 'four')
+    signSha384(key, 'five')
+    expect(prepare).toHaveBeenCalledTimes(2 + 2)
+    forgetKey(key)
+    for (const result of prepare.mock.results) {
+      expect(result.type).toBe('return')
+      if (result.type === 'return') {
+        expect(() => result.value.update(bytes)).toThrow()
+      }
+    }
+  } finally {
+    prepare.mockRestore()
     forgetKey(key)
   }
 })

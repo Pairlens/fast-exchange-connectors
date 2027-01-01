@@ -21,6 +21,7 @@ import type {
   News,
   OrderNews,
   OrderShape,
+  OrderOut,
   Refusal,
   Signature,
   SocketRule,
@@ -101,13 +102,44 @@ export const act = <T>(
 // Orders
 
 /** A purchase of so many coins at market, which it has no order for. */
-export const isMadeUp = ({
+const isMadeUp = ({
   type,
   side,
   isMoney,
-  hasTrigger,
-}: Pick<OrderShape, 'type' | 'side' | 'isMoney' | 'hasTrigger'>): boolean =>
-  type === 'market' && side === 'buy' && !isMoney && !hasTrigger
+}: Pick<OrderShape, 'type' | 'side' | 'isMoney'>): boolean =>
+  type === 'market' && side === 'buy' && !isMoney
+
+type OrderName = { id: string } | { ownId: string }
+
+export const which =
+  (by: OrderName) =>
+  ({ orderId, clientOid }: { orderId: string; clientOid: string }) =>
+    'id' in by ? orderId === by.id : clientOid === by.ownId
+
+export const numberOf = (by: OrderName): Fields =>
+  'id' in by ? { orderId: by.id } : { clientOid: by.ownId }
+
+export const cancel = (to: string, fields: Fields) => act(to, fields, () => {})
+export const placed = ({ orderId }: { orderId: string }) => ({ id: orderId })
+
+/** Add the price and instructions to the fresh fields of this request. */
+export function placeOrder(
+  path: string,
+  about: Fields,
+  out: OrderOut,
+  unified = false,
+) {
+  const atOnce = isMadeUp(out)
+  const isLimit = out.type === 'limit' || atOnce
+  const force = atOnce ? 'ioc' : out.postOnly ? 'post_only' : 'gtc'
+  about.orderType = isLimit ? 'limit' : 'market'
+  if (!unified) about.force = force
+  if (isLimit && out.price !== null) {
+    about.price = out.price
+    if (unified) about.timeInForce = force
+  }
+  return act(path, about, placed)
+}
 
 /** Farther than this from the last price no order of ours goes. */
 const FAR = 0.05
@@ -127,7 +159,7 @@ export const common = {
     market: (market) =>
       Math.min(FAR, (ownOf(market)?.band ?? FAR) * IN_ITS_BAND),
     trigger: FAR,
-    for: isMadeUp,
+    for: (order) => !order.hasTrigger && isMadeUp(order),
   },
   takesMoney: ({ type, side, hasTrigger }) =>
     type === 'market' && side === 'buy' && !hasTrigger,
@@ -139,34 +171,42 @@ export const STATES: Record<string, OrderState | undefined> = {
   cancelled: 'cancelled',
 }
 
+export function sideOf(side: string): Side {
+  return side === 'sell' ? 'sell' : 'buy'
+}
+
 /** How an order of either kind of account is told, once it was read. */
-export function order(raw: {
-  id: string
-  ownId?: string
-  marketId: string
-  side: string
-  /** What its answers call `force` or `timeInForce`. */
-  lasts?: string
-  type: string
-  price?: string
-  size: string
-  filled: string
-  averagePrice?: string
-  fee: OrderNews['fee']
-  status: string
-  why?: string
-  createdAt: string
-  updatedAt: string
-}): OrderNews {
-  const side: Side = raw.side === 'sell' ? 'sell' : 'buy'
-  const isAtMarket = raw.type === 'market' || raw.lasts === 'ioc'
-  const isMoney = raw.type === 'market' && side === 'buy'
+export function order(
+  common: {
+    orderId: string
+    clientOid: string
+    orderType: string
+    side: string
+  },
+  raw: {
+    marketId: string
+    /** What its answers call `force` or `timeInForce`. */
+    lasts?: string
+    price?: string
+    size: string
+    filled: string
+    averagePrice?: string
+    fee: OrderNews['fee']
+    status: string
+    why?: string
+    createdAt: string
+    updatedAt: string
+  },
+): OrderNews {
+  const side = sideOf(common.side)
+  const isAtMarket = common.orderType === 'market' || raw.lasts === 'ioc'
+  const isMoney = common.orderType === 'market' && side === 'buy'
   const filled = plain(raw.filled || '0')
   const hasTraded = above0(filled) !== null
   const state = STATES[raw.status] ?? 'open'
   return {
-    id: raw.id,
-    ownId: raw.ownId || undefined,
+    id: common.orderId,
+    ownId: common.clientOid || undefined,
     marketId: raw.marketId,
     side,
     type: isAtMarket ? 'market' : 'limit',

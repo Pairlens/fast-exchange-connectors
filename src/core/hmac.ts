@@ -4,6 +4,7 @@
 
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256, sha384, sha512 } from '@noble/hashes/sha2.js'
+import { fromBase64 } from './base64'
 import type { Key } from '../types'
 
 // Use the typed array methods where available. Older runtimes use the
@@ -34,10 +35,16 @@ export const bytesOf = (text: string): Uint8Array => encoder.encode(text)
 
 // Index by the caller's key object. Nothing here keeps an account alive.
 // Closing an account or changing its secret retires the prepared state.
-const keys = new WeakMap<
-  Key,
-  { secret: string; base: ReturnType<typeof hmac.create> }
->()
+type Hash = Parameters<typeof hmac.create>[0]
+type Encode = (secret: string) => Uint8Array
+type SignBytes = (key: Key, text: Uint8Array) => Uint8Array
+type State = {
+  secret: string
+  by?: SignBytes
+  base: ReturnType<typeof hmac.create>
+}
+
+const keys = new WeakMap<Key, State | null>()
 
 export function forgetKey(key: Key): void {
   keys.get(key)?.base.destroy()
@@ -48,7 +55,7 @@ export function forgetKey(key: Key): void {
 export function signSha256(key: Key, text: string): Uint8Array {
   const { secret } = key
   let saved = keys.get(key)
-  if (!saved || saved.secret !== secret) {
+  if (!saved || saved.secret !== secret || saved.by) {
     if (saved) forgetKey(key)
     const bytes = bytesOf(secret)
     try {
@@ -61,6 +68,49 @@ export function signSha256(key: Key, text: string): Uint8Array {
   return saved.base.clone().update(bytesOf(text)).digest()
 }
 
+// The signer identifies both the hash and the spelling of the secret.
+// These keys often sign only once. A null entry means the first signature
+// used up its state. Keep a base to clone only if the key comes back.
+function signer(hash: Hash, read: Encode = bytesOf): SignBytes {
+  return function sign(key: Key, text: Uint8Array): Uint8Array {
+    const { secret } = key
+    const saved = keys.get(key)
+    if (saved?.by === sign && saved.secret === secret) {
+      return saved.base.clone().update(text).digest()
+    }
+    let current: ReturnType<typeof hmac.create>
+    if (saved) forgetKey(key)
+    const bytes = read(secret)
+    try {
+      current = hmac.create(hash, bytes)
+    } finally {
+      bytes.fill(0)
+    }
+    if (saved === undefined) keys.set(key, null)
+    else {
+      keys.set(key, { secret, by: sign, base: current })
+      current = current.clone()
+    }
+    return current.update(text).digest()
+  }
+}
+
+// A page that uses one signer can drop the others.
+const sign384 = /* @__PURE__ */ signer(sha384)
+const sign512 = /* @__PURE__ */ signer(sha512)
+export const signSha512Bytes = /* @__PURE__ */ signer(sha512, fromBase64)
+const sign256Url = /* @__PURE__ */ signer(sha256, (s) =>
+  fromBase64(s.replaceAll('-', '+').replaceAll('_', '/')),
+)
+export const signSha384: (key: Key, text: string) => Uint8Array = (key, text) =>
+  sign384(key, bytesOf(text))
+export const signSha512: (key: Key, text: string) => Uint8Array = (key, text) =>
+  sign512(key, bytesOf(text))
+export const signSha256Url: (key: Key, text: string) => Uint8Array = (
+  key,
+  text,
+) => sign256Url(key, bytesOf(text))
+
 export const hmacSha256 = (
   secret: string | Uint8Array,
   text: string,
@@ -71,13 +121,6 @@ export const hmacSha256 = (
     bytesOf(text),
   )
 
-export const hmacSha384 = (secret: string, text: string): Uint8Array =>
-  hmac(sha384, bytesOf(secret), bytesOf(text))
-
-/** For a secret that is more than text, and signs more than text. */
-export const hmacSha512 = (secret: Uint8Array, said: Uint8Array): Uint8Array =>
-  hmac(sha512, secret, said)
-
 export const digest = (text: string): Uint8Array => sha256(bytesOf(text))
 
 export const digest512 = (text: string): Uint8Array => sha512(bytesOf(text))
@@ -85,7 +128,7 @@ export const digest512 = (text: string): Uint8Array => sha512(bytesOf(text))
 export const base64 = (bytes: Bytes): string =>
   bytes.toBase64?.() ?? btoa(Reflect.apply(String.fromCharCode, null, bytes))
 
-export { fromBase64 } from './base64'
+export { fromBase64 }
 
 /** The unpadded URL-safe Base64 used in JWTs. */
 export const base64url = (bytes: Bytes): string =>

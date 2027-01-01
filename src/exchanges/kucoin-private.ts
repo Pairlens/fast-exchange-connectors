@@ -139,8 +139,13 @@ export const ownPages = <T>(
       const page = Number(data[names.page])
       return page < Number(data[names.last]) ? to(page + 1) : null
     },
-    read: (pages: Array<{ data: { items: Array<any> | null } }>) =>
-      pages.flatMap(({ data }) => (data.items ?? []).map(read)),
+    read: (pages: Array<{ data: { items: Array<any> | null } }>) => {
+      const all: Array<T> = []
+      pages.forEach(({ data }) =>
+        data.items?.forEach((item) => all.push(read(item))),
+      )
+      return all
+    },
   }
 }
 

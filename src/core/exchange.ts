@@ -16,7 +16,7 @@ import { orComplain, starting, tell } from './hears'
 import { marketsById, namedMarket } from './markets'
 import type { Listing } from './markets'
 import { createOutcomes } from './outcomes'
-import { pagesBack } from './pages'
+import { chronological, pagesBack } from './pages'
 import { candleSource } from './traded'
 import {
   share,
@@ -40,7 +40,6 @@ import type { Asker } from './asker'
 import type { Host, OwnWay } from './connect'
 import type {
   Ask,
-  Asks,
   ExchangeFile,
   PageHears,
   SocketAddress,
@@ -425,7 +424,7 @@ function open(
   }
 
   /** The list, and a new one first when it is older than this. */
-  const marketsWithin = async (ms: number): Promise<Array<Market>> => {
+  const markets = async (ms = WEEK_MS): Promise<Array<Market>> => {
     if (keeping) await keeping
     const here = listed()
     const age = Date.now() - (here?.at ?? 0)
@@ -435,7 +434,6 @@ function open(
     const best = here ? fresh.catch(() => here.list) : fresh
     return here && age <= ms ? here.list : best
   }
-  const markets = () => marketsWithin(WEEK_MS)
 
   /** By country as well, as the list is. */
   let outcomesAt: Map<string, ReturnType<typeof createOutcomes>> | undefined
@@ -522,7 +520,7 @@ function open(
     isMissing = false,
   ): Promise<Array<Market>> => {
     if (file.outcomes) return outcomes().find(ids)
-    return isMissing ? marketsWithin(HOUR_MS) : markets()
+    return markets(isMissing ? HOUR_MS : WEEK_MS)
   }
 
   const find = (which: MarketLike): Promise<Market> =>
@@ -548,9 +546,6 @@ function open(
 
   // Requests
 
-  const askFor = <T>(question: Ask<T> | Asks<T>): Promise<T> =>
-    'asks' in question ? askAll(ask, question, unreadable) : ask(question)
-
   const candlePages = async (
     of: Market,
     timeframe: Timeframe,
@@ -565,13 +560,17 @@ function open(
         const question = file.candles(of, timeframe, page)
         if (!question) return null
         return 'asks' in question
-          ? askFor({ ...question, asks: question.asks.map(later) })
-          : askFor(later(question))
+          ? askAll(
+              ask,
+              { ...question, asks: question.asks.map(later) },
+              unreadable,
+            )
+          : ask(later(question))
       },
-      perAsk:
+      perAsk: (before) =>
         typeof candlesPerAsk === 'number'
-          ? () => candlesPerAsk
-          : (before) => candlesPerAsk(timeframe, before),
+          ? candlesPerAsk
+          : candlesPerAsk(timeframe, before),
       limit,
       spanMs: TIMEFRAME_MS[timeframe],
       areTime: pagesAreTime,
@@ -598,20 +597,35 @@ function open(
     sourceOf(timeframe)
     const of = await findToRead(which)
     const source = sourceOf(timeframe, of)
-    const read = (wanted: number, from?: number) => {
-      const pages = { until: before, after: from, more: 2 }
-      return candlePages(of, source, wanted, pages, canWait)
-    }
-    if (source === timeframe) return since(await read(limit, after), after)
-    // One more, as the first one may begin before the parts we get.
-    const wanted = (limit + 1) * (span / TIMEFRAME_MS[source])
-    const parts = await read(wanted, after === undefined ? after : after - span)
+    const same = source === timeframe
+    // Include the candle that started before the first part we get.
+    const wanted = same ? limit : (limit + 1) * (span / TIMEFRAME_MS[source])
+    const parts = await candlePages(
+      of,
+      source,
+      wanted,
+      {
+        until: before,
+        after: same || after === undefined ? after : after - span,
+        more: 2,
+      },
+      canWait,
+    )
+    if (same) return since(parts, after)
     const whole = foldCandles(parts, timeframe, file.daysBegin)
     return since(whole, after).slice(-limit)
   }
 
   const cannot = (what: string) =>
     trouble('refused', `${file.name} does not say its ${what}`)
+
+  const scaled = (
+    market: Market,
+    { openInterest, ts }: PastOpenInterest,
+  ): PastOpenInterest => ({
+    openInterest: times(openInterest, market.contractSize),
+    ts,
+  })
 
   const streams = live?.({
     file,
@@ -708,8 +722,8 @@ function open(
     },
     pastFundingRates: async (which, limit = 100) => {
       const of = await find(which)
-      if (!file.pastFundingRates) throw cannot('past funding')
       const page = file.pastFundingRates
+      if (!page) throw cannot('past funding')
       return pagesBack({
         ask: (wanted) => {
           const question = page(of, wanted)
@@ -728,19 +742,13 @@ function open(
         if (openInterest === null) throw cannot('open interest')
         return { openInterest, ts }
       }
-      const { openInterest, ts } = await ask(file.openInterest(of))
-      return { openInterest: times(openInterest, of.contractSize), ts }
+      return scaled(of, await ask(file.openInterest(of)))
     },
     pastOpenInterest: async (which, hours = 24) => {
       const of = await find(which)
       if (!file.pastOpenInterest) throw cannot('past open interest')
       const past = await ask(file.pastOpenInterest(of, hours))
-      return past
-        .map(({ openInterest, ts }) => ({
-          openInterest: times(openInterest, of.contractSize),
-          ts,
-        }))
-        .sort((a, b) => a.ts - b.ts)
+      return chronological(past.map((row) => scaled(of, row)))
     },
     ...streams?.methods,
     setRegion: (region) => {
@@ -852,7 +860,7 @@ function startLive(
         keep: async ({ keep }) => {
           if (keep) await asks(keep, keep.signed ? sign : undefined)
         },
-        ...(signIn && rule.signIn ? { signIn: () => signIn(rule) } : {}),
+        signIn: signIn && rule.signIn ? () => signIn(rule) : undefined,
         onLatency: options.onLatency,
         onError: options.onError,
       })
@@ -975,9 +983,8 @@ function startLive(
     watchTrades: (which, hear, onState) => {
       const { asksEveryMs, trades, watchTrades } = file
       const source = (of: Market) => {
-        if (watchTrades) return tradeSource(deps, of, watchTrades(of))
-        if (asksEveryMs && trades) return tradeSource(deps, of)
-        throw cannot('trades')
+        if (!watchTrades && !(asksEveryMs && trades)) throw cannot('trades')
+        return tradeSource(deps, of, watchTrades?.(of))
       }
       return watch(which, 'trades', source, hear, onState)
     },
@@ -1006,7 +1013,7 @@ function startLive(
     },
     close: () => {
       for (const cancel of pending) cancel()
-      for (const each of [...accounts]) each.close()
+      for (const each of accounts) each.close()
       for (const each of watches.values()) each.end()
       watches.clear()
       for (const each of everyPool.keys()) each.close()

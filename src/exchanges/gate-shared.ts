@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 /** How Gate spells what goes both ways: requests, topics and refusals. */
 
-import { bytesOf, hex, hmacSha512 } from '../core/hmac'
+import { hex, signSha512 } from '../core/hmac'
 import type { Ask, Refusal } from '../format'
 import type { Key } from '../types'
 
@@ -66,13 +66,14 @@ export const named = (id: string): string =>
   `currency_pair=${encodeURIComponent(id)}`
 
 export const seal = (key: Key, words: string): string =>
-  hex(hmacSha512(bytesOf(key.secret), bytesOf(words)))
+  hex(signSha512(key, words))
 
 // Topics
 
 export const nameOf = (channel: string, payload: Array<string>): string => {
   // Of a book it says the pair, and how deep only on some of them.
-  const about = payload.join('_').replace(/^ob\.(.+)\.\d+$/, '$1')
+  const text = payload.join('_')
+  const about = /^ob\.(.+)\.\d+$/.exec(text)?.[1] ?? text
   return `${channel}:${about}`
 }
 

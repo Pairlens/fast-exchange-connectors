@@ -11,7 +11,7 @@
 import { isExchangeError } from '../errors'
 import { orComplain, starting } from './hears'
 import { watchWhen } from './watch'
-import type { ExchangeError } from '../errors'
+import type { Host } from './connect'
 import type { Account } from './account'
 import type { Stop } from './exchange'
 import type { Hear, HearState } from './watch'
@@ -20,15 +20,13 @@ export type LaterOptions = {
   mode: Account['mode']
   /** Asks, and opens it. */
   open: () => Promise<Account>
-  /** What is said to whoever comes after `close`. */
-  closed: () => ExchangeError
-  /** For something that went wrong and is no answer of the exchange. */
-  odd: (cause: unknown) => ExchangeError
-  onError?: (error: ExchangeError) => void
+  host: Host
   onClose: () => void
 }
 
 export function createLater(options: LaterOptions): Account {
+  const { file, trouble, onError } = options.host
+  const closedError = () => trouble('closed', 'This account was closed')
   let found: Account | null = null
   let asking: Promise<Account> | null = null
   let closed = false
@@ -36,14 +34,14 @@ export function createLater(options: LaterOptions): Account {
 
   /** Asked once, and again only when nobody could say. */
   const account = (): Promise<Account> => {
-    if (closed) return Promise.reject(options.closed())
+    if (closed) return Promise.reject(closedError())
     if (found) return Promise.resolve(found)
     asking ??= options
       .open()
       .then((opened) => {
         if (closed) {
           opened.close()
-          throw options.closed()
+          throw closedError()
         }
         found = opened
         return opened
@@ -68,7 +66,9 @@ export function createLater(options: LaterOptions): Account {
 
   // An order cannot have left if opening the account failed.
   const asError = (error: unknown) =>
-    isExchangeError(error) ? error : options.odd(error)
+    isExchangeError(error)
+      ? error
+      : trouble('refused', file.name + ' was not asked', { cause: error })
   const refused = (error: unknown) => ({
     state: 'refused' as const,
     error: asError(error),
@@ -80,7 +80,7 @@ export function createLater(options: LaterOptions): Account {
     onState?: HearState,
   ): Stop => {
     if (found) return listen(found)(hear, onState)
-    const say = starting(orComplain(onState, options.onError))
+    const say = starting(orComplain(onState, onError))
     return watchWhen(
       account,
       (of) => listen(of)(hear, say),

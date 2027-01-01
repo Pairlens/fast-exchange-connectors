@@ -184,6 +184,11 @@ describe('Bitvavo', () => {
       data: [{ ...day, last: '1', bid: '99999', ask: '1' }],
     })
     expect(tickers.at(-1)).toMatchObject({ ...now, high24h: Number(day.high) })
+    // One side changes without repeating the last trade or the other side.
+    const previous = tickers.at(-1)!
+    net.socket.says({ event: 'ticker', market: markets[0], bestBid: '45200.1' })
+    expect(tickers.at(-1)).toMatchObject({ ...now, bid: 45200.1 })
+    expect(previous.bid).toBe(now.bid)
     net.socket.says(streams.trade, streams.candle)
     expect(trades.at(-1)).toMatchObject({
       id: streams.trade.id,

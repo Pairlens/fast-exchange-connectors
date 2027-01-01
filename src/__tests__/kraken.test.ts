@@ -196,6 +196,39 @@ describe('Kraken', () => {
     ])
   })
 
+  it('keeps every symbol in a full frame and groups interleaved channels in order', () => {
+    const { join, leave } = kraken.sockets.prices
+    const symbols = Array.from({ length: 200 }, (_, i) => `COIN${i}/USD`)
+    const book = symbols.map((symbol) => ({ name: 'book', symbol }))
+    const ticker = { name: 'ticker', symbol: 'BTC/USD' }
+    const mixed = [book[0], ticker, book[1], { ...ticker, symbol: 'ETH/USD' }]
+    const badge = { token: '' }
+    const line = { notes: new Map(), answer: () => {} }
+    for (const method of ['subscribe', 'unsubscribe']) {
+      const send = method === 'subscribe' ? join : leave
+      const books = (symbol: string[]) =>
+        JSON.stringify({
+          method,
+          params: { channel: 'book', depth: 100, symbol },
+          req_id: 3,
+        })
+      expect(send(book, badge, line)).toEqual([books(symbols)])
+      expect(send(mixed, badge, line)).toEqual([
+        books(symbols.slice(0, 2)),
+        JSON.stringify({
+          method,
+          params: {
+            channel: 'ticker',
+            event_trigger: 'bbo',
+            symbol: ['BTC/USD', 'ETH/USD'],
+          },
+          req_id: 1,
+        }),
+      ])
+      expect(send([], badge, line)).toEqual([])
+    }
+  })
+
   it('hears of trades, prices and candles', async () => {
     const { net, exchange, asked } = spot()
     const trades: Array<Trade> = []

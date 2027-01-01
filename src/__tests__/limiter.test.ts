@@ -200,6 +200,38 @@ describe('createRequestLimiter', () => {
     expect(limiter.waiting()).toBe(0)
   })
 
+  it('rechecks the budget and the queue when an order goes out during a wait', async () => {
+    const clock = virtualClock(0)
+    const order: Array<[string, number]> = []
+    let book: Promise<void> | undefined
+    const limiter = createRequestLimiter({
+      capacity: 1,
+      windowMs: 1_000,
+      now: clock.now,
+      delay(ms) {
+        if (book) return clock.delay(ms)
+        // A book request arrives and an order spends the next slot while
+        // the limiter waits for the first one to leave the window.
+        clock.advance(400)
+        limiter.spend()
+        book = limiter.acquire().then(() => {
+          order.push(['book', clock.time])
+        })
+        expect(limiter.waiting()).toBe(2)
+        return clock.delay(ms - 400)
+      },
+    })
+    limiter.spend()
+    await limiter.acquire(1, true)
+    order.push(['history', clock.time])
+    await book
+    expect(order).toEqual([
+      ['book', 1_401],
+      ['history', 2_402],
+    ])
+    expect(limiter.waiting()).toBe(0)
+  })
+
   it('one caller s rejection does not poison the queue behind it', async () => {
     // Admission is serialized through a promise chain. If that chain kept a
     // rejection, one failed acquire would fail every later one for the life of

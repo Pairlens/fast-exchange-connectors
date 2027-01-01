@@ -20,7 +20,11 @@ import {
   act,
   common,
   feeOf,
-  isMadeUp,
+  placeOrder,
+  placed,
+  cancel,
+  which,
+  numberOf,
   nameOf,
   order,
   pages,
@@ -89,13 +93,9 @@ const isOnCoins = (raw: { category: string }): boolean =>
 // Reading
 
 const answered = (raw: BitgetOrder): OrderNews =>
-  order({
-    id: raw.orderId,
-    ownId: raw.clientOid,
+  order(raw, {
     marketId: raw.symbol,
-    side: raw.side,
     lasts: raw.timeInForce,
-    type: raw.orderType,
     price: raw.price,
     size: raw.qty,
     filled: raw.cumExecQty,
@@ -197,7 +197,7 @@ export const bitgetUnified: AccountFile = {
     ),
 
   place: (out) => {
-    const { id, market, side, size, price, postOnly, trigger } = out
+    const { id, market, side, size, price, trigger } = out
     const about = {
       category,
       symbol: market.id,
@@ -205,7 +205,6 @@ export const bitgetUnified: AccountFile = {
       qty: size,
       clientOid: id,
     }
-    const read = ({ orderId }: { orderId: string }) => ({ id: orderId })
     if (trigger) {
       const [name, short] =
         trigger.kind === 'stop' ? ['stopLoss', 'sl'] : ['takeProfit', 'tp']
@@ -218,45 +217,26 @@ export const bitgetUnified: AccountFile = {
           [name]: trigger.price,
           [`${short}TriggerBy`]: 'market',
           [`${short}OrderType`]: out.type,
-          ...(price === null ? {} : { [`${short}LimitPrice`]: price }),
+          [`${short}LimitPrice`]: price ?? undefined,
         },
-        read,
+        placed,
       )
     }
-    const isLimit = out.type === 'limit'
-    const atOnce = isMadeUp({ ...out, hasTrigger: false })
-    return act(
-      `${TRADE}/place-order`,
-      {
-        ...about,
-        orderType: isLimit || atOnce ? 'limit' : 'market',
-        ...(price !== null && (isLimit || atOnce)
-          ? {
-              price,
-              timeInForce: atOnce ? 'ioc' : postOnly ? 'post_only' : 'gtc',
-            }
-          : {}),
-      },
-      read,
-    )
+    return placeOrder(`${TRADE}/place-order`, about, out, true)
   },
 
   cancel: (_, orderId) => [
-    act(`${TRADE}/cancel-order`, { category, orderId }, () => {}),
-    act(`${TRADE}/cancel-strategy-order`, { orderId }, () => {}),
+    cancel(`${TRADE}/cancel-order`, { category, orderId }),
+    cancel(`${TRADE}/cancel-strategy-order`, { orderId }),
   ],
   order: (_, by) => {
     const find = (all: Array<BitgetStrategy>): OrderNews | null => {
-      const found = all.find(({ orderId, clientOid }) =>
-        'id' in by ? orderId === by.id : clientOid === by.ownId,
-      )
+      const found = all.find(which(by))
       return found ? strategy(found) : null
     }
     return [
-      signed(
-        `${TRADE}/order-info`,
-        'id' in by ? { orderId: by.id } : { clientOid: by.ownId },
-        (raw: BitgetOrder | null) => (raw?.orderId ? answered(raw) : null),
+      signed(`${TRADE}/order-info`, numberOf(by), (raw: BitgetOrder | null) =>
+        raw?.orderId ? answered(raw) : null,
       ),
       signed(
         `${TRADE}/unfilled-strategy-orders`,
@@ -298,10 +278,8 @@ export const bitgetUnified: AccountFile = {
         (all: Array<BitgetStrategy> | null) => all ?? [],
       ),
     ],
-    read: ([open, waiting]: [Array<BitgetOrder>, Array<BitgetStrategy>]) => [
-      ...open.map(answered),
-      ...waiting.map(strategy),
-    ],
+    read: ([open, waiting]: [Array<BitgetOrder>, Array<BitgetStrategy>]) =>
+      open.map(answered).concat(waiting.map(strategy)),
   }),
   pastOrders: () => ({
     asks: [

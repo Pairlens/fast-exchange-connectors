@@ -365,12 +365,13 @@ export const handedOut = (path: string): Ask<SocketAddress> => ({
 
 /** Several of one kind go into one frame, with commas between them. */
 function together(names: Array<string>): Array<string> {
-  const kinds = new Map<string, Array<string>>()
+  const kinds = new Map<string, string>()
   for (const name of names) {
-    const [kind, about] = name.split(':')
-    kinds.set(kind, [...(kinds.get(kind) ?? []), about])
+    const [kind, about = ''] = name.split(':', 2)
+    const group = kinds.get(kind)
+    kinds.set(kind, group ? `${group},${about}` : `${kind}:${about}`)
   }
-  return [...kinds].map(([kind, about]) => `${kind}:${about.join(',')}`)
+  return [...kinds.values()]
 }
 
 const spellOlder = (type: 'subscribe' | 'unsubscribe') => (all: Array<any>) =>

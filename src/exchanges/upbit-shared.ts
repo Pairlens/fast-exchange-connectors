@@ -31,7 +31,7 @@ type UpbitNo = { error?: { name?: string | number; message?: string } }
 
 /** A key without the permission for what it was used for. */
 export const MAY_NOT = 'out_of_scope'
-const ABOUT_KEY = new Set([
+const ABOUT_KEY = [
   'invalid_access_key',
   'invalid_query_payload',
   'jwt_verification',
@@ -39,15 +39,14 @@ const ABOUT_KEY = new Set([
   'no_authorization_ip',
   'no_authorization_token',
   MAY_NOT,
-])
-const UNLISTED = new Set(['404', 'notfoundmarket'])
+]
 
 /** Its own name for what went wrong stands at the end of what we say it said. */
 export const isAbout = (said: string, code: string): boolean =>
   said === code || said.endsWith(`(${code})`)
 
 export const isAboutKey = (said: string): boolean =>
-  [...ABOUT_KEY].some((code) => isAbout(said, code))
+  ABOUT_KEY.some((code) => isAbout(said, code))
 
 export function refusal(status: number, answer: UpbitNo): Refusal | null {
   const { name, message } = answer?.error ?? {}
@@ -57,9 +56,12 @@ export function refusal(status: number, answer: UpbitNo): Refusal | null {
   // 418 is for whoever went on asking after a 429.
   if (status === 429 || status === 418) return { kind: 'busy', said }
   if (status >= 500) return { kind: 'network', said }
-  if (ABOUT_KEY.has(code)) return { kind: 'key', said }
+  if (ABOUT_KEY.includes(code)) return { kind: 'key', said }
   // It has seen this number before, and has not read any further.
   if (code === 'nonce_used') return { kind: 'refused', said, again: true }
   if (code === 'order_not_found') return { kind: 'gone', said }
-  return { kind: UNLISTED.has(code) ? 'unlisted' : 'refused', said }
+  return {
+    kind: code === '404' || code === 'notfoundmarket' ? 'unlisted' : 'refused',
+    said,
+  }
 }
