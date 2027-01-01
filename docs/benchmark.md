@@ -2,7 +2,7 @@
 
 The [weekly run](https://github.com/Pairlens/fast-exchange-connectors/actions/workflows/benchmark.yml) compares the package built from a commit with the latest published clients. It tests local work with recorded and synthetic replies. It uses dummy credentials and sends no orders to an exchange.
 
-See the [browser cancellation review](benchmark-cancellation.md) for the latest results and the [browser memory and limit sell review](benchmark-browser-memory.md) for the preceding build. The [paired Chromium checks](../scripts/competition/chromium/README.md) measure retained heap and signed order speed using the saved browser bundles.
+See the [market buy CPU and order latency review](benchmark-market-cpu.md) for the latest results. Earlier reports cover [browser cancellation](benchmark-cancellation.md) and [browser memory and limit sells](benchmark-browser-memory.md). The [paired Chromium checks](../scripts/competition/chromium/README.md) measure retained heap and signed order speed using the saved browser bundles.
 
 See [the 2% browser budget and Node performance review](benchmark-budget.md), [the previous performance retest](benchmark-retest.md), [the previous latency and memory review](benchmark-memory.md), [browser size and CPU against binance-api-node](benchmark-web.md), [the previous comparison](benchmark-ids.md) and the [first full run](benchmark-results.md) for worked examples.
 
