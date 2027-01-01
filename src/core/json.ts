@@ -9,22 +9,28 @@
 const TOO_LONG = 16
 const LONG_VALUE = /([:[,]\s*)(-?\d{16,})(?=\s*[,}\]])/g
 
+function digitAt(text: string, at: number): boolean {
+  // Unsigned subtraction also excludes characters below zero.
+  return (text.charCodeAt(at) - 48) >>> 0 < 10
+}
+
 /**
- * Check a window of 16 characters from its last one. Every run that starts
- * anywhere in that window has to include its last character. As soon as we
- * meet a non-digit we can skip every start up to and including it.
+ * Every 16-digit run starting in this window includes its last character.
+ * Probe backwards in sevens to find separators quickly among prices and
+ * millisecond timestamps. Any non-digit rules out every start through it.
+ * Only a full scan can confirm a run.
  */
 export function hasLong(text: string): boolean {
-  let at = TOO_LONG - 1
-  while (at < text.length) {
-    let count = 0
-    // Subtract the code of 0. Reading the difference as unsigned also
-    // excludes every character below 0 with this one comparison.
-    while ((text.charCodeAt(at) - 48) >>> 0 < 10) {
-      if (++count === TOO_LONG) return true
-      at--
-    }
-    at += TOO_LONG
+  for (let at = TOO_LONG - 1; at < text.length; at += TOO_LONG) {
+    if (!digitAt(text, at)) continue
+    if (digitAt(text, at - 7)) {
+      if (digitAt(text, at - 14)) {
+        let left = TOO_LONG - 1
+        while (digitAt(text, --at)) {
+          if (!--left) return true
+        }
+      } else at -= 14
+    } else at -= 7
   }
   return false
 }

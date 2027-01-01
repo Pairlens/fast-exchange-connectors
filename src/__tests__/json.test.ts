@@ -27,6 +27,24 @@ describe('a long number', () => {
     expect(found).toBeLessThan(15_000)
   })
 
+  it('checks each possible boundary between timestamps and long ids', () => {
+    for (let offset = 0; offset < 32; offset++) {
+      const prefix = ' '.repeat(offset) + '[1798567200000,'
+      for (let left = 0; left < 16; left++) {
+        const start = prefix + '8'.repeat(left) + ','
+        expect(hasLong(start + '9'.repeat(15))).toBe(false)
+        expect(hasLong(start + '9'.repeat(16))).toBe(true)
+      }
+      const words = 'quoted :9876543210123456789, text'
+      const payload = prefix + JSON.stringify(words) + ',-1234567890123456]'
+      expect(readJson(payload)).toEqual([
+        1798567200000,
+        words,
+        '-1234567890123456',
+      ])
+    }
+  })
+
   it('keeps an order number even when another stands inside a sentence', () => {
     const words =
       'an escaped " quote, number :12345678901234567, and a backslash \\'

@@ -38,6 +38,7 @@ import type {
 } from '../format'
 import type { Broker, Key, OrderState } from '../types'
 import type { Fields, OlderFrame } from './kucoin-shared'
+import type { KucoinBroker } from './kucoin-broker'
 
 const HOST_EUROPE = 'https://api.kucoin.eu'
 
@@ -50,12 +51,6 @@ const badge = (key: Key, at: number, words: string) => ({
   timestamp: String(at),
   passphrase: seal(key, key.passphrase),
 })
-
-/**
- * The tag it gave somebody, the name that goes with it, and the key that proves
- * whose tag it is. Coins and futures have a set each.
- */
-export type KucoinBroker = 'partner' | 'name' | 'key'
 
 const markedBy = (broker: Broker, key: Key, at: number) => ({
   'KC-API-PARTNER': broker.partner,

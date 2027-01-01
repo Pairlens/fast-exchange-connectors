@@ -49,7 +49,7 @@ import {
 import type { OlderCandle, OlderFrame } from './kucoin-shared'
 import type { ApiKey, ExchangeFile, PriceFile, News } from '../format'
 import type { Candle, FundingRate, Market, Ticker, Timeframe } from '../types'
-import type { KucoinBroker } from './kucoin-private'
+import type { KucoinBroker } from './kucoin-broker'
 
 type KucoinContract = {
   symbol: string

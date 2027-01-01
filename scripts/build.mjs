@@ -40,8 +40,8 @@ function compile() {
   execFileSync(process.execPath, [TSC, '--project', 'tsconfig.json', ...args], {
     stdio: ['ignore', 2, 2],
   })
-  // Keep the documentation on the declarations. Emit readable JS without a
-  // second copy of those comments. The pure calls let bundlers drop accounts.
+  // Keep documentation on declarations. The pure calls let browser
+  // bundlers drop the account code from pages that only display prices.
   const sources = fs
     .readdirSync(DIST, { recursive: true, encoding: 'utf8' })
     .filter((name) => name.endsWith('.d.ts'))
@@ -86,6 +86,10 @@ function completeImports() {
     const imports = []
     if (file.endsWith('.d.ts')) types.set(path.resolve(file), imports)
     let code = fs.readFileSync(file, 'utf8')
+    // TypeScript copies some module introductions onto the first import.
+    // These describe the implementation. Keep every comment on a declaration.
+    if (file.endsWith('.d.ts'))
+      code = code.replace(/^\/\*\*(?:[^*]|\*(?!\/))*\*\/\s*(?=import )/, '')
     for (const pattern of IMPORTS) {
       code = code.replace(pattern, (_, keyword, gap, quote, spec) => {
         const at = [spec, `${spec}/index`].find((each) => {
@@ -99,13 +103,13 @@ function completeImports() {
         return `${keyword}${gap}${quote}${at ?? spec}.js${quote}`
       })
     }
-    // Let Terser group adjacent declarations. Keep names, line breaks and
-    // the hints that let a page drop accounts.
+    // Compact individual modules so the browser still gets to choose
+    // exchanges. Leave exported names, class names and pure hints intact.
     if (file.endsWith('.js')) {
       const result = minify_sync(code, {
         module: true,
         ecma: 2022,
-        mangle: false,
+        mangle: { keep_classnames: true, module: false, toplevel: false },
         compress: {
           passes: 3,
           inline: false,
@@ -115,8 +119,6 @@ function completeImports() {
           conditionals: false,
         },
         format: {
-          beautify: true,
-          indent_level: 1,
           preserve_annotations: true,
           comments: /Copyright|SPDX-License/,
         },
