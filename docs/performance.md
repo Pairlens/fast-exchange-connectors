@@ -1,186 +1,296 @@
-# Measuring the connectors
+# Fast Exchange Connectors compared with main
 
-If you already have a `Market`, pass it to the next order. When you use names, the connector remembers up to eight exact matches per market list. A ninth distinct name or a miss on the exact spelling builds an index. A new list gets its own index.
+**The book stream recovered its earlier 3.3% slowdown.** On the same OKX recording, CPU time per frame fell by 9.3% for live prices and 4.2% for the full trading client compared with 0.2.3. Placing a market order by name took 74.3% less CPU time, and all 42 exchange pages got smaller across five browser builds.
 
-## What a page downloads
+**Merge recommendation.** Go after the usual review and required CI checks. The branch passed the offline compatibility checks and two [live runs on GitHub Actions](https://github.com/Pairlens/fast-exchange-connectors/actions/runs/53068871558) with no failures. No live private orders were placed. The [comparison with CCXT and two Binance SDKs](competition.md) explains why the results do not support a universal speed claim.
 
-Choose the smallest import that does what the page needs. Use `createMarketReader` for public requests alone, `createExchange` with a prices import for live data, and the full exchange for an account. Kraken spot tickers need a live connection.
+We compared `main` at `b0d5018` with the branch runtime at `114a4bd` using the harness at `c235e4e`. The built JavaScript and declarations from main matched the published 0.2.3 package byte for byte. The OKX and Binance comparisons used the same JavaScript as the final build for every module they exercised. A final change affected only Kraken account formatting. Package checks and the signed Kraken tests used the final build. The comparisons use local processing time. They exclude exchange response time, internet delays and real trading.
 
-The examples below use OKX. The smoke test bundles the installed package with esbuild 0.28.2 as minified ES modules, then measures the JavaScript in bytes with Node's default gzip and Brotli settings. The reference is the published 0.2.3 package.
+## Market operations
 
-| Code on the page                | Version    | Minified |   gzip | Brotli |
-| ------------------------------- | ---------- | -------: | -----: | -----: |
-| `createMarketReader(okxPrices)` | This build |   27,141 | 11,943 | 10,905 |
-| `createExchange(okxPrices)`     | 0.2.3      |   55,132 | 21,215 | 19,232 |
-| `createExchange(okxPrices)`     | This build |   48,943 | 20,770 | 18,890 |
-| `createExchange(okx)`           | 0.2.3      |  100,385 | 38,602 | 34,665 |
-| `createExchange(okx)`           | This build |   93,667 | 38,267 | 34,478 |
+The first table uses Node 24.22.3 on Linux x64 with an Intel Xeon Platinum 8573C. Each time is in microseconds per operation or per batch named in the row. The change is in CPU time, so lower is better. The orders use the public OKX paper account API with local replies. Each exchange starts with 2,000 listed markets in this benchmark.
 
-The reader is new. With Brotli it saves 42% over this build's live prices import. Live prices and trading both keep subscriptions and automatic recovery. Compared with the earlier build at `f994ba7`, the live prices page saves 1,112 Brotli bytes and the trading page saves 1,064.
+| Operation                      |  Main, µs | Branch, µs | Paired change | Range of changes |
+| ------------------------------ | --------: | ---------: | ------------: | ---------------: |
+| Place market order by name     |    87.674 |     23.033 |        -74.3% | -76.4% to -74.0% |
+| Place market order by market   |    33.902 |     22.611 |        -33.6% | -34.4% to -31.9% |
+| Cancel by exchange id          |    80.812 |     20.778 |        -74.8% | -75.2% to -74.3% |
+| Check order by name            |    52.926 |      2.274 |        -95.6% | -95.8% to -95.3% |
+| Market lookup among 2,000      |    24.461 |      0.474 |        -98.1% | -98.1% to -98.0% |
+| Place with new IDs at capacity |    70.749 |     28.055 |        -58.3% | -60.4% to -51.8% |
+| Fetch 2,000 tickers            | 9,240.833 |  6,405.792 |        -29.7% | -32.1% to -29.7% |
+| Ticker frame to listener       |     7.532 |      6.066 |        -19.0% | -20.3% to -18.2% |
+| Book frame to listener         |     8.074 |      7.801 |         -4.2% |   -4.9% to -3.6% |
 
-All 21 live prices imports and 21 trading imports shrank on all three measures. With esbuild, Brotli savings against 0.2.3 ranged from 258 to 434 bytes for live prices and from 159 to 395 bytes for trading. We also checked all 42 pages with gzip levels 1 through 9 and Brotli levels 1 through 11. All 840 compressed files were smaller than 0.2.3.
-
-Compared with `f994ba7`, all 21 request-only readers shrank on all three measures too. With Brotli they saved 289 to 407 bytes. None included account, signing or live connection code.
+If you have a `Market`, you can pass it directly. The connector also remembers up to eight exact name matches per market list, then builds an index for additional names or spelling differences. The order tests use decimal validation, request signing, reply handling and the normal limit on remembered order IDs.
 
 <details>
-<summary>Compare Brotli sizes for every exchange.</summary>
+<summary>Show the rest of the CPU measurements.</summary>
 
-Each row shows bytes in this build and bytes saved compared with 0.2.3. For live prices, use the corresponding prices import, such as `binancePrices`.
-
-| Exchange         | Live prices | Saved | Trading | Saved |
-| ---------------- | ----------: | ----: | ------: | ----: |
-| `binance`        |      18,097 |   344 |  33,005 |   325 |
-| `binanceFutures` |      18,349 |   339 |  33,547 |   274 |
-| `bitfinex`       |      18,357 |   339 |  34,700 |   361 |
-| `bitget`         |      18,173 |   326 |  34,598 |   159 |
-| `bitvavo`        |      18,033 |   258 |  32,656 |   312 |
-| `bybit`          |      18,537 |   259 |  33,682 |   184 |
-| `bybitFutures`   |      18,892 |   331 |  33,958 |   270 |
-| `coinbase`       |      18,087 |   322 |  49,651 |   375 |
-| `cryptocom`      |      17,967 |   350 |  33,023 |   202 |
-| `gate`           |      17,960 |   358 |  34,301 |   284 |
-| `htx`            |      19,778 |   406 |  37,022 |   256 |
-| `hyperliquid`    |      19,286 |   377 |  48,366 |   392 |
-| `kalshi`         |      20,060 |   429 |  44,352 |   395 |
-| `kraken`         |      18,741 |   297 |  35,620 |   244 |
-| `krakenFutures`  |      19,041 |   338 |  35,720 |   349 |
-| `kucoin`         |      18,906 |   353 |  35,732 |   288 |
-| `kucoinFutures`  |      19,406 |   297 |  36,064 |   213 |
-| `mexc`           |      18,637 |   317 |  33,235 |   229 |
-| `okx`            |      18,890 |   342 |  34,478 |   187 |
-| `polymarket`     |      20,779 |   429 |  53,015 |   363 |
-| `upbit`          |      17,698 |   434 |  33,512 |   272 |
+| Operation                         |    Main, µs | Branch, µs | Paired change | Range of changes |
+| --------------------------------- | ----------: | ---------: | ------------: | ---------------: |
+| New exchange and 1 named lookup   |      70.556 |     31.969 |        -55.1% | -58.5% to -41.3% |
+| New exchange and 2 named lookups  |      86.294 |     33.815 |        -61.6% | -62.0% to -60.5% |
+| Check order by market             |       4.644 |      1.993 |        -55.2% | -55.7% to -54.9% |
+| Apply 1,000 order updates         |  17,771.500 |  2,655.850 |        -85.0% | -85.1% to -83.1% |
+| Apply 1,000 updates with 20 stops |  17,520.500 |  2,996.056 |        -83.2% | -83.5% to -82.6% |
+| Apply 4,000 open orders           | 185,716.000 | 14,648.000 |        -91.9% | -92.6% to -91.8% |
+| Revise 1,000 existing orders      |  14,470.375 |  4,461.333 |        -68.2% | -70.0% to -67.9% |
+| Apply 100 successive fills        |  19,462.500 |    631.854 |        -96.6% | -96.8% to -96.2% |
+| Add one trade                     |       1.396 |      0.307 |        -77.9% | -79.0% to -77.5% |
+| Update one hour in 18,000 minutes |     558.950 |      3.132 |        -99.4% | -99.5% to -99.4% |
+| Snapshot, 400 per side            |      50.811 |      4.716 |        -91.5% | -91.6% to -90.8% |
+| Insert/delete and read, 400       |       1.728 |      0.856 |        -50.0% | -53.9% to -49.9% |
+| Snapshot, 20000 per side          |   3,051.800 |    296.540 |        -90.0% | -90.7% to -89.2% |
+| Insert/delete and read, 20000     |      28.005 |      0.658 |        -97.9% | -98.0% to -97.7% |
+| Read 300 bars in pages of 300     |       8.334 |      2.500 |        -69.6% | -73.3% to -69.4% |
+| Read 30000 bars in pages of 300   |  42,706.250 |    758.632 |        -98.5% | -98.6% to -98.3% |
+| Read 300 bars, newest first       |      13.537 |      4.146 |        -68.9% | -69.0% to -67.6% |
+| Admit a burst of 128 requests     |      69.346 |     50.469 |        -26.0% | -33.7% to -25.7% |
+| Resolve 500 cached outcomes       |     115.207 |     32.412 |        -72.6% | -74.6% to -71.9% |
 
 </details>
 
-A page importing all 29 entry points together went from 122,532 to 121,376 bytes with Brotli. The npm archive went from 326,450 to 251,310 bytes, or from 1,119,472 to 868,756 bytes unpacked. Type declarations keep the documentation. The build folds constants and removes unused code in each JavaScript module, keeping the hints that let bundlers drop unused accounts. It adds no runtime dependency.
+### How the comparisons work
 
-### Other browser builds
+The benchmark places the two builds in the same process, alternates which one runs first and measures the calling thread with `process.threadCpuUsage()`. Three fresh processes ran each suite. The second launch reversed the inputs. Each process took four warmups and 15 paired samples per task, or 25 pairs in the dedicated live prices run. Each sample ran for at least 300 ms of CPU time for frames and 100 ms for other operations.
 
-We installed each version in its own project. The `bench:sites` script builds the same 42 pages with esbuild, Bun, Vite 8 and webpack. We also built them with Vite 7 using Rollup 4.71.1 and esbuild 0.28.2. All 210 builds shrank before compression, with gzip and with Brotli. The table shows Brotli sizes in bytes for OKX.
+The tables report the median of the three process medians. To calculate the change, we first divide the two timings in each pair, then take the median within each process and finally across processes. Reverse runs are expressed in the same direction. Changes use the percentages printed by the harness. Dividing the two time columns can give a different result. Ranges give the smallest and largest paired changes across launches. The host was shared and other checks ran concurrently on separate CPU sets. Small differences can vary with scheduling and garbage collection.
 
-| Bundler         | Live prices in 0.2.3 | Live prices now | Trading in 0.2.3 | Trading now |
-| --------------- | -------------------: | --------------: | ---------------: | ----------: |
-| esbuild 0.28.2  |               19,232 |          18,890 |           34,665 |      34,478 |
-| Bun 1.5.0       |               19,238 |          18,886 |           34,695 |      34,486 |
-| Vite 7.3.8      |               19,432 |          18,998 |           34,869 |      34,705 |
-| Vite 8.4.6      |               18,203 |          17,881 |           32,723 |      32,702 |
-| webpack 5.114.5 |               18,233 |          17,881 |           32,815 |      32,772 |
+## Books and live prices
 
-The narrowest Brotli saving was 11 bytes for `kraken` in webpack. The surrounding app, bundler version and compression settings can change these small differences.
+The OKX test replays 40 recorded messages in order and includes parsing, updating the book, taking a view and calling a listener. The full trading run uses a unit contract. The dedicated live prices run uses the same recording and the lighter import.
 
-In offline Chromium 156 we also opened the 168 pages built using the four tools in `bench:sites`. Each connector had the same methods and capabilities as in 0.2.3, both before and after a region change. We switched back and closed each one.
+| Operation          | Main, µs | Branch, µs | Paired change | Range of changes |
+| ------------------ | -------: | ---------: | ------------: | ---------------: |
+| Full trading book  |    8.074 |      7.801 |         -4.2% |   -4.9% to -3.6% |
+| Live prices book   |    7.777 |      7.311 |         -9.3% |  -11.3% to -4.3% |
+| Live prices ticker |    7.387 |      5.799 |        -20.9% | -21.1% to -20.8% |
 
-## CPU time per operation
+Against `f994ba7`, the earlier branch with the reported regression, the live prices book changed by -2.2% across three runs (-2.6% to -1.3%). A separate run giving each contract a synthetic size of 0.01 coins measured -18.0% relative to main. It exercises conversion to coin amounts on every update.
 
-We measured the main thread in microseconds on Node 24.22.3, running Linux on an Intel Xeon Platinum 8573C. The script alternates which build runs first. It warms up each build four times and records 15 pairs of samples, each at least 300 ms for streaming frames and 100 ms for other operations. Each run reports median times and the median percentage change within pairs. We repeated the run in three fresh processes, reversing the input order for the middle run. The table shows the median of those three results for each column. The percentages can differ from the change between the time columns.
+### Recorded books on ten exchanges
 
-| Operation                                            |  0.2.3 (µs) | This build (µs) | Paired CPU change |
-| ---------------------------------------------------- | ----------: | --------------: | ----------------: |
-| Open a connector and look up one pair                |     174.887 |         135.161 |            -37.3% |
-| Open a connector and look up two pairs               |     161.405 |         111.316 |            -30.5% |
-| Resolve a name among 2,000 markets                   |      31.102 |           0.701 |            -97.8% |
-| Check an order by name                               |      70.479 |           4.406 |            -94.2% |
-| Place a market order by name                         |     145.186 |          48.277 |            -69.7% |
-| Check an order with a Market object                  |       6.395 |           3.375 |            -46.0% |
-| Place a market order with a Market object            |      66.924 |          49.402 |            -28.7% |
-| Cancel by exchange order ID                          |     126.910 |          39.003 |            -69.8% |
-| Place a market order with new IDs after 5,000 orders |     120.148 |          57.650 |            -49.4% |
-| Decode and normalize 2,000 tickers                   |  15,068.250 |      10,868.583 |            -26.8% |
-| Deliver a recorded ticker frame                      |       9.900 |           8.439 |            -20.1% |
-| Deliver a recorded book frame                        |      10.904 |          10.113 |             -7.7% |
-| Apply 1,000 order updates                            |  24,737.875 |       3,590.031 |            -85.7% |
-| Apply 1,000 updates with 20 stops                    |  26,298.000 |       4,178.750 |            -83.9% |
-| Apply 4,000 open orders                              | 299,453.000 |      24,324.800 |            -91.8% |
-| Revise 1,000 existing orders                         |  27,294.250 |       8,580.667 |            -68.2% |
-| Apply 100 successive fills                           |  27,487.250 |       1,033.990 |            -96.2% |
-| Add a trade to the recent list                       |       3.151 |           0.572 |            -81.5% |
-| Update an hourly chart from 18,000 minute candles    |   1,056.225 |           4.399 |            -99.6% |
-| Load 400 levels per side                             |     106.001 |           7.668 |            -92.1% |
-| Update the best bid and read a 400-level book        |       2.716 |           1.699 |            -38.1% |
-| Load 20,000 levels per side                          |   5,621.280 |       1,147.980 |            -78.1% |
-| Update the best bid and read a 20,000-level book     |      62.227 |           1.717 |            -97.3% |
-| Assemble 300 candles                                 |      20.419 |           5.600 |            -71.1% |
-| Assemble 30,000 candles in 100 pages                 | 107,982.000 |       1,405.500 |            -98.7% |
+The same 315 messages produced 292 matching views on the same updates, including the prices and sizes on both sides. Acknowledgments and checksums can take work without delivering a view. HTX uses gzip and the Hyperliquid recording includes compressed updates. Each feed uses a unit contract. Four recorded frames give limited evidence for Gate even when replayed many times.
 
-The order tests send OKX paper requests to an in-memory network with dummy credentials. They include validation, local signing and response handling. They exclude network delay, exchange processing and waiting for a real request budget. A named order uses the last of 2,000 spot markets. The lookup test cycles through all of them. The first two rows include creating and closing the connector with an existing market list.
+| Exchange    | Messages | Views | Main, µs | Branch, µs | Paired change | Range of changes |
+| ----------- | -------: | ----: | -------: | ---------: | ------------: | ---------------: |
+| bitfinex    |       72 |    53 |    9.075 |      6.499 |        -25.2% | -29.4% to -23.4% |
+| bitget      |       24 |    24 |    9.568 |      8.631 |        -10.4% | -12.5% to -10.3% |
+| bybit       |       16 |    16 |   19.163 |     17.734 |         -8.1% |   -9.6% to -6.9% |
+| coinbase    |       17 |    17 |    4.052 |      3.898 |         -4.9% |  -4.9% to +14.8% |
+| cryptocom   |       24 |    23 |    6.017 |      5.749 |         -3.1% |   -5.9% to -1.7% |
+| gate        |        4 |     4 |   16.821 |     14.776 |        -11.9% |  -15.5% to -8.8% |
+| htx         |       36 |    36 |   35.233 |     28.465 |        -17.6% | -19.2% to -17.3% |
+| hyperliquid |       51 |    48 |   26.394 |     21.366 |        -16.7% | -18.8% to -16.2% |
+| kraken      |       31 |    31 |    7.334 |      6.511 |        -11.0% |  -11.3% to -9.2% |
+| okx         |       40 |    40 |    5.531 |      5.303 |         -6.3% |   -9.7% to -5.0% |
 
-The placement tests by name and by `Market` reuse the same client and exchange IDs. A third placement test fills the account's history first, then uses a `Market` and a fresh client ID and simulated exchange order number every time. The connector keeps its place in each index when forgetting old orders, so a busy account can skip entries it already removed.
+The median change favored the branch on all ten feeds. Coinbase varied most, from 4.9% less CPU time to 14.8% more in one run. We cannot promise a speedup for every exchange.
 
-Against the previous branch commit `f994ba7`, the median paired CPU savings over three runs were 22.2% for placing a market order by name, 15.5% with a `Market`, 47.5% with new IDs at capacity and 23.4% for cancelling an order.
+We also replayed one million updates per build for each of two OKX scenarios, live prices and full trading with fractional contracts. Each scenario delivered 22,250,000 callbacks while listeners joined and left. Each used one socket and one subscription. After forced garbage collection no sampled old snapshots or released listeners remained reachable.
 
-Two medians were slower than `f994ba7` in the same comparison. Opening a connector for one lookup took 11.4% more CPU time and loading a snapshot of 20,000 levels on each side took 10.6% more. We measured both again in isolation, using 21 pairs of at least 420 ms per build in each of three fresh processes. The opening time was then 3.3% lower and the snapshot time was 1.2% higher. Both operations were faster than 0.2.3 in every run of the main comparison.
+### Browser measurements
 
-The 100 fills belong to one order, with an update after each fill. The synthetic book tests load ordered snapshots and alternate inserting and removing the best bid, reading up to 500 levels each time. The history test assembles already decoded pages. The hourly chart starts with 300 hours of one-minute candles. Each trade changes the last minute. We check the resulting hourly bar and its volume.
+Headless Chromium 156 ran minified OKX bundles offline. It checked the histories and paper order replies, then timed 17 alternating pairs of at least 120 ms after four warmups in each of three processes. These figures measure elapsed time in the browser, which is more sensitive to other work on the host.
 
-## What reaches a book listener
+| Operation          | Main, µs | Branch, µs | Paired change | Range of changes |
+| ------------------ | -------: | ---------: | ------------: | ---------------: |
+| Live prices book   |    8.542 |      8.382 |         -7.6% |   -9.6% to -2.1% |
+| Live prices ticker |    8.611 |      6.005 |        -29.9% | -30.2% to -28.3% |
+| Trading book       |    8.799 |      8.306 |         -7.7% |  -10.1% to -7.5% |
+| Market order       |  161.000 |     45.429 |        -71.1% | -72.6% to -69.5% |
+| Cancel             |  117.687 |     35.444 |        -69.5% | -73.4% to -64.2% |
 
-The frame tests replay recorded OKX messages from JSON text through the listener. Before timing, the script checks that the two builds deliver the same book after each of 40 frames. During timing it checks the number of deliveries. The socket now uses one topic registry to deliver frames and restore subscriptions. The JSON reader skips more of the message when checking for long integer IDs.
+### Signed requests and socket orders
 
-The `--frames` option replays the book through the live prices import on its own. It uses 25 pairs of at least 300 ms per build. We repeated the run in fresh processes, switching which path came first. We also compared directly with `f994ba7`, the earlier build where the recorded book took 3.3% more CPU time than 0.2.3. Negative values mean less time per frame.
+These additional checks used one process and 15 pairs per row. They exercise more exchanges and have less replication than the main comparison. The new account case includes opening and closing an account for each operation. The socket case uses an already authenticated connection with synthetic responses. All credentials were dummy values.
 
-| Runtime and import                 | Compared with | Runs | Median change |           Range |
-| ---------------------------------- | ------------- | ---: | ------------: | --------------: |
-| Node 24, trading                   | 0.2.3         |    3 |         -7.7% |  -8.5% to -5.0% |
-| Node 24, live prices               | 0.2.3         |    3 |         -3.7% |  -6.2% to -3.7% |
-| Bun 1.5.0, live prices (wall time) | 0.2.3         |    5 |         -6.6% | -10.2% to -4.7% |
-| Node 24, trading                   | `f994ba7`     |    3 |         -1.8% |  -3.6% to -1.4% |
-| Node 24, live prices               | `f994ba7`     |    3 |         -3.5% |  -4.6% to -3.1% |
+| Scenario       | Operation                          | Main, µs | Branch, µs | Paired change |
+| -------------- | ---------------------------------- | -------: | ---------: | ------------: |
+| Reused account | kraken place                       |   53.052 |     32.381 |        -41.7% |
+| Reused account | kraken cancel                      |   41.347 |     25.031 |        -41.1% |
+| Reused account | kraken balances                    |   54.179 |     29.254 |        -45.0% |
+| Reused account | bitfinex place                     |   67.079 |     36.791 |        -44.3% |
+| Reused account | bitfinex cancel                    |   43.381 |     26.159 |        -38.1% |
+| Reused account | bitfinex balances                  |   44.810 |     26.271 |        -41.6% |
+| New account    | kraken place on a new account      |   69.706 |     48.153 |        -27.9% |
+| New account    | kraken cancel on a new account     |   53.205 |     37.881 |        -30.2% |
+| New account    | kraken balances on a new account   |   62.550 |     42.863 |        -33.5% |
+| New account    | bitfinex place on a new account    |   71.821 |     47.623 |        -32.1% |
+| New account    | bitfinex cancel on a new account   |   47.938 |     35.860 |        -22.7% |
+| New account    | bitfinex balances on a new account |   46.982 |     37.361 |        -19.3% |
+| Open socket    | bitvavo place on an open socket    |   24.279 |     20.627 |        -17.4% |
+| Open socket    | bitvavo cancel on an open socket   |    9.246 |      8.468 |        -10.1% |
+| Open socket    | cryptocom place on an open socket  |   16.357 |     11.858 |        -26.9% |
+| Open socket    | cryptocom cancel on an open socket |    9.817 |      9.326 |        -14.5% |
 
-To check whether load order mattered, we ran all three builds together in Node 24. We tried all six load orders for each import. Each process rotated the order of the builds over six warmups and 18 timed rounds. Median paired CPU savings against 0.2.3 were 7.4% for live prices and 5.3% for trading. Against `f994ba7` the savings were 1.9% and 3.7%.
+## Retained memory
 
-We also ran the original benchmark from `f994ba7` unchanged, with seven short samples of at least 40 ms per operation after two warmups. We ran 18 fresh processes per build, using all six launch orders three times each. The median time per book frame was 12.839 µs for 0.2.3, 12.197 µs for `f994ba7` and 11.011 µs for this build. This build was faster than 0.2.3 in 13 of the 18 rounds. For small differences, prefer the longer paired samples.
+These are approximate bytes per instance after forcing garbage collection twice, including heap and array buffers. Each launch used the median of five measurements per build. The queue test keeps the queue alive after its caller lets go of a synthetic response with 1,000 rows. The earlier queue retained the last response.
 
-In a single live prices run on each runtime, book delivery used 6.0% less CPU time than 0.2.3 on Node 22.24.0 and 5.6% less on Deno 2.9.10. We also checked that up to 64 listeners sharing a connection saw the same updates, including tests with contract sizes above and below one.
+| Instance                           | Main, bytes | Branch, bytes | Change |
+| ---------------------------------- | ----------: | ------------: | -----: |
+| Idle account                       |       7,135 |         4,424 | -38.0% |
+| Account after one cancellation     |       7,177 |         6,086 | -15.2% |
+| Account after one order            |       7,165 |         6,641 |  -7.3% |
+| Watching orders                    |      10,999 |         7,651 | -30.4% |
+| Watching after one order           |      11,613 |        10,475 |  -9.8% |
+| 1,000 open orders                  |     754,079 |       399,348 | -47.0% |
+| 1,000 orders with one fill each    |     802,515 |       701,574 | -12.6% |
+| Book, 400 per side                 |      15,826 |        13,488 | -14.8% |
+| Book, 20000 per side               |     369,913 |       328,724 | -11.1% |
+| Idle socket session                |         532 |           436 | -18.0% |
+| Socket session with one key        |       1,077 |           726 | -32.6% |
+| Signed read queue after 1,000 rows |      64,371 |           321 | -99.5% |
 
-### Book delivery by exchange
+**Signing trades some memory for time.** In an isolated test of 768 keys per venue over five rounds, the branch retained about 1,631 to 1,866 bytes of signing state per active key after two signatures. Main retained almost none in this test. Reusing the prepared state saves work on later requests. The cache is keyed by the key object. The test retired the keys and verified collection. This isolated figure is already reflected where applicable in the account measurements. Do not add it a second time.
 
-The `--books` option replays ten recordings through the live prices imports. Each build delivered the same bids and asks on the same frames, with 292 views from 315 messages. Some messages acknowledge a subscription or carry a checksum. The time per frame counts all messages. The test replays HTX as gzip and keeps the compressed updates in the Hyperliquid recording. It uses a contract size of one for each feed.
+## Downloads on a website
 
-The columns show median CPU time per frame in microseconds on Node 24, the median paired change over three runs and the range of those changes. Each run takes 15 alternating pairs after four warmups. Every sample covers at least 300 ms. The middle run reverses the order of the two builds. The OKX recording is the same one as above, measured here among the other feeds.
+Use `createMarketReader` with a prices import for requests alone, `createExchange` with a prices import for live data, or the full exchange for an account. Kraken spot tickers need a live connection. The following OKX sizes are bytes of JavaScript from installed packages, minified with esbuild 0.28.2 and compressed at Node's default settings. The reader is new in this branch.
 
-| Exchange      | Frames | Views | 0.2.3 (µs) | This build (µs) | Change |            Range |
-| ------------- | -----: | ----: | ---------: | --------------: | -----: | ---------------: |
-| `bitfinex`    |     72 |    53 |     24.025 |          16.450 | -28.4% | -33.2% to -24.0% |
-| `bitget`      |     24 |    24 |     23.643 |          22.322 | -11.7% |  -12.7% to -7.2% |
-| `bybit`       |     16 |    16 |     45.085 |          41.172 |  -9.8% |  -10.1% to -7.1% |
-| `coinbase`    |     17 |    17 |     10.862 |           9.313 | -11.3% |  -15.2% to -4.3% |
-| `cryptocom`   |     24 |    23 |     13.609 |          12.924 |  -6.1% |   -7.1% to -5.3% |
-| `gate`        |      4 |     4 |     37.992 |          42.636 |  +2.7% |   -8.8% to +5.0% |
-| `htx`         |     36 |    36 |     84.237 |          65.824 | -16.7% | -17.3% to -14.1% |
-| `hyperliquid` |     51 |    48 |     67.037 |          52.952 | -20.0% | -23.5% to -11.2% |
-| `kraken`      |     31 |    31 |     15.510 |          13.876 |  -9.3% |  -11.0% to -1.9% |
-| `okx`         |     40 |    40 |     14.071 |          13.871 |  -9.9% |  -10.5% to -2.0% |
+| Page         | Version | Minified |   gzip | Brotli |
+| ------------ | ------- | -------: | -----: | -----: |
+| Reader       | Branch  |   26,995 | 11,930 | 10,866 |
+| Live prices  | Main    |   55,132 | 21,215 | 19,232 |
+| Live prices  | Branch  |   48,892 | 20,680 | 18,781 |
+| Full trading | Main    |  100,385 | 38,602 | 34,665 |
+| Full trading | Branch  |   93,473 | 38,212 | 34,452 |
 
-The shortest recording, four Gate frames, took 2.7% more CPU time at the median. The other nine recordings took less time. Longer recordings would give a better estimate for Gate.
+The npm archive went from 326,450 to 252,197 bytes (22.7% smaller). Unpacked size fell from 1,119,472 to 869,500 bytes. Importing all 29 entry points together went from 401,947 to 392,624 bytes minified, 147,651 to 146,158 bytes with gzip and 122,532 to 121,885 bytes with Brotli. The build keeps the declaration documentation and adds no runtime dependency.
 
-### In the browser
+### Browser coverage
 
-We also bundled both versions as minified ES modules and replayed the same messages in headless Chromium 156 with the network offline. We compared the histories and order replies, then timed 17 alternating pairs of at least 120 ms per build after four warmups. We repeated this in nine browser processes, reversing the input order every other run.
+All 21 live prices imports and all 21 full trading imports shrank with each of five toolchains, before compression, with gzip and with Brotli. We compared the same entry code using the installed branch and 0.2.3 packages. We retained the original release measurements for the four standard toolchains. We also built both versions with Vite 7 using Rollup 4.71.1. The table gives the smallest saving in bytes among 42 pages, separately for each column. The smallest margin is only 3 Brotli bytes. Changes to tool versions or surrounding application code can change that result.
 
-Compared with 0.2.3 across the nine runs, median paired wall time for book delivery fell by 4.0% with live prices and 6.3% with trading. Placing an order by name took 65.0% less wall time and cancellation took 65.2% less. These figures measure the library on this machine. A live exchange adds its own latency.
+| Builder         | Minified | gzip | Brotli | Narrowest Brotli margin |
+| --------------- | -------: | ---: | -----: | ----------------------: |
+| esbuild 0.28.2  |    5,795 |  371 |    213 |                     okx |
+| Bun 1.5.0       |    6,022 |  364 |    208 |                   upbit |
+| Vite 8.4.6      |    5,600 |  251 |      9 |                coinbase |
+| webpack 5.114.5 |    5,726 |   72 |      3 |                  kraken |
+| Vite 7.3.8      |    6,001 |  425 |    201 |                  kraken |
 
-The live prices results varied more than the trading results. Relative to 0.2.3 they ranged from 12.9% less time to 5.1% more time. Across nine more comparisons with `f994ba7`, book delivery took 0.8% more time for live prices and 2.5% less time for trading. On this machine the smaller changes are within the variation between runs.
+<details>
+<summary>Show Brotli sizes for each exchange in esbuild.</summary>
 
-## What stays in memory
+| Exchange       | Live prices | Saved | Trading | Saved |
+| -------------- | ----------: | ----: | ------: | ----: |
+| binance        |      17,989 |   452 |  32,848 |   482 |
+| binanceFutures |      18,310 |   378 |  33,472 |   349 |
+| bitfinex       |      18,302 |   394 |  34,809 |   252 |
+| bitget         |      18,143 |   356 |  34,539 |   218 |
+| bitvavo        |      17,970 |   321 |  32,632 |   336 |
+| bybit          |      18,437 |   359 |  33,627 |   239 |
+| bybitFutures   |      18,776 |   447 |  33,887 |   341 |
+| coinbase       |      17,978 |   431 |  49,582 |   444 |
+| cryptocom      |      17,882 |   435 |  32,958 |   267 |
+| gate           |      17,886 |   432 |  34,366 |   219 |
+| htx            |      19,710 |   474 |  36,899 |   379 |
+| hyperliquid    |      19,191 |   472 |  48,342 |   416 |
+| kalshi         |      20,001 |   488 |  44,338 |   409 |
+| kraken         |      18,647 |   391 |  35,622 |   242 |
+| krakenFutures  |      18,909 |   470 |  35,774 |   295 |
+| kucoin         |      18,877 |   382 |  35,742 |   278 |
+| kucoinFutures  |      19,263 |   440 |  36,003 |   274 |
+| mexc           |      18,522 |   432 |  33,181 |   283 |
+| okx            |      18,781 |   451 |  34,452 |   213 |
+| polymarket     |      20,697 |   511 |  52,963 |   415 |
+| upbit          |      17,661 |   471 |  33,554 |   230 |
 
-These are approximate bytes per instance after forced garbage collection on Node. The script keeps several instances alive, divides the change in heap and array buffer usage by their count and reports the median of five rounds. The table shows the median across the same three runs. The instances share input messages and price levels. A book includes its current view of up to 500 levels per side. These figures exclude the rest of the application, the market list and peak temporary allocations.
+</details>
 
-| State held                       | 0.2.3 (bytes) | This build (bytes) |
-| -------------------------------- | ------------: | -----------------: |
-| Idle account                     |         7,135 |              4,519 |
-| Account after one cancellation   |         7,175 |              6,188 |
-| Account after one order          |         7,169 |              6,745 |
-| Account watching orders          |        11,002 |              8,123 |
-| Account watching after one order |        11,621 |             10,957 |
-| 1,000 open orders                |       753,664 |            401,207 |
-| 1,000 orders with one fill each  |       804,743 |            699,669 |
-| Book with 400 levels per side    |        15,821 |             13,496 |
-| Book with 20,000 levels per side |       369,914 |            328,733 |
+## Correctness and release checks
 
-The decoder now keeps its output buffer within the size limit as it grows. We summed the capacity of the output buffers for each recording. The 38 compressed Hyperliquid updates used 26,500 bytes in place of 39,000 and the 36 HTX messages used 31,764 bytes in place of 42,308. These totals count the buffers once per message. They do not measure peak memory or include text conversion.
+A fresh checkout passed formatting, both type checks, the source suite, the build, strict package lint and the installed package smoke test. Both the TypeScript source and installed JavaScript passed **1,734 tests and 11,760 assertions each**. Rebuilding from that checkout produced identical JavaScript and declarations.
 
-For the accounts watching orders, the test uses one listed market and a simulated order feed without a network socket. It waits for the watch to go live before placing the paper order. In a separate check with six accounts per build, the indexes mapping 5,000 client and exchange order IDs retained about 1.90 MB per account in both versions after 29,700 simulated placements, including reused IDs.
+- All 29 entry points loaded. No earlier exported name or public prototype member was missing. The six README examples compiled with TypeScript 5, 6 and 7. A separate check compared the public shapes with main and the earlier branch in 710 TypeScript assignments after omitting nominal private fields.
+- All 168 bundles from esbuild, Bun, Vite 8 and webpack opened in offline Chromium. Each matched the previous public methods and advertised capabilities, changed region, switched back and closed without making a network request.
+- In 20,000 simulated order validations, the same 6,895 were accepted and the same 13,105 refused. We also checked 97,194 signed requests and 44,352 independently calculated authentication outputs on Node and Bun. The comparison used mock accounts. No live private orders were submitted.
+- Regression tests cover preserving earlier book views, precision and order IDs, key retirement, delivery during reconnection and listener cleanup after exceptions. The standalone `SocketSession`, `WakeMonitor` and `CandleBuffer` helpers now use native private fields. Use the original instance as the receiver. Calling methods through an unbound JavaScript proxy can throw where it previously worked.
+
+These checks establish coverage of the documented API and the recorded scenarios. They cannot establish equivalence for every possible message or account.
+
+### Public exchange checks
+
+**Two runs on GitHub Actions had zero failures.** A temporary read-only workflow ran the existing nightly suite on the branch at `b9f35a6` without notifications or issue updates. The [first run](https://github.com/Pairlens/fast-exchange-connectors/actions/runs/53068871558/attempts/1) had 265 confirmed and 4 quiet. The [repeat](https://github.com/Pairlens/fast-exchange-connectors/actions/runs/53068871558/attempts/2) had 265 confirmed and 4 quiet. Across the two runs, 266 of 269 distinct checks confirmed the expected behavior at least once. Candle feeds stayed quiet on both runs for Kalshi, Upbit Thailand and Upbit Singapore. A quiet period means there was too little activity to make the check conclusive. The [scheduled run on main](https://github.com/Pairlens/fast-exchange-connectors/actions/runs/52974449844) also succeeded.
+
+The nightly suite covers 23 configurations. It uses Binance's public data service for spot and its test network for futures. It omits Bybit because of regional restrictions on GitHub runners. We separately checked Bybit spot and futures markets, ticker, book, trades and candles using its public API. All ten reads passed on both versions. For Bybit streams, we replayed recorded spot and futures books. We made no private requests to live exchanges.
+
+<details>
+<summary>Show public checks on GitHub Actions by configuration.</summary>
+
+| Configuration      | First confirmed | First quiet | Repeat confirmed | Repeat quiet |
+| ------------------ | --------------: | ----------: | ---------------: | -----------: |
+| binance            |              11 |           0 |               11 |            0 |
+| binance in the US  |              11 |           0 |               11 |            0 |
+| binance-futures    |              14 |           0 |               14 |            0 |
+| bitfinex           |              10 |           1 |               11 |            0 |
+| bitget             |              11 |           0 |               11 |            0 |
+| bitvavo            |              11 |           0 |               11 |            0 |
+| coinbase           |              11 |           0 |               11 |            0 |
+| cryptocom          |              11 |           0 |               11 |            0 |
+| gate               |              11 |           0 |               11 |            0 |
+| htx                |              11 |           0 |               11 |            0 |
+| hyperliquid        |              14 |           0 |               14 |            0 |
+| kalshi             |              10 |           1 |               10 |            1 |
+| kraken             |              11 |           0 |               11 |            0 |
+| kraken-futures     |              15 |           0 |               15 |            0 |
+| kucoin             |              11 |           0 |               11 |            0 |
+| kucoin-futures     |              15 |           0 |               15 |            0 |
+| mexc               |               9 |           0 |                9 |            0 |
+| okx                |              11 |           0 |               11 |            0 |
+| okx, futures       |              15 |           0 |               15 |            0 |
+| polymarket         |              11 |           0 |               11 |            0 |
+| upbit              |              11 |           0 |               10 |            1 |
+| upbit in Singapore |              10 |           1 |               10 |            1 |
+| upbit in Thailand  |              10 |           1 |               10 |            1 |
+| Total              |             265 |           4 |              265 |            4 |
+
+</details>
+
+### Local network comparison
+
+The read-only nightly suite returned **identical results for all 269 checks** on main and the branch. Each had 191 passes, 5 quiet periods and 73 failures after a retry with a one-second wait. The branch ran twice with the same failure count. The failures were 18 candle streams, 18 reconnects, 17 book streams, 12 ticker streams, 6 trade streams and the two Kraken ticker reads that require a live connection. Direct WebSocket attempts to Kraken, OKX and Upbit also failed outside the connectors. This is consistent with network limitations and does not establish that the feeds work.
+
+The table includes the ten Bybit checks. Regional and derivatives configurations have separate rows.
+
+<details>
+<summary>Show matching local outcomes by exchange and configuration.</summary>
+
+| Configuration      | Passed | Quiet | Failed |
+| ------------------ | -----: | ----: | -----: |
+| binance            |     10 |     0 |      1 |
+| binance in the US  |     10 |     0 |      1 |
+| binance-futures    |     13 |     0 |      1 |
+| bitfinex           |      6 |     0 |      5 |
+| bitget             |      7 |     0 |      4 |
+| bitvavo            |      8 |     0 |      3 |
+| bybit              |      5 |     0 |      0 |
+| bybitFutures       |      5 |     0 |      0 |
+| coinbase           |      6 |     0 |      5 |
+| cryptocom          |      6 |     0 |      5 |
+| gate               |      8 |     0 |      3 |
+| htx                |      7 |     0 |      4 |
+| hyperliquid        |      9 |     0 |      5 |
+| kalshi             |     10 |     1 |      0 |
+| kraken             |      4 |     0 |      7 |
+| kraken-futures     |     10 |     0 |      5 |
+| kucoin             |      8 |     0 |      3 |
+| kucoin-futures     |     12 |     0 |      3 |
+| mexc               |      6 |     0 |      3 |
+| okx                |      8 |     0 |      3 |
+| okx, futures       |     12 |     0 |      3 |
+| polymarket         |     10 |     1 |      0 |
+| upbit              |      7 |     1 |      3 |
+| upbit in Singapore |      7 |     1 |      3 |
+| upbit in Thailand  |      7 |     1 |      3 |
+| Total              |    201 |     5 |     73 |
+
+</details>
+
+Use `bun run nightly` to repeat the public checks on a host with exchange WebSocket access. The temporary workflow was removed after verification.
 
 ## Repeat the comparison
 
@@ -203,6 +313,10 @@ previous=../previous/node_modules/@pairlens/fast-exchange-connectors/dist
 node --expose-gc scripts/bench.mjs "$previous" dist
 node scripts/bench.mjs --frames "$previous" dist
 node scripts/bench.mjs --books "$previous" dist
+node scripts/bench.mjs --contracts "$previous" dist
+node scripts/bench.mjs --signed "$previous" dist
+node scripts/bench.mjs --fresh-account "$previous" dist
+node scripts/bench.mjs --socket-orders "$previous" dist
 bun scripts/bench.mjs --frames "$previous" dist
 bun run smoke --test-built "$previous"
 ```
