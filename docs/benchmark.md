@@ -2,7 +2,7 @@
 
 The [weekly run](https://github.com/Pairlens/fast-exchange-connectors/actions/workflows/benchmark.yml) compares the package built from a commit with the latest published clients. It tests local work with recorded and synthetic replies. It uses dummy credentials and sends no orders to an exchange.
 
-See [the latest performance retest](benchmark-retest.md), [the previous latency and memory review](benchmark-memory.md), [browser size and CPU against binance-api-node](benchmark-web.md), [the previous comparison](benchmark-ids.md) and the [first full run](benchmark-results.md) for worked examples.
+See [the 2% browser budget and Node performance review](benchmark-budget.md), [the previous performance retest](benchmark-retest.md), [the previous latency and memory review](benchmark-memory.md), [browser size and CPU against binance-api-node](benchmark-web.md), [the previous comparison](benchmark-ids.md) and the [first full run](benchmark-results.md) for worked examples.
 
 ## Run it yourself
 
@@ -24,6 +24,19 @@ The weekly workflow uses `--browser`. This adds seven minified ESM bundles using
 Each factory must sign a simulated spot market buy and read the reply. The runner checks the endpoint, side, quantity, order type, client order ID, credentials and HMAC. The probe runs in a Node VM with web APIs and a simulated transport. It omits Node crypto for CCXT and the Node proxy agent for binance-api-node. No client code is added to this package.
 
 The browser table is informational. A broken build or invalid order fails the run. The existing npm size and timing thresholds are unchanged. Omit `--browser` to collect only the original Node measurements. Replays automatically repeat the browser builds when the original run included them. The browser flag on a fresh quick run builds the same bundles as a full run.
+
+### Browser size checks against v0.2.3
+
+The pull request workflow checks each page and the combined prices, trading and all-exports bundles with esbuild. A 2% allowance applies separately to minified, gzip and Brotli bytes. A smaller page cannot offset growth on another page. The npm archive has a separate target in the weekly run.
+
+```bash
+previous=$(mktemp -d)
+npm install --prefix "$previous" --ignore-scripts --no-save --no-audit --no-fund @pairlens/fast-exchange-connectors@0.2.3
+bun run smoke --test-built --max-growth-percent 2 "$previous/node_modules/@pairlens/fast-exchange-connectors/dist"
+bun run bench:sites --max-growth-percent 2
+```
+
+The last command checks a prices page and a trading page for every adapter in esbuild, Bun, Vite 7, Vite 8 and webpack. To test one adapter, add its name, as in `bun run bench:sites --max-growth-percent 2 okx`. Without the growth option, both commands require every measured size to shrink when a reference is present.
 
 ## Audit an existing result
 
