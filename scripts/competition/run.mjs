@@ -6,24 +6,31 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
 import { cpus, release, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { install } from './install.mjs'
+import { install, installBundler } from './install.mjs'
 import { checksums, score } from './score.mjs'
 
 const {
-  values: { quick, replay, out: destination },
+  values: { browser: withBrowser, quick, replay, out: destination },
 } = parseArgs({
   options: {
+    browser: { type: 'boolean', default: false },
     quick: { type: 'boolean', default: false },
     replay: { type: 'string' },
     out: { type: 'string' },
   },
 })
+// A replay keeps the browser comparison if the original run included it.
+const browser =
+  withBrowser ||
+  (!!replay &&
+    JSON.parse(readFileSync(join(replay, 'run.json'))).browser === true)
 const out = resolve(destination ?? join('competition-out', String(Date.now())))
 mkdirSync(resolve(out, '..'), { recursive: true })
 mkdirSync(out)
@@ -33,6 +40,7 @@ const write = (file, data) =>
 const version = (cmd, ...args) =>
   execFileSync(cmd, args, { encoding: 'utf8' }).trim()
 const info = {
+  browser,
   started: new Date().toISOString(),
   quick,
   replay: !!replay,
@@ -102,6 +110,22 @@ try {
     orderArgs[1],
   ])
   collect('memory', 'memory.json', [...orderArgs, ...mode])
+  if (browser) {
+    console.error('Measuring browser bundles')
+    installBundler(work, out, replay)
+    const dir = join(out, 'browser')
+    mkdirSync(dir)
+    execFileSync(
+      process.execPath,
+      [
+        '--experimental-vm-modules',
+        join(import.meta.dirname, 'browser.mjs'),
+        work,
+        dir,
+      ],
+      { stdio: 'inherit' },
+    )
+  }
 } finally {
   rmSync(work, { recursive: true, force: true })
 }

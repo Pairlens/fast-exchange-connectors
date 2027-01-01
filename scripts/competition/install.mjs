@@ -44,6 +44,43 @@ function pack(spec, dir) {
   return { name, version, size, unpackedSize, integrity }
 }
 
+function installProject(dir, evidence, replay, project, specs) {
+  const files = ['package.json', 'package-lock.json']
+  if (replay) {
+    for (const file of files)
+      copyFileSync(join(replay, 'locks', project, file), join(dir, file))
+  } else {
+    writeFileSync(join(dir, 'package.json'), '{"private":true}\n')
+    npm(
+      dir,
+      'install',
+      '--prefer-online',
+      '--package-lock-only',
+      '--save-exact',
+      ...specs,
+    )
+  }
+  for (const file of files) copyFileSync(join(dir, file), join(evidence, file))
+  npm(dir, 'ci')
+}
+
+// Keep the browser tool separate from the clients. Use the same esbuild
+// version as the published package smoke test, including on fresh runs.
+export const esbuildVersion = '0.28.2'
+export function installBundler(work, out, replay) {
+  const dir = join(work, 'tools')
+  const evidence = join(out, 'locks', 'tools')
+  mkdirSync(dir)
+  mkdirSync(evidence, { recursive: true })
+  const version = esbuildVersion
+  installProject(dir, evidence, replay, 'tools', ['esbuild@' + version])
+  requireVersion(dir, 'esbuild')
+  assert.equal(
+    read(join(dir, 'node_modules/esbuild/package.json')).version,
+    version,
+  )
+}
+
 // Keep the clients out of the library dependency graph. Each project has
 // its own module resolution and an archived lock including transitive pins.
 export function install(work, out, replay) {
@@ -57,29 +94,10 @@ export function install(work, out, replay) {
     mkdirSync(evidence, { recursive: true })
     const local = project === 'candidate'
     const candidate = local && pack('.', dir)
-    const files = ['package.json', 'package-lock.json']
-    if (replay) {
-      for (const file of files)
-        copyFileSync(join(replay, 'locks', project, file), join(dir, file))
-    } else {
-      writeFileSync(join(dir, 'package.json'), '{"private":true}\n')
-      const specs = local
-        ? ['./candidate.tgz']
-        : names.map((n) => n + '@latest')
-      npm(
-        dir,
-        'install',
-        '--prefer-online',
-        '--package-lock-only',
-        '--save-exact',
-        ...specs,
-      )
-    }
-    const manifest = read(join(dir, files[0]))
-    const lock = read(join(dir, files[1]))
-    for (const file of files)
-      copyFileSync(join(dir, file), join(evidence, file))
-    npm(dir, 'ci')
+    const specs = local ? ['./candidate.tgz'] : names.map((n) => n + '@latest')
+    installProject(dir, evidence, replay, project, specs)
+    const manifest = read(join(dir, 'package.json'))
+    const lock = read(join(dir, 'package-lock.json'))
     versions[project] = {}
     for (const name of names) {
       const pin = lock.packages['node_modules/' + name]

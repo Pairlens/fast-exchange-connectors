@@ -6,6 +6,7 @@ import { projects } from './install.mjs'
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { browserFiles, browserReport, summarizeBrowser } from './browser.mjs'
 import { summarizeCpu } from './cpu.mjs'
 import { summarizeMemory } from './memory.mjs'
 
@@ -28,6 +29,7 @@ export function checksums(dir, quick) {
     'stream.csv',
     'binance-clients.csv',
     ...orderFiles(quick),
+    ...(read(dir, 'run.json').browser ? browserFiles : []),
     ...Object.keys(projects).flatMap((name) => [
       'locks/' + name + '/package.json',
       'locks/' + name + '/package-lock.json',
@@ -119,6 +121,7 @@ export function score(dir) {
     throw Error('A benchmark input changed after collection.')
   const size = packages(read(dir, 'sizes.json'))
   checkPins(dir, run.versions, size.rows)
+  const browser = run.browser ? summarizeBrowser(dir, run.versions) : undefined
   const memory = summarizeMemory(read(dir, 'memory.json').samples, quick)
   const cpu = summarizeCpu(dir, quick)
   const orders = latency(dir, quick)
@@ -261,8 +264,10 @@ export function score(dir) {
     'The final four rows compare numeric output with raw SDK replies. These four rows are informational. Package sizes exclude dependencies. See docs/benchmark.md for the workload, client names and replay instructions.',
     '',
   )
+  if (browser) lines.push(browserReport(browser))
   return {
     pass: quick ? null : pass,
+    browser,
     orders,
     size,
     cpu,
