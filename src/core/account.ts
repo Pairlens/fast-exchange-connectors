@@ -724,6 +724,7 @@ export function createAccount(deps: AccountDeps): Account {
     market: Market,
     order: ReturnType<typeof theirs>,
     what: ExchangeError,
+    triedWaiting = false,
   ): Promise<CancelAnswer> {
     const gone = what.kind === 'gone'
     if (!gone && !isLost(what)) {
@@ -742,10 +743,19 @@ export function createAccount(deps: AccountDeps): Account {
       if (gone) {
         if (found?.state !== 'open') return refused(what)
         const { nowId, id } = found
-        const moved = nowId && nowId !== id
         let next
-        if (moved) next = file.cancel(market, nowId, key)
-        else if ('ownId' in order && found.trigger && file.cancelWaiting) {
+        if (nowId) {
+          // A lookup by the live number can return the parent and that
+          // very same live number. Never send the same cancellation twice.
+          if (nowId === ('id' in order ? order.id : id)) return refused(what)
+          next = file.cancel(market, nowId, key)
+        } else if (
+          !triedWaiting &&
+          file.cancelWaiting &&
+          found.trigger &&
+          found.marketId === market.id &&
+          (!('id' in order) || order.id === id)
+        ) {
           next = [file.cancelWaiting(market, id, key)]
         } else return refused(what)
         try {
@@ -754,8 +764,8 @@ export function createAccount(deps: AccountDeps): Account {
         } catch (error) {
           // A trigger can fire between the lookup and the cancel. Follow it once.
           const why = asTrouble(error)
-          if (moved && why.kind === 'gone') return refused(why)
-          return checkCancellation(market, { id: nowId ?? id }, why)
+          if (nowId && why.kind === 'gone') return refused(why)
+          return checkCancellation(market, { id: nowId ?? id }, why, true)
         }
       }
       if (found) return found.state === 'open' ? refused(what) : cancelled()

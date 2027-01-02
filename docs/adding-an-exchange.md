@@ -30,8 +30,10 @@ Custom adapters should import `withAccount` from the package root. It includes a
 | `walksBook`                     | `walk` from `core/order`          |
 | `worstPrice`                    | `worstFromBook` from `core/order` |
 | `triggersByPrice`               | `notPassed` from `core/order`     |
+| `inTurn`                        | `inTurn` from `core/asker`        |
+| `fills` for account history     | `orderFills` from `core/account`  |
 
-Kraken Futures uses `{ say, look }`. HTX uses `{ worstFromBook, notPassed }`. Keep tests that exercise those paths through the public account, since calling the message formatter alone skips this wiring.
+For a built-in adapter with `setLeverage`, use `withLeverage` from `core/connect`. It includes the margin rules and takes the same arguments as the internal `withAccount`. Kraken Futures uses `withLeverage` with `{ say, look, inTurn }`. HTX uses `withAccount` with `{ orderFills, worstFromBook, notPassed }`. Keep tests that exercise those paths through the public account, since calling the message formatter alone skips this wiring.
 
 If you catch yourself keeping something in a variable of your file, stop. Either the core does it already, or the format is missing something, and then the format is what should grow.
 
@@ -173,6 +175,7 @@ This is the part where a mistake costs somebody money, so the core reads and che
 | pays whoever brings it orders (OKX)                                              | `broker`: what its mark is made of, and what is wrong with one. `place`, `sign` and `ownId` get it as `broker`. A line in `docs/brokers.md`, with a link |
 | takes a stop and a target along with the order                                   | `takesExits`, and `exitsRefused` when it refuses only those                                                                                              |
 | takes a stop and a target as one order (OKX, Coinbase)                           | `takesPairs`, and `otherTrigger` in `place`                                                                                                              |
+| accepts a cancellation by client ID for a specific market                        | `cancelOwn` when the exchange number is unknown. Use `cancelWaiting` only after a lookup confirms the market and requested identifier of a waiting order |
 | keeps orders that wait on a list of their own (OKX)                              | several places in `cancel` and `order`                                                                                                                   |
 | gives a stop a new number when it goes off (OKX, Gate)                           | `nowId`, and `id` stays the first one                                                                                                                    |
 | tells of that only a moment later (Binance futures)                              | `linksLater` as well                                                                                                                                     |

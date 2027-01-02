@@ -4,7 +4,7 @@
 
 ## What changed
 
-The installed package uses Node's built-in synchronous HMAC and hash functions on Node. The Node path keeps no signing key between requests. Browsers, Bun and Deno continue using noble. Both implementations share byte encoding and strict Base64 decoding. [Deployment notes](RELEASING.md#check-both-signing-implementations) cover the private module map, including a new mapping needed when serving raw browser modules with a handwritten import map.
+The installed package uses Node's built-in synchronous HMAC and hash functions on Node. That build kept no Node signing key between requests. The current branch reuses a native secret key for the same account and secret, and creates a new HMAC for every message. Browsers, Bun and Deno continue using noble. Both implementations share byte encoding and strict Base64 decoding. [Deployment notes](RELEASING.md#check-both-signing-implementations) cover the private module map, including a new mapping needed when serving raw browser modules with a handwritten import map.
 
 Canonical positive amounts on decimal ticks now need one format check. Other amounts still go through exact arithmetic and validation. Moving stream and rounding types alongside their public uses let the build drop private declarations. The public entry points still expose all 17 exchanges.
 

@@ -617,7 +617,7 @@ export type AccountFile<
   cancel: (market: Market, id: string, key: Key) => Array<Question<void>>
   /** A direct cancellation by our id on this market, when its number is unknown. */
   cancelOwn?: (market: Market, ownId: string, key: Key) => Question<void>
-  /** After cancelOwn says gone and a lookup confirms a separate waiting order. */
+  /** Only after the regular cancel says gone and the market and waiting order are verified. */
   cancelWaiting?: (market: Market, id: string, key: Key) => Question<void>
   /**
    * One order, by its number or by ours, in every place it may be in. Null, or

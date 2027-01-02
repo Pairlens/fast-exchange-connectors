@@ -19,6 +19,8 @@ The runner prints the new directory under `competition-out/`. To choose a new di
 
 The runner builds and packs this checkout. It installs the archive, the published connector, CCXT, the Binance SDKs, binance-api-node and @ygcc/ygcc in separate consumer projects. Each fresh run asks npm for the `latest` tag of each external client and Axios, saves exact versions, then uses `npm ci` with the resulting lockfiles. The measured clients come from those installations. The comparison libraries stay out of the shipped package. If a new version stops working with the harness, the run fails. It never silently substitutes an older version.
 
+See [the separate Bybit and OKX spot experiment](../scripts/competition/venues/README.md) to compare signed orders with CCXT and YGCC on two additional venues. These results have their own rotation and do not enter the weekly Binance score.
+
 ### Browser builds
 
 The weekly workflow uses `--browser`. This adds seven minified ESM bundles using a separate installation of esbuild 0.28.2. The runner compares a Binance trading factory and a Binance plus OKX pair using individual exchange imports. A client that supports only Binance appears only in the first comparison. Browser measurements use the clients installed for the Node tests and run afterward.

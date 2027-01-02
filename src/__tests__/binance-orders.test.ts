@@ -986,7 +986,7 @@ describe('cancelling', () => {
       ['GET', { clientAlgoId: 'mine1' }],
       ['DELETE', { algoId: '88' }],
       ['GET', { symbol: perp.id, orderId: '88' }],
-      ['GET', { symbol: perp.id, algoId: '88' }],
+      ['GET', { algoId: '88' }],
       ['GET', { symbol: perp.id, orderId: '99' }],
       ['DELETE', { symbol: perp.id, orderId: '99' }],
       ['GET', { symbol: perp.id, orderId: '99' }],
@@ -1010,6 +1010,76 @@ describe('cancelling', () => {
     )
   })
 
+  it('never sends an account-wide cancel for the wrong market or order number', async () => {
+    const { net, account } = start(binanceFutures)
+    net
+      .answer('DELETE', no(-2011, 'Unknown order sent.'))
+      .answer(
+        'GET https://fapi.binance.com/fapi/v1/order',
+        no(-2013, 'Order does not exist.'),
+      )
+      .answer(
+        'GET https://fapi.binance.com/fapi/v1/algoOrder',
+        rawWaiting({ symbol: 'ETHUSDT' }),
+        rawWaiting({ algoId: 89 }),
+      )
+    for (let i = 0; i < 2; i++) {
+      expect((await account.cancelOrder(perp, { id: '88' })).state).toBe(
+        'refused',
+      )
+    }
+    expect(
+      net.sent.filter(
+        ({ method, url }) => method === 'DELETE' && url.includes('/algoOrder'),
+      ),
+    ).toHaveLength(0)
+  })
+
+  it('does not follow a fired order with a different parent number', async () => {
+    const { net, account } = start(binanceFutures)
+    net
+      .answer('DELETE', no(-2011, 'Unknown order sent.'), {})
+      .answer(
+        'GET https://fapi.binance.com/fapi/v1/order',
+        no(-2013, 'Order does not exist.'),
+        rawFuture({ orderId: 99 }),
+      )
+      .answer(
+        'GET https://fapi.binance.com/fapi/v1/algoOrder',
+        rawWaiting({
+          algoId: 89,
+          algoStatus: 'TRIGGERED',
+          actualOrderId: '99',
+        }),
+      )
+    expect((await account.cancelOrder(perp, { id: '88' })).state).toBe(
+      'refused',
+    )
+    expect(net.sent.filter(({ method }) => method === 'DELETE')).toHaveLength(1)
+  })
+
+  it('checks a waiting order only once more when it stays open after a missing cancel', async () => {
+    const { net, account } = start(binanceFutures)
+    net
+      .answer('DELETE', no(-2011, 'Unknown order sent.'))
+      .answer(
+        'GET https://fapi.binance.com/fapi/v1/order',
+        no(-2013, 'Order does not exist.'),
+      )
+      .answer('GET https://fapi.binance.com/fapi/v1/algoOrder', rawWaiting())
+    expect((await account.cancelOrder(perp, { id: '88' })).state).toBe(
+      'refused',
+    )
+    expect(net.sent.map(({ method }) => method)).toEqual([
+      'DELETE',
+      'GET',
+      'GET',
+      'DELETE',
+      'GET',
+      'GET',
+    ])
+  })
+
   it('goes to the list the order is on', async () => {
     const { net, account } = start(binanceFutures)
     net
@@ -1018,6 +1088,11 @@ describe('cancelling', () => {
         rawFuture({ status: 'CANCELED' }),
         no(-2011, 'Unknown order sent.'),
       )
+      .answer(
+        'GET https://fapi.binance.com/fapi/v1/order',
+        no(-2013, 'Order does not exist.'),
+      )
+      .answer('GET https://fapi.binance.com/fapi/v1/algoOrder', rawWaiting())
       .answer('DELETE https://fapi.binance.com/fapi/v1/algoOrder', {
         algoId: 88,
         code: '200',
@@ -1039,9 +1114,11 @@ describe('cancelling', () => {
         { symbol: 'BTCUSDT', orderId: '88' },
       ],
       [
-        'DELETE fapi.binance.com/fapi/v1/algoOrder',
-        { symbol: 'BTCUSDT', algoId: '88' },
+        'GET fapi.binance.com/fapi/v1/order',
+        { symbol: 'BTCUSDT', orderId: '88' },
       ],
+      ['GET fapi.binance.com/fapi/v1/algoOrder', { algoId: '88' }],
+      ['DELETE fapi.binance.com/fapi/v1/algoOrder', { algoId: '88' }],
     ])
   })
 

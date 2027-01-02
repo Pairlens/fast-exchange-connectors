@@ -44,19 +44,42 @@ export async function ygcc(
   } finally {
     globalThis.fetch = offline
   }
+  // The CPU fixture reuses one ID and parameter object for every client.
+  // Latency and memory runs receive a fresh client ID with each order.
+  const fixed =
+    clientId === undefined
+      ? undefined
+      : {
+          newOrderRespType: 'RESULT',
+          newClientOrderId: clientId,
+        }
   return {
     wire,
     fetch: wire.fetch,
-    market: (newClientOrderId = clientId) =>
-      api.createOrder(symbol, 'MARKET', 'BUY', 0.012, undefined, {
-        newOrderRespType: 'RESULT',
-        newClientOrderId,
-      }),
-    limit: (newClientOrderId = clientId) =>
-      api.createOrder(symbol, 'LIMIT', 'SELL', 0.012, 49000, {
-        newOrderRespType: 'RESULT',
-        newClientOrderId,
-      }),
+    market: (newClientOrderId) =>
+      api.createOrder(
+        symbol,
+        'MARKET',
+        'BUY',
+        0.012,
+        undefined,
+        fixed ?? {
+          newOrderRespType: 'RESULT',
+          newClientOrderId,
+        },
+      ),
+    limit: (newClientOrderId) =>
+      api.createOrder(
+        symbol,
+        'LIMIT',
+        'SELL',
+        0.012,
+        49000,
+        fixed ?? {
+          newOrderRespType: 'RESULT',
+          newClientOrderId,
+        },
+      ),
     cancel: (_, id = orderId) => api.cancelOrder(id, symbol),
     close() {
       globalThis.fetch = offline

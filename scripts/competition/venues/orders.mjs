@@ -41,7 +41,16 @@ const okx = venue === 'okx'
 const raw = JSON.parse(
   readFileSync('src/__tests__/frames/' + venue + '-reads.json'),
 )
-const markets = okx ? raw.spot : raw.markets
+// Use a single instrument in each client's preloaded market table.
+const markets = okx
+  ? { ...raw.spot, data: raw.spot.data.slice(0, 1) }
+  : {
+      ...raw.markets,
+      result: {
+        ...raw.markets.result,
+        list: raw.markets.result.list.slice(0, 1),
+      },
+    }
 const symbol = okx ? 'BTC-USDT' : 'ETHBTC'
 const market = okx
   ? { base: 'BTC', quote: 'USDT' }

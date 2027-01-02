@@ -813,6 +813,30 @@ describe('a cancel', () => {
     ])
   })
 
+  it('does not cancel the same live order twice when a lookup gives its parent id', async () => {
+    const { net, account } = start({
+      cancel: (_, id) => [
+        {
+          to: '/cancel?' + id,
+          signed: true,
+          method: 'POST',
+          read: () => null as never,
+        },
+      ],
+    })
+    net.answer('/cancel?', {}).answer('/order?', {
+      order: { id: '88', nowId: '99', state: 'open', marketId: A.id },
+    })
+    expect(await account.cancelOrder(A, { id: '99' })).toMatchObject({
+      state: 'refused',
+      error: { kind: 'gone' },
+    })
+    expect(net.sent.map(({ url }) => new URL(url).pathname)).toEqual([
+      '/cancel',
+      '/order',
+    ])
+  })
+
   it('keeps a null reply distinct from a successful empty cancellation', async () => {
     const { net, account } = start({
       cancel: () => [
