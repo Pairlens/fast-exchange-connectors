@@ -1,12 +1,12 @@
 // Copyright (c) 2026 Juan Ignacio Molina Estrada
 // SPDX-License-Identifier: MIT
 import { describe, expect, it } from 'bun:test'
-import { orderNumbers } from '../core/names'
+import { orderIndex, orderNumbers } from '../core/names'
 
 // The two directions have their own insertion orders. A new request drops
 // only our number, even if the request fails and no reply ever replaces it.
-function compare(limit: number) {
-  const actual = orderNumbers(limit)
+function compare(limit: number, factory = orderNumbers) {
+  const actual = factory(limit)
   const numbers = new Map<string, string>()
   const names = new Map<string, string>()
   const seen = new Set<string>()
@@ -102,6 +102,42 @@ describe('remembering order numbers', () => {
         if (i % 5) reply(name, String(i % 6))
         if (i % 3 === 0) reply('119', String(i))
       }
+    }
+  })
+})
+
+describe('an order index with arbitrary IDs', () => {
+  it('keeps both directions exact across growth, eviction and a reused name', () => {
+    const orders = orderIndex(5000)
+    const own = (n: number) => 'own-' + (Math.imul(n, 7919) >>> 0).toString(16)
+    const id = (n: number) => '9000000000000000' + n
+    for (let i = 0; i < 12203; i++) {
+      orders.forget(own(i))
+      orders.put(own(i), id(i))
+    }
+    for (let i = 0; i < 12203; i++) {
+      expect(orders.get(own(i))).toBe(i < 7203 ? undefined : id(i))
+      expect(orders.get(id(i), true)).toBe(i < 7203 ? undefined : own(i))
+    }
+    orders.forget(own(8401))
+    expect(orders.get(own(8401))).toBeUndefined()
+    expect(orders.get(id(8401), true)).toBe(own(8401))
+    orders.put(own(8401), id(12203))
+    expect(orders.get(own(7203))).toBe(id(7203))
+    expect(orders.get(id(7203), true)).toBeUndefined()
+    expect(orders.get(own(8401))).toBe(id(12203))
+  })
+  it('keeps independent insertion order even with collisions and late replies', () => {
+    for (const limit of [1, 9, 27]) {
+      const { send, reply } = compare(limit, orderIndex)
+      for (let n = 0; n < 40; n++)
+        reply('order' + n + 'same', 'exchange' + n + 'same')
+      send('order37same')
+      reply('order33same', 'exchange38same')
+      reply('order37same', 'other')
+      reply('order37same', 'other2')
+      reply('', 'x')
+      send('')
     }
   })
 })

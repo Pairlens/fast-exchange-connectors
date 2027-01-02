@@ -56,6 +56,18 @@ describe('a long number', () => {
     })
   })
 
+  it('keeps quoted and numeric IDs exact on both sides of the short reply limit', () => {
+    const id = '9876543210987654321'
+    for (const length of [511, 512, 513]) {
+      const text = `{"quoted":"${id}","ids":[ \t-${id},
+${id}]}`
+      expect(readJson(text.padStart(length))).toEqual({
+        quoted: id,
+        ids: ['-' + id, id],
+      })
+    }
+  })
+
   it('keeps all of its digits, as text', () => {
     expect(
       readJson('{"id":1234567890123456789,"all":[-1234567890123456],"n":12.5}'),

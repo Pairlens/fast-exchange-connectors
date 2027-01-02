@@ -22,6 +22,9 @@ function nativeKey(key) {
   return handle
 }
 
+export const signBase64 = (key, text) =>
+  createHmac('sha256', nativeKey(key)).update(text).digest('base64')
+
 export const signHex = (key, text) =>
   createHmac('sha256', nativeKey(key)).update(text).digest('hex')
 

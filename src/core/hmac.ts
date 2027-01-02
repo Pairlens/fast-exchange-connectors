@@ -5,7 +5,7 @@
 import { hmac } from '@noble/hashes/hmac.js'
 import { _SHA256, sha256, sha384, sha512 } from '@noble/hashes/sha2.js'
 import { fromBase64 } from './base64'
-import { bytesOf, encoder, hex } from './encoding'
+import { base64, bytesOf, encoder, hex } from './encoding'
 import type { Key } from '../types'
 
 export {
@@ -122,6 +122,8 @@ function sign(key: Key, text: string, asHex: boolean): string | Uint8Array {
 }
 
 export const signSha256 = (key: Key, text: string) => sign(key, text, false)
+export const signBase64 = (key: Key, text: string) =>
+  base64(signSha256(key, text))
 export const signHex = (key: Key, text: string) => sign(key, text, true)
 
 // The signer identifies both the hash and the spelling of the secret.

@@ -21,8 +21,12 @@
  */
 
 import { ZERO, decimal, divide, minus, writeDecimal } from '../core/decimal'
+import { isoTime } from '../core/time'
 import { isEuropean } from '../core/europe'
-import { base64, signSha256 } from '../core/hmac'
+import { signBase64 } from '../core/hmac'
+import { cancelById } from '../core/cancel'
+import { signedHeaders } from '../core/headers'
+import { simpleJson } from '../core/json'
 import { fitId } from '../core/own-id'
 import type {
   AccountFile,
@@ -151,17 +155,17 @@ const ask = <T>(
 
 /** Something that changes the account. */
 const act = <T>(
-  path: string,
-  body: object,
+  to: string,
+  body: object | string,
   read: (data: Array<any>) => T,
 ): Ask<T> => ({
-  to: `/api/v5${path}`,
+  to,
   weight: 1,
   signed: true,
   read: ({ data }) => read(data),
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify(body),
+  body: typeof body === 'string' ? body : JSON.stringify(body),
   urgent: true,
 })
 
@@ -171,18 +175,19 @@ const sign: AccountFile['sign'] = (
   at,
   where,
 ) => {
-  const moment = new Date(at).toISOString()
+  const moment = isoTime(at)
   const signed = `${moment}${method ?? 'GET'}${to}${body ?? ''}`
+  const signature = signBase64(key, signed)
+  const auth: Record<string, string> = {
+    'OK-ACCESS-KEY': key.apiKey,
+    'OK-ACCESS-SIGN': signature,
+    'OK-ACCESS-TIMESTAMP': moment,
+    'OK-ACCESS-PASSPHRASE': key.passphrase,
+  }
   return {
     to: HOME[companyOf(where)] + to,
     body,
-    headers: {
-      ...headers,
-      'OK-ACCESS-KEY': key.apiKey,
-      'OK-ACCESS-SIGN': base64(signSha256(key, signed)),
-      'OK-ACCESS-TIMESTAMP': moment,
-      'OK-ACCESS-PASSPHRASE': key.passphrase,
-    },
+    headers: signedHeaders(headers, auth),
   }
 }
 
@@ -197,7 +202,7 @@ export function signIn(key: Key, at: number): string {
         apiKey: key.apiKey,
         passphrase: key.passphrase,
         timestamp,
-        sign: base64(signSha256(key, signed)),
+        sign: signBase64(key, signed),
       },
     ],
   })
@@ -476,6 +481,15 @@ function waitFor(
 }
 
 const done = () => {}
+const cancelFirst = (instId: string, id: string) =>
+  act(
+    '/api/v5/trade/cancel-order',
+    simpleJson(instId) && simpleJson(id)
+      ? `{"instId":"${instId}","ordId":"${id}"}`
+      : { instId, ordId: id },
+    done,
+  )
+const placed = ([{ ordId }]: Array<any>) => ({ id: ordId })
 const orders = (data: Array<OkxOrder>) => data.map(order)
 const stops = (data: Array<OkxWaiting>) => data.map(waiting)
 const together = (lists: Array<Array<OrderNews>>) => lists.flat()
@@ -510,10 +524,29 @@ export const okxAccount: AccountFile<ApiKey | 'passphrase', 'code'> = {
   place: (out, _, { broker }) => {
     const { id, market, side, size, isMoney, price, exits } = out
     const { trigger, otherTrigger } = out
+    const instId = market.id
     const isSpot = market.kind === 'spot'
     const isMarket = out.type === 'market'
+    if (
+      isSpot &&
+      !broker &&
+      !trigger &&
+      !exits.length &&
+      !out.reduceOnly &&
+      simpleJson(instId) &&
+      simpleJson(id) &&
+      simpleJson(size) &&
+      (isMarket || simpleJson(price)) &&
+      (side === 'buy' || side === 'sell')
+    ) {
+      const start = `{"instId":"${instId}","tdMode":"cash","side":"${side}","sz":"${size}",`
+      const body = isMarket
+        ? `${start}"tgtCcy":"${isMoney ? 'quote_ccy' : 'base_ccy'}","ordType":"market","clOrdId":"${id}"}`
+        : `${start}"ordType":"${out.postOnly ? 'post_only' : 'limit'}","clOrdId":"${id}","px":"${price}"}`
+      return act('/api/v5/trade/order', body, placed)
+    }
     const fields: TriggerPrices & Record<string, unknown> = {
-      instId: market.id,
+      instId,
       tdMode: isSpot ? 'cash' : 'cross',
       side,
       sz: size,
@@ -528,7 +561,7 @@ export const okxAccount: AccountFile<ApiKey | 'passphrase', 'code'> = {
       fields.algoClOrdId = id
       waitFor(fields, trigger.kind, trigger.price, price)
       if (otherTrigger) waitFor(fields, otherTrigger.kind, otherTrigger.price)
-      return act('/trade/order-algo', fields, ([{ algoId }]) => ({
+      return act('/api/v5/trade/order-algo', fields, ([{ algoId }]) => ({
         id: algoId,
       }))
     }
@@ -540,12 +573,13 @@ export const okxAccount: AccountFile<ApiKey | 'passphrase', 'code'> = {
       for (const exit of exits) waitFor(attached, exit.kind, exit.trigger)
       fields.attachAlgoOrds = [attached]
     }
-    return act('/trade/order', fields, ([{ ordId }]) => ({ id: ordId }))
+    return act('/api/v5/trade/order', fields, placed)
   },
-  cancel: ({ id: instId }, id) => [
-    act('/trade/cancel-order', { instId, ordId: id }, done),
-    act('/trade/cancel-algos', [{ instId, algoId: id }], done),
-  ],
+  cancel: /* @__PURE__ */ cancelById([
+    cancelFirst,
+    (instId, id) =>
+      act('/api/v5/trade/cancel-algos', [{ instId, algoId: id }], done),
+  ]),
   order: ({ id: instId }, which) => {
     const [plainly, waitingFor] =
       'id' in which
@@ -613,7 +647,7 @@ export const okxAccount: AccountFile<ApiKey | 'passphrase', 'code'> = {
     ),
   setLeverage: ({ id }, { times }) => [
     act(
-      '/account/set-leverage',
+      '/api/v5/account/set-leverage',
       { instId: id, lever: String(times), mgnMode: 'cross' },
       done,
     ),

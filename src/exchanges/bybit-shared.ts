@@ -95,7 +95,11 @@ export function hostOf(category: Category, { region, paper }: Where): string {
 export const restOf =
   (category: Category) =>
   (where: Where): string =>
-    `https://api${where.paper ? '-' : '.'}${hostOf(category, where)}`
+    where.paper
+      ? 'https://api-testnet.bybit.com'
+      : category === 'spot' && where.region && isEuropean(where.region)
+        ? 'https://api.bybit.eu'
+        : 'https://api.bybit.com'
 
 export const socketOf =
   (category: Category, path: string) =>

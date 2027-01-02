@@ -141,3 +141,108 @@ export function orderNumbers(limit: number): ReturnType<typeof orderNames> {
     },
   }
 }
+
+/**
+ * A short index for two independent insertion orders. The common case is a
+ * succession of unique pairs. Keep the two strings in a single circular list.
+ * A repeated id can make the insertion orders diverge, so restore the general
+ * maps before handling that case. No part of an id is discarded.
+ */
+export function orderIndex(limit: number): ReturnType<typeof orderNames> {
+  if (limit < 1 || limit > 32767) return orderNames(limit)
+  let general: ReturnType<typeof orderNames> | undefined
+  let size = 0
+  let cursor = 0
+  let pairs: string[] = []
+  let heads = new Uint16Array(128)
+  let links = new Uint16Array(128)
+  let mask = 63
+
+  // Consecutive numbers and irregular names both tend to vary near the end.
+  // This only selects a bucket. Always compare the complete string as well.
+  function bucket(key: string, side: number) {
+    const n = key.length
+    let h = 0
+    for (let i = n > 4 ? n - 4 : 0; i < n; i++)
+      h = (h * 31 + key.charCodeAt(i)) | 0
+    return ((h & mask) << 1) + side
+  }
+
+  function index(slot: number, b: number) {
+    links[slot] = heads[b]
+    heads[b] = slot + 1
+  }
+
+  function remove(slot: number) {
+    const b = bucket(pairs[slot], slot & 1)
+    let p = heads[b] - 1
+    if (p === slot) heads[b] = links[slot]
+    else {
+      while (links[p] !== slot + 1) p = links[p] - 1
+      links[p] = links[slot]
+    }
+  }
+
+  function locate(key: string, b: number) {
+    let count = 0
+    for (let i = heads[b] - 1; i >= 0; i = links[i] - 1) {
+      if (pairs[i] === key) return i
+      // An application with a common suffix is better served by the maps.
+      if (++count === 10) return -2
+    }
+    return -1
+  }
+
+  function expand() {
+    const full = (general = orderNames(limit))
+    for (let i = 0; i < size; i++) {
+      const slot = ((cursor + limit - size + i) % limit) * 2
+      full.put(pairs[slot], pairs[slot + 1])
+    }
+    pairs = []
+    heads = links = new Uint16Array()
+    return full
+  }
+
+  return {
+    forget(key: string) {
+      if (general) general.forget(key)
+      else if (locate(key, bucket(key, 0)) !== -1) expand().forget(key)
+    },
+    put(key: string, id: string) {
+      if (general) return general.put(key, id)
+      if (typeof id !== 'string') return expand().put(key, id)
+      let left = bucket(key, 0)
+      let right = bucket(id, 1)
+      if (locate(key, left) !== -1 || locate(id, right) !== -1)
+        return expand().put(key, id)
+      const slot = cursor * 2
+      if (size === limit) {
+        remove(slot)
+        remove(slot + 1)
+      } else {
+        if (size > mask) {
+          mask = Math.min(32767, mask * 4 + 3)
+          heads = new Uint16Array(2 * (mask + 1))
+          links = new Uint16Array(heads.length)
+          for (let i = 0; i < slot; i++) index(i, bucket(pairs[i], i & 1))
+          left = bucket(key, 0)
+          right = bucket(id, 1)
+        }
+        size++
+      }
+      pairs[slot] = key
+      pairs[slot + 1] = id
+      index(slot, left)
+      index(slot + 1, right)
+      if (++cursor === limit) cursor = 0
+    },
+    get(key: string, back = false) {
+      if (general) return general.get(key, back)
+      if (typeof key !== 'string') return
+      const slot = locate(key, bucket(key, +back))
+      if (slot === -2) return expand().get(key, back)
+      return slot < 0 ? undefined : pairs[slot ^ 1]
+    },
+  }
+}

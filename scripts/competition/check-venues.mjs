@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -80,4 +86,76 @@ test('Venue scoring keeps each operation, client and launch separate', (t) => {
     writeFileSync(files[0], invalid)
     assert.notEqual(score(files).status, 0)
   }
+})
+
+function pairedSample(venue, run, ids, miss) {
+  const names = ['pairlens', 'control', 'ccxt', 'ygcc']
+  const rows = [
+    'venue,run,job,client,round,position,index,dispatch_us,done_us,block_cpu_us,ids',
+  ]
+  for (const job of jobs) {
+    for (let round = 0; round < 12; round++) {
+      for (let pos = 0; pos < 4; pos++) {
+        const name = names[(run + round + pos) % 4]
+        const t = name === 'pairlens' ? 9 : 10
+        const base = [venue, run, job, name, round, pos].join(',')
+        const changed = job === 'market' && name === 'pairlens'
+        const cpu = changed && miss === 'cpu' ? 2001 : 2000
+        for (let i = 0; i < 200; i++) {
+          const done = changed && miss === 'tail' && i >= 197 ? 9.001 : t
+          rows.push(
+            [
+              base,
+              i,
+              t.toFixed(3),
+              done.toFixed(3),
+              i === 0 ? cpu : '',
+              ids,
+            ].join(','),
+          )
+        }
+      }
+    }
+  }
+  return rows.join('\n') + '\n'
+}
+
+test('Both ID patterns must pass the exact latency boundary and OKX CPU check', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'venue-targets-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const targets = join(import.meta.dirname, 'venues', 'targets.mjs')
+  const score = () =>
+    spawnSync(process.execPath, [targets, dir], { encoding: 'utf8' })
+  function write(ids, venue, miss) {
+    for (let run = 0; run < 4; run++) {
+      writeFileSync(
+        join(dir, ids, venue + '-' + run + '.csv'),
+        pairedSample(venue, run, ids, miss),
+      )
+    }
+  }
+  for (const ids of ['mixed', 'ordered']) {
+    mkdirSync(join(dir, ids))
+    for (const venue of ['okx', 'bybit']) write(ids, venue)
+  }
+  const exact = score()
+  assert.equal(exact.status, 0, exact.stderr)
+  assert.equal(exact.stdout.trim().split('\n').length, 85)
+  write('mixed', 'okx', 'tail')
+  const slow = score()
+  assert.equal(slow.status, 1)
+  assert.match(slow.stderr, /mixed IDs.*35\/36/)
+  assert.match(slow.stdout, /mixed,okx,market,done_p99,.*false/)
+  write('mixed', 'okx', 'cpu')
+  const cpu = score()
+  assert.equal(cpu.status, 1)
+  assert.match(cpu.stderr, /mixed IDs.*36\/36.*10.005/)
+  const path = join(dir, 'mixed', 'okx-0.csv')
+  writeFileSync(
+    path,
+    readFileSync(path, 'utf8').replace(',mixed\n', ',ordered\n'),
+  )
+  const invalid = score()
+  assert.notEqual(invalid.status, 0)
+  assert.equal(invalid.stdout, '')
 })

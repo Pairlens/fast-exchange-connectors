@@ -148,6 +148,23 @@ const waiting = (more: object = {}) => {
 }
 
 describe('an order on ByBit', () => {
+  it('sends the same market ID that was checked for JSON escaping', async () => {
+    const { net, account } = start(bybit)
+    let reads = 0
+    const market = {
+      ...btc,
+      get id() {
+        return ++reads === 1 ? btc.id : 'unsafe","extra":"value'
+      },
+    }
+    net.answer('POST', said({ orderId: '77' }))
+    expect(await account.placeOrder({ ...spot, market })).toMatchObject({
+      state: 'accepted',
+    })
+    expect(JSON.parse(net.sent[0].body).symbol).toBe(btc.id)
+    expect(reads).toBe(1)
+  })
+
   const plain = {
     category: 'spot',
     symbol: 'BTCUSDT',
@@ -613,6 +630,69 @@ describe('reading an order', () => {
 })
 
 describe('cancelling', () => {
+  it('keeps the original market ID if the caller changes it during a cancellation', async () => {
+    const { net, account } = start(bybit)
+    const market = { ...btc }
+    net.answer(
+      'POST',
+      () => {
+        market.id = 'ANOTHER'
+        return no(170213, 'Order does not exist.')
+      },
+      said({ orderId: '77' }),
+    )
+    expect(await account.cancelOrder(market, { id: '77' })).toEqual({
+      state: 'cancelled',
+    })
+    expect(net.sent).toHaveLength(2)
+    expect(JSON.parse(net.sent[1].body)).toMatchObject({
+      symbol: btc.id,
+      orderId: '77',
+      orderFilter: 'tpslOrder',
+    })
+  })
+
+  it('sends escaped market and order IDs without changing their JSON values', async () => {
+    const { net, account } = start(bybit)
+    const market = { ...btc, id: 'x"y\\z\u0000' }
+    const id = 'id"\\\n\ud800'
+    net.answer('POST', said({ orderId: id }))
+    expect(await account.cancelOrder(market, { id })).toEqual({
+      state: 'cancelled',
+    })
+    expect(JSON.parse(net.sent[0].body)).toMatchObject({
+      symbol: market.id,
+      orderId: id,
+    })
+  })
+
+  it('uses a replacement cancellation instead of the original first route', async () => {
+    const original = bybit.account!
+    const { net, account } = start({
+      ...bybit,
+      account: {
+        ...original,
+        cancel: (market, id, key) => original.cancel(market, id, key).slice(2),
+      },
+    })
+    net.answer('POST', said({ orderId: '77' }))
+    expect(await account.cancelOrder(btc, { id: '77' })).toEqual({
+      state: 'cancelled',
+    })
+    expect(net.sent).toHaveLength(1)
+    expect(JSON.parse(net.sent[0].body).orderFilter).toBe('StopOrder')
+  })
+  it('stops a cancellation if the account closes while resolving the market', async () => {
+    const { net, account } = start(bybit)
+    const answer = account.cancelOrder(btc, { id: '77' })
+    account.close()
+    expect(await answer).toMatchObject({
+      state: 'refused',
+      error: { kind: 'closed' },
+    })
+    expect(net.sent).toHaveLength(0)
+  })
+
   it('goes to each place where an order for coins may be', async () => {
     const { net, account } = start(bybit)
     net.answer(

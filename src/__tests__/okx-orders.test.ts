@@ -6,6 +6,7 @@
  */
 import { createHmac } from 'node:crypto'
 import { afterEach, describe, expect, it } from 'bun:test'
+import { isoTime } from '../core/time'
 import { createExchange } from '../core/exchange'
 import { okx } from '../exchanges/okx'
 import { FakeNet, keptList, until } from './pretend'
@@ -86,6 +87,45 @@ const { price: __, ...futureMarket } = { ...future, type: 'market' } as const
 const stop = { stop: '45000' } as const
 
 describe('an order on OKX', () => {
+  it('sends the same market ID that was checked for JSON escaping', async () => {
+    const { net, account } = start()
+    let reads = 0
+    const market = {
+      ...btc,
+      get id() {
+        return ++reads === 1 ? btc.id : 'unsafe","extra":"value'
+      },
+    }
+    net.answer('POST', placed)
+    expect(await account.placeOrder({ ...spot, market })).toMatchObject({
+      state: 'accepted',
+    })
+    expect(JSON.parse(net.sent[0].body).instId).toBe(btc.id)
+    expect(reads).toBe(1)
+  })
+
+  it('spells each signing time exactly across second boundaries and clock changes', () => {
+    for (const base of [
+      T,
+      T - 1000,
+      -1000,
+      0,
+      253402300800000,
+      -8640000000000000,
+    ]) {
+      for (const ms of [0, 1, 9, 10, 99, 100, 999, 1000, 1, 0.5, -0.5]) {
+        const at = base + ms
+        if (at >= -8640000000000000)
+          expect(isoTime(at)).toBe(new Date(at).toISOString())
+      }
+    }
+    expect(isoTime(8640000000000000)).toBe(
+      new Date(8640000000000000).toISOString(),
+    )
+    expect(() => isoTime(8640000000000001)).toThrow()
+    expect(() => isoTime(NaN)).toThrow()
+  })
+
   const cases: Array<[string, object, string, object]> = [
     [
       'a limit in spot',
@@ -702,6 +742,40 @@ describe('reading an order', () => {
 })
 
 describe('cancelling', () => {
+  it('keeps the original market ID if the caller changes it during a cancellation', async () => {
+    const { net, account } = start()
+    const market = { ...btc }
+    net.answer(
+      'POST',
+      () => {
+        market.id = 'ANOTHER'
+        return no('51400', 'The order has been filled or does not exist')
+      },
+      waits,
+    )
+    expect(await account.cancelOrder(market, { id: '77' })).toEqual({
+      state: 'cancelled',
+    })
+    expect(net.sent).toHaveLength(2)
+    expect(JSON.parse(net.sent[1].body)).toMatchObject([
+      { instId: btc.id, algoId: '77' },
+    ])
+  })
+
+  it('sends escaped market and order IDs without changing their JSON values', async () => {
+    const { net, account } = start()
+    const market = { ...btc, id: 'x"y\\z\u0000' }
+    const id = 'id"\\\n\ud800'
+    net.answer('POST', placed)
+    expect(await account.cancelOrder(market, { id })).toEqual({
+      state: 'cancelled',
+    })
+    expect(JSON.parse(net.sent[0].body)).toMatchObject({
+      instId: market.id,
+      ordId: id,
+    })
+  })
+
   it('goes to the list the order is on', async () => {
     const { net, account } = start()
     const gone = no('51400', 'The order has been filled or does not exist')

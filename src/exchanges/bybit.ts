@@ -19,6 +19,7 @@
  */
 
 import { spot } from '../core/rows'
+import { orderIndex } from '../core/names'
 import { withAccount } from '../core/connect'
 import { accountSocket, bybitAccount } from './bybit-account'
 import { get, plain, priceSocket, reads } from './bybit-shared'
@@ -80,4 +81,5 @@ export const bybit: ExchangeFile<ApiKey, 'code'> = /* @__PURE__ */ withAccount(
     account: bybitAccount('spot'),
     sockets: { account: accountSocket('spot') },
   }),
+  { numbers: orderIndex },
 )

@@ -2,12 +2,22 @@
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { parseArgs } from 'node:util'
 
-const files = process.argv.slice(2)
-const clients = ['pairlens', 'ccxt', 'ygcc']
+const {
+  positionals: files,
+  values: { ids },
+} = parseArgs({
+  allowPositionals: true,
+  options: { ids: { type: 'string' } },
+})
+if (ids !== undefined) assert.ok(ids === 'ordered' || ids === 'mixed')
+const clients = ids
+  ? ['pairlens', 'control', 'ccxt', 'ygcc']
+  : ['pairlens', 'ccxt', 'ygcc']
 const venues = ['bybit', 'okx']
 const jobs = ['market', 'limit', 'cancel']
-const runs = [0, 1, 2]
+const runs = clients.map((_, i) => i)
 const launch = new Map()
 const median = (xs) => {
   const values = [...xs].sort((a, b) => a - b)
@@ -26,7 +36,8 @@ function score(file) {
   const [header, ...lines] = readFileSync(file, 'utf8').trimEnd().split(/\r?\n/)
   assert.equal(
     header,
-    'venue,run,job,client,round,position,index,dispatch_us,done_us,block_cpu_us',
+    'venue,run,job,client,round,position,index,dispatch_us,done_us,block_cpu_us' +
+      (ids ? ',ids' : ''),
   )
   const [venue, run] = lines[0].split(',')
   assert.ok(venues.includes(venue) && runs.map(String).includes(run))
@@ -39,11 +50,12 @@ function score(file) {
       clients.map((c) => [c, { dispatch: [], done: [], cpu: [] }]),
     )
     for (let round = 0; round < 12; round++) {
-      for (let pos = 0; pos < 3; pos++) {
-        const client = clients[(Number(run) + round + pos) % 3]
+      for (let pos = 0; pos < clients.length; pos++) {
+        const client = clients[(Number(run) + round + pos) % clients.length]
         const row = data[client]
         for (let i = 0; i < 200; i++) {
           const fields = lines[next++].split(',')
+          if (ids) assert.equal(fields.pop(), ids)
           assert.equal(fields.length, 10)
           assert.equal(
             fields.slice(0, 7).join(','),
@@ -75,7 +87,11 @@ function score(file) {
   assert.equal(next, lines.length)
   launch.set(key, result)
 }
-assert.equal(files.length, 6, 'Supply three Bybit and three OKX files.')
+assert.equal(
+  files.length,
+  runs.length * venues.length,
+  'Supply one file per venue and starting rotation.',
+)
 for (const file of files) score(file)
 console.log(
   'venue,job,client,run,dispatch_p50,dispatch_p95,dispatch_p99,done_p50,done_p95,done_p99,cpu_us',

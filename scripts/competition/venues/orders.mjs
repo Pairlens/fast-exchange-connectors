@@ -14,22 +14,29 @@ import { requireVersion } from '../versions.mjs'
 
 const {
   positionals,
-  values: { quick },
+  values: { quick, control, ids },
 } = parseArgs({
   allowPositionals: true,
-  options: { quick: { type: 'boolean' } },
+  options: {
+    quick: { type: 'boolean' },
+    control: { type: 'string' },
+    ids: { type: 'string' },
+  },
 })
 const [venue, dist, unified, peer] = positionals
+const paired = control !== undefined
+const width = paired ? 4 : 3
 const run = Number(process.env.RUN ?? 0)
 if (
   positionals.length !== 4 ||
   !['okx', 'bybit'].includes(venue) ||
   !Number.isSafeInteger(run) ||
   run < 0 ||
-  run > 2
+  run >= width ||
+  (paired ? !control || !['ordered', 'mixed'].includes(ids) : ids !== undefined)
 )
   throw Error(
-    'Usage: RUN=0 node orders.mjs bybit|okx dist/node ccxt-directory ygcc-directory [--quick]',
+    'Usage: RUN=0 node orders.mjs bybit|okx dist/node ccxt-directory ygcc-directory [--control previous/dist/node --ids ordered|mixed] [--quick]',
   )
 
 function offline() {
@@ -97,7 +104,7 @@ async function fetch(url, init) {
   return reply
 }
 
-async function pairlens() {
+async function pairlens(dist) {
   const { createExchange } = await load(dist, 'index.js')
   const adapter = (await load(dist, 'exchanges', venue + '.js'))[venue]
   const instrument = adapter.markets(['spot'])[0].read(markets)[0]
@@ -208,8 +215,18 @@ async function ygcc() {
 }
 let serial = 10000000 + run * 1000000
 function row() {
-  const cid = 'client' + String(serial++)
-  const id = '9000000000' + String(serial)
+  const n = serial++
+  // A permutation of 32-bit integers keeps client IDs distinct without
+  // relying on their insertion order. Generate all strings outside timing.
+  const mixed = ids === 'mixed'
+  const x = mixed
+    ? (Math.imul(n, 0x9e3779b1) >>> 0).toString(16).padStart(8, '0')
+    : String(n)
+  const cid = 'client' + x
+  const id =
+    mixed && !okx
+      ? x + '-0aed-4b2b-a242-b2c2' + x
+      : '9000000000' + String(serial)
   const data = okx
     ? {
         code: '0',
@@ -320,23 +337,32 @@ function verify(
     }
   }
   assert.ok(timestamp > from - 4900 && timestamp < to + 500)
-  if (client === 'pairlens')
-    assert.equal(value.state, cancel ? 'cancelled' : 'accepted')
-  if (client !== 'pairlens' || !cancel) assert.equal(value.id, id)
+  const ours = client === 'pairlens' || client === 'control'
+  if (ours) assert.equal(value.state, cancel ? 'cancelled' : 'accepted')
+  if (!ours || !cancel) assert.equal(value.id, id)
 }
 
 const all = {
-  pairlens: await pairlens(),
+  pairlens: await pairlens(dist),
+  ...(paired ? { control: await pairlens(control) } : {}),
   ccxt: await ccxt(),
   ygcc: await ygcc(),
 }
 const clients = Object.keys(all)
 const lines = [
-  'venue,run,job,client,round,position,index,dispatch_us,done_us,block_cpu_us',
+  'venue,run,job,client,round,position,index,dispatch_us,done_us,block_cpu_us' +
+    (paired ? ',ids' : ''),
 ]
 const count = quick ? 1 : 200
 const starts = {}
 async function block(job, client, round, position) {
+  // All four clients receive exactly the same ID sequence for this block.
+  if (paired)
+    serial =
+      10000000 +
+      run * 1000000 +
+      ['market', 'limit', 'cancel'].indexOf(job) * 100000 +
+      (round + width) * count
   const batch = Array.from({ length: count }, row)
   const call = all[client][job]
   // A connector may issue a strictly increasing millisecond timestamp.
@@ -372,15 +398,21 @@ async function block(job, client, round, position) {
           ((r.sent - r.start) * 1000).toFixed(3),
           ((r.end - r.start) * 1000).toFixed(3),
           index === 0 ? user + system : '',
+          ...(paired ? [ids] : []),
         ].join(','),
       )
   }
 }
 try {
   for (const job of ['market', 'limit', 'cancel']) {
-    for (let round = quick ? 0 : -3; round < (quick ? 1 : 12); round++) {
-      for (let pos = 0; pos < 3; pos++) {
-        await block(job, clients[(run + round + 3 + pos) % 3], round, pos)
+    for (let round = quick ? 0 : -width; round < (quick ? 1 : 12); round++) {
+      for (let pos = 0; pos < width; pos++) {
+        await block(
+          job,
+          clients[(run + round + width + pos) % width],
+          round,
+          pos,
+        )
       }
     }
   }

@@ -45,6 +45,7 @@ export async function checkSigners(dist) {
       key.secret = secret
       for (const method of [
         'signHex',
+        'signBase64',
         'signSha256',
         'signSha384',
         'signSha512',

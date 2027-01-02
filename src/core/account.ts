@@ -703,7 +703,25 @@ export function createAccount(deps: AccountDeps): Account {
       // Only looked for so far, so it is as it was.
       return refused(asTrouble(error))
     }
+    // The caller can change a market object while a cancellation is in
+    // flight. Every destination must get the same two IDs as the first.
+    let marketId: string | undefined
     try {
+      const routes = !direct && file.cancel.routes
+      if (routes) {
+        marketId = market.id
+        let gone: unknown
+        for (let i = 0; i < routes.length; i++) {
+          const question = routes[i](marketId, id, key)
+          try {
+            if ((await ask(question)) !== null) return cancelled()
+          } catch (error) {
+            if (!isExchangeError(error) || error.kind !== 'gone') throw error
+            gone ??= error
+          }
+        }
+        throw gone ?? noOrder()
+      }
       const places = direct ? [direct] : file.cancel(market, id, key)
       // A single destination has no fallback. A null answer still means
       // the order may have moved to another number when its trigger fired.
@@ -713,7 +731,9 @@ export function createAccount(deps: AccountDeps): Account {
       return cancelled()
     } catch (error) {
       return checkCancellation(
-        market,
+        marketId === undefined || market.id === marketId
+          ? market
+          : { ...market, id: marketId },
         direct ? { ownId: id } : { id },
         asTrouble(error),
       )

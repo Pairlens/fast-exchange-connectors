@@ -15,29 +15,79 @@ import { webRequests, type RequestNetwork } from '../network'
 import type { ErrorKind, Trouble } from '../errors'
 
 const TIMEOUT_MS = 15_000
-// Browser timers are expensive to install and cancel on every request.
-// Same-duration deadlines are already in insertion order. Only the next
-// wakeup survives a burst. Completed requests are removed immediately.
-const pending = new Map<AbortController, number>()
+// Requests with the default timeout already arrive in deadline order. Only
+// the earliest needs a timer. Completion unlinks its own signal in O(1).
+type Deadline = {
+  stop: AbortController
+  at: number
+  prev?: Deadline
+  next?: Deadline
+  timer?: ReturnType<typeof setTimeout>
+}
+let first: Deadline | undefined
+let last: Deadline | undefined
 let alarm: ReturnType<typeof setTimeout> | undefined
+let checking = false
+
+function unlink(d: Deadline) {
+  if (d.prev) d.prev.next = d.next
+  else first = d.next
+  if (d.next) d.next.prev = d.prev
+  else last = d.prev
+  d.prev = d.next = undefined
+}
 function expire() {
-  for (const [stop, deadline] of pending) {
-    const left = deadline - performance.now()
+  while (first) {
+    const left = first.at - performance.now()
     if (left > 0) {
       alarm = setTimeout(expire, Math.ceil(left))
       return
     }
-    pending.delete(stop)
-    stop.abort()
+    const expired = first
+    unlink(expired)
+    expired.stop.abort()
   }
   alarm = undefined
 }
 
-function watch(stop: AbortController, ms = TIMEOUT_MS) {
-  if (!webRequests.isWebPage || ms !== TIMEOUT_MS)
-    return setTimeout(() => stop.abort(), ms)
-  alarm ??= setTimeout(expire, ms)
-  pending.set(stop, performance.now() + ms)
+function clearIdle() {
+  checking = false
+  if (!first && alarm !== undefined) {
+    clearTimeout(alarm)
+    alarm = undefined
+  }
+}
+
+function watch(stop: AbortController, ms = TIMEOUT_MS): Deadline {
+  if (ms !== TIMEOUT_MS)
+    return { stop, at: 0, timer: setTimeout(() => stop.abort(), ms) }
+  const entry: Deadline = {
+    stop,
+    at: performance.now() + ms,
+    prev: last,
+    next: undefined,
+  }
+  if (last) last.next = entry
+  else first = entry
+  last = entry
+  if (alarm === undefined) {
+    alarm = setTimeout(expire, ms)
+    // Share an alarm across a burst but don't keep a server running after
+    // all requests finish. A browser page can leave the idle alarm alone.
+    if (!webRequests.isWebPage && !checking) {
+      checking = true
+      setTimeout(clearIdle, 0)
+    }
+  }
+  return entry
+}
+
+function finished(d: Deadline) {
+  if (d.timer !== undefined) clearTimeout(d.timer)
+  else if (!d.stop.signal.aborted) {
+    unlink(d)
+    if (!first && !checking && !webRequests.isWebPage) clearIdle()
+  }
 }
 
 /** How long to stay away after a "too many requests" that did not say. */
@@ -93,7 +143,7 @@ async function those(
 }
 
 /** What nobody can send in a header, `fetch` refuses before anything leaves. */
-const FITS_HEADER = /^[\t\x20-\x7e\x80-\xff]*$/
+const BAD_HEADER = /[^\t\x20-\x7e\x80-\xff]/
 
 /** @internal */
 export type AskerOptions = {
@@ -159,95 +209,107 @@ export function createAsker(options: AskerOptions): Asker {
       throw trouble('needs-app', `${file.name} lets no web page read this`)
     }
     const budget = budgetOf(ask.to)
-    if (!ask.urgent) return budget.acquire(ask.weight, ask.canWait).then(send)
+    if (!ask.urgent)
+      return budget
+        .acquire(ask.weight, ask.canWait)
+        .then(() => send(ask, from, sign, direct, sentBack, budget))
     budget.spend(ask.weight)
-    return send()
+    return send(ask, from, sign, direct, sentBack, budget)
+  }
 
-    async function send(): Promise<unknown> {
-      // Sign after admission. Urgent requests can reach fetch without yielding.
-      let { to, headers, body } = ask
-      if (sign) {
-        const result = sign(ask)
-        const signed = 'then' in result ? await result : result
-        to = signed.to
-        // An omitted field keeps its original value. Explicit undefined clears it.
-        if (Object.hasOwn(signed, 'headers')) headers = signed.headers
-        if (Object.hasOwn(signed, 'body')) body = signed.body
-      } else if (ask.leaves) to = ask.leaves()
-      const url = to.startsWith('/') ? from + to : to
-      const defaults = file.headers?.(where)
-      const all = defaults ? { ...defaults, ...headers } : { ...headers }
-      if (sign) {
-        for (const header in all) {
-          if (!Object.hasOwn(all, header) || FITS_HEADER.test(all[header]))
-            continue
-          // Such as "…", or a quote that a chat has made a nicer one of.
-          throw trouble(
-            'key',
-            `This key for ${file.name} has a character in it that no key has`,
-            { unsent: true },
-          )
-        }
+  async function send(
+    ask: Leaving,
+    from: string,
+    sign: Signer | undefined,
+    direct: boolean,
+    sentBack: number,
+    budget: RequestLimiter,
+  ): Promise<unknown> {
+    // Sign after admission. Urgent requests can reach fetch without yielding.
+    let { to, headers, body } = ask
+    if (sign) {
+      const result = sign(ask)
+      const signed = 'then' in result ? await result : result
+      to = signed.to
+      // An omitted field keeps its original value. Explicit undefined clears it.
+      if (Object.hasOwn(signed, 'headers')) headers = signed.headers
+      if (Object.hasOwn(signed, 'body')) body = signed.body
+    } else if (ask.leaves) to = ask.leaves()
+    const url = to.startsWith('/') ? from + to : to
+    const defaults = file.headers?.(where)
+    const all =
+      defaults && Object.keys(defaults).length
+        ? { ...defaults, ...headers }
+        : { ...headers }
+    if (sign) {
+      for (const header in all) {
+        if (!Object.hasOwn(all, header) || !BAD_HEADER.test(all[header]))
+          continue
+        // Such as "…", or a quote that a chat has made a nicer one of.
+        throw trouble(
+          'key',
+          `This key for ${file.name} has a character in it that no key has`,
+          { unsent: true },
+        )
       }
-      const stop = new AbortController()
-      const timer = watch(stop, options.timeoutMs)
-      let response: Response
-      let text: string
-      try {
-        response = await network.fetch(url, {
-          method: ask.method ?? 'GET',
-          headers: all,
-          body,
-          signal: stop.signal,
-        })
-        text = await response.text()
-      } catch (cause) {
-        throw failed(stop, sign, cause)
-      } finally {
-        if (timer === undefined) pending.delete(stop)
-        else clearTimeout(timer)
-      }
+    }
+    const stop = new AbortController()
+    const timer = watch(stop, options.timeoutMs)
+    let response: Response
+    let text: string
+    try {
+      response = await network.fetch(url, {
+        method: ask.method ?? 'GET',
+        headers: all,
+        body,
+        signal: stop.signal,
+      })
+      text = await response.text()
+    } catch (cause) {
+      throw failed(stop, sign, cause)
+    } finally {
+      finished(timer)
+    }
 
-      let answer: unknown = text
-      try {
-        answer = readJson(text)
-      } catch {
-        // Fine for a page that says no. Not for one that says yes, see below.
-        if (response.ok) {
-          throw trouble(
-            'unreadable',
-            `${file.name} answered with something that is not data`,
-            { status: response.status },
-          )
-        }
+    let answer: unknown = text
+    try {
+      answer = readJson(text)
+    } catch {
+      // Fine for a page that says no. Not for one that says yes, see below.
+      if (response.ok) {
+        throw trouble(
+          'unreadable',
+          `${file.name} answered with something that is not data`,
+          { status: response.status },
+        )
       }
+    }
 
-      const no = file.refusal?.(response.status, answer) ?? null
-      if (!no && response.ok) return direct ? read(ask, answer) : answer
-      if (no?.again && sign && sentBack < SEND_AGAIN_MS.length) {
-        await wait(SEND_AGAIN_MS[sentBack])
+    const no = file.refusal?.(response.status, answer) ?? null
+    if (!no && response.ok) return direct ? read(ask, answer) : answer
+    if (no?.again && sign && sentBack < SEND_AGAIN_MS.length) {
+      await wait(SEND_AGAIN_MS[sentBack])
+      return fetchAnswer(ask, from, sign, direct, sentBack + 1)
+    }
+    const kind = no?.kind ?? kindOf(response.status)
+    const retryAfterMs =
+      no?.retryAfterMs ??
+      waitOf(response.headers.get('Retry-After')) ??
+      (kind === 'busy' ? COOL_OFF_MS : undefined)
+    if (kind === 'busy' && retryAfterMs) {
+      budget.cooldown(retryAfterMs)
+      const isQuestion = (ask.method ?? 'GET') === 'GET' && !ask.urgent
+      // Only where its file knows how long that is. Anything else is a guess.
+      const isSoon = (no?.retryAfterMs ?? Infinity) <= SOON_MS
+      if (isQuestion && isSoon && sentBack < WAITS) {
         return fetchAnswer(ask, from, sign, direct, sentBack + 1)
       }
-      const kind = no?.kind ?? kindOf(response.status)
-      const retryAfterMs =
-        no?.retryAfterMs ??
-        waitOf(response.headers.get('Retry-After')) ??
-        (kind === 'busy' ? COOL_OFF_MS : undefined)
-      if (kind === 'busy' && retryAfterMs) {
-        budget.cooldown(retryAfterMs)
-        const isQuestion = (ask.method ?? 'GET') === 'GET' && !ask.urgent
-        // Only where its file knows how long that is. Anything else is a guess.
-        const isSoon = (no?.retryAfterMs ?? Infinity) <= SOON_MS
-        if (isQuestion && isSoon && sentBack < WAITS) {
-          return fetchAnswer(ask, from, sign, direct, sentBack + 1)
-        }
-      }
-      throw trouble(kind, sentence(file.name, kind), {
-        said: no?.said ?? wordsIn(answer),
-        status: response.status,
-        retryAfterMs,
-      })
     }
+    throw trouble(kind, sentence(file.name, kind), {
+      said: no?.said ?? wordsIn(answer),
+      status: response.status,
+      retryAfterMs,
+    })
   }
 
   function failed(

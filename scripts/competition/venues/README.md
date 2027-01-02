@@ -40,3 +40,28 @@ Three fresh processes per venue run three warmup blocks and 12 measured blocks o
 The scorer validates all six schedules. For each launch it reports the median and nearest rank p95 and p99 wall times, plus the median of the 12 CPU times divided by the block size. All times are in microseconds. The final row for each client and operation shows the median of each statistic across launches. The CSVs allow independent rescoring. To verify signed order fields again, rerun the order commands.
 
 These numbers describe local work on the successful path. The clients return different amounts of order metadata. Network delay, exchange processing, actual fills, concurrent requests, subscriptions and failure recovery are outside this comparison.
+
+## Check both ID patterns against the branch
+
+Keep the built control from the previous checkout in a separate directory. Set `control` to its absolute `dist/node` path. Use the same Node version, competitor installations, `scripts` and `work` as above. The paired run also loads the control as a fourth client. It runs one process per starting rotation, with four warm-up rounds. No order is shared between clients. Each receives the same sequence of input IDs for its own orders.
+
+```bash
+set -e
+for ids in mixed ordered; do
+  mkdir -p "$work/$ids"
+  for run in 0 1 2 3; do
+    for venue in bybit okx; do
+      RUN=$run node "$scripts/orders.mjs" "$venue" dist/node "$work/unified" "$work/ygcc" \
+        --control "$control" --ids "$ids" > "$work/$ids/$venue-$run.csv"
+    done
+  done
+  node "$scripts/score.mjs" --ids "$ids" "$work/$ids"/{bybit,okx}-{0,1,2,3}.csv > "$work/$ids/summary.csv"
+done
+node "$scripts/targets.mjs" "$work" > "$work/targets.csv"
+```
+
+Ordered IDs have increasing decimal suffixes. Mixed IDs use a deterministic permutation for the client ID, UUID-shaped order numbers for Bybit and increasing decimal order numbers for OKX. Inputs and replies are prepared outside timing. The scorer checks the pattern on every raw row as well as the schedule.
+
+The last command checks all 16 raw files again. For each pattern it compares 36 median launch statistics with YGCC. There are two venues, three operations, two timing boundaries and three percentiles. A latency passes when the connector takes at most 90% of YGCC's time. The command writes the full comparison and exits unsuccessfully if any latency misses or if OKX market buy process CPU exceeds the control under either pattern. It also reports CCXT and the other CPU measurements for context.
+
+See the [measured Bybit and OKX results](../../../docs/benchmark-ygcc-orders.md) for a breakdown by venue, ID pattern, timing boundary and percentile.
