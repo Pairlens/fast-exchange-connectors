@@ -16,15 +16,16 @@ const clients = [
   'sdk-node-hmac',
   'official',
   'api-node',
+  'ygcc',
 ]
 
 function writeRun(file, run, slow = false) {
   const rows = ['job,client,round,position,index,dispatch_us,done_us,skew_ms']
   for (const job of ['market', 'limit', 'cancel']) {
-    for (let r = 1; r <= 12; r++) {
+    for (let r = 1; r <= 14; r++) {
       for (let p = 0; p < clients.length; p++) {
-        const client = clients[(4 + 2 * run + r - 1 + p) % clients.length]
-        const time = client === 'branch' ? 90 : client === 'sdk' ? 100 : 110
+        const client = clients[(4 + 2 * (run % 3) + r - 1 + p) % clients.length]
+        const time = client === 'branch' ? 90 : client === 'ygcc' ? 100 : 110
         const prefix = [job, client, r, p + 1].join(',')
         for (let i = 1; i <= 300; i++) {
           const late = slow && client === 'branch' && job === 'market' && i <= 4
@@ -55,6 +56,8 @@ test('All balanced triples must pass even when the pooled and consecutive result
   assert.equal(pass.status, 0, pass.stderr)
   const report = JSON.parse(pass.stdout)
   assert.equal(report.combinations_passed, 64)
+  assert.ok(report.metrics.every((row) => row.best_rival === 'ygcc'))
+  assert.equal(report.calls_per_job_client, 50400)
   assert.equal(report.combinations[0].minimum_lead_pct, 10)
   assert.equal(
     new Set(report.combinations.map((row) => row.runs.join())).size,
@@ -62,8 +65,8 @@ test('All balanced triples must pass even when the pooled and consecutive result
   )
   assert.ok(report.combinations.every((row) => row.passed === 18))
 
-  // Each affected run contributes 48 slower calls. Only the triple with
-  // all three runs exceeds the 108 calls above p99. Its lead rounds to 10%.
+  // Each affected run contributes 56 slower calls. Only the triple with
+  // all three runs exceeds the 126 calls above p99. Its lead rounds to 10%.
   for (const i of [0, 4, 8]) writeRun(files[i], i, true)
   const fail = check(files, '--consistent')
   assert.equal(fail.status, 1)

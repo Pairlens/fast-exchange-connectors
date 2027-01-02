@@ -98,7 +98,7 @@ The combined esbuild results show minified, gzip and Brotli bytes in that order.
 
 ## How to reproduce the order trials
 
-Use the repository root, Node 24.22.3 and Bun 1.5.0. The comparison clients go into temporary projects. None ships with the library. Each CSV contains all timed requests for one launch. Set `--quick` on both scripts for a wiring check.
+Use the repository root at commit `c1c2993`, Node 24.22.3 and Bun 1.5.0 to reproduce the six-client comparison. The [current benchmark](benchmark.md) includes YGCC, uses fourteen measured rounds and requires an additional install directory after `"$work/single"`. The comparison clients go into temporary projects. None ships with the library. Each CSV contains all timed requests for one launch. Set `--quick` on both scripts for a wiring check.
 
 ```bash
 set -eu

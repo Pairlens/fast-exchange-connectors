@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Juan Ignacio Molina Estrada
 // SPDX-License-Identifier: MIT
-// Run from the repository root. Install CCXT separately and supply the
-// directory containing its node_modules. All replies stay in memory.
+// Run from the repository root. Install CCXT and YGCC separately and supply the
+// directories containing their node_modules. All replies stay in memory.
+import { cpuPanel } from './order-panel.mjs'
+import { selectTransport, ygcc } from './ygcc.mjs'
 import { requireVersion } from './versions.mjs'
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
@@ -10,11 +12,9 @@ import { Socket } from 'node:net'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const [base, branch, dependencies, mode] = process.argv.slice(2)
-if (!dependencies || (mode !== undefined && mode !== '--quick'))
-  throw Error(
-    'Usage: node rest.mjs main/dist dist dependency-directory [--quick]',
-  )
+const [base, branch, dependencies, ygccDir, mode] = process.argv.slice(2)
+if (!ygccDir || (mode !== undefined && mode !== '--quick'))
+  throw Error('Usage: node rest.mjs main/dist dist ccxt-dir ygcc-dir [--quick]')
 // Fail closed even if an SDK changes how it selects its transport.
 Socket.prototype.connect = () => {
   throw Error('This benchmark is offline.')
@@ -155,7 +155,7 @@ function transport() {
         status: 200,
         statusText: 'OK',
         ok: true,
-        headers: {},
+        headers: { get: () => null },
         text: async () => body,
       }
     },
@@ -379,16 +379,6 @@ const quick = mode === '--quick'
 const duration = quick ? 3000 : 100000
 const repeats = quick ? 2 : 12
 const warmups = quick ? 1 : 3
-// Every library runs twice in every position in each six-round block.
-const order = [
-  [0, 1, 2],
-  [1, 2, 0],
-  [2, 0, 1],
-  [2, 1, 0],
-  [0, 2, 1],
-  [1, 0, 2],
-]
-const labels = ['main', 'branch', 'ccxt']
 const cpu = () => {
   const { user, system } = process.threadCpuUsage()
   return user + system
@@ -407,31 +397,40 @@ for (const venue of ['okx', 'binance']) {
   const okx = venue === 'okx'
   const depth = okx ? 400 : 1000
   const data = responses(okx, raw, depth)
-  const clients = [
+  const standard = [
     await pairlens(base, venue, raw, depth),
     await pairlens(branch, venue, raw, depth),
     other(venue, raw, depth),
   ]
+  const orders = [...standard]
   try {
+    if (!okx)
+      orders.push(
+        await ygcc(ygccDir, transport(), raw.markets, key, clientOrderId, id),
+      )
     for (const task of tasks) {
+      const { labels, order } = cpuPanel(venue, task)
+      const clients = labels.includes('ygcc') ? orders : standard
       let expected
       const samples = clients.map(() => [])
       const batch = task === 'book' ? 4 : 32
       for (const [i, client] of clients.entries()) {
         const { wire } = client
+        selectTransport(client)
         wire.set(data[task])
         const before = wire.calls
-        const value = common(task, await client[task](), i !== 2, depth)
+        const value = common(task, await client[task](), i < 2, depth)
         assert.equal(wire.calls, before + 1)
         checkWire(wire, okx, task)
         if (i === 0) expected = value
         else assert.deepEqual(value, expected)
       }
       for (let r = -warmups; r < repeats; r++) {
-        for (const [position, i] of order[
-          (r + order.length) % order.length
-        ].entries()) {
+        const cycle = order[(r + order.length) % order.length]
+        for (const [position, code] of [...cycle].entries()) {
+          const i = Number(code)
           const client = clients[i]
+          selectTransport(client)
           const run = client[task]
           const { wire } = client
           // Check call counts, the final signed request and its result outside the clock.
@@ -449,7 +448,7 @@ for (const venue of ['okx', 'binance']) {
           const spent = (performance.now() - wall) * 1000
           assert.equal(wire.calls - before, count)
           checkWire(wire, okx, task)
-          assert.deepEqual(common(task, answer, i !== 2, depth), expected)
+          assert.deepEqual(common(task, answer, i < 2, depth), expected)
           if (r >= 0) {
             samples[i].push(elapsed / count)
             console.log(
@@ -477,6 +476,6 @@ for (const venue of ['okx', 'binance']) {
       )
     }
   } finally {
-    for (const client of clients) await client.close()
+    for (const client of orders) await client.close()
   }
 }

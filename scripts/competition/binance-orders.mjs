@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Juan Ignacio Molina Estrada
 // SPDX-License-Identifier: MIT
-// Node 24, from the repository root. Supply three separate npm install roots.
+// Node 24, from the repository root. Supply four separate npm install roots.
 // Set RUN to 0, 1 and 2 in fresh processes. Pipe each CSV to a separate file
 // for summarize-orders.mjs. Use --burst only to test sensitivity to spacing.
 import assert from 'node:assert/strict'
@@ -12,6 +12,13 @@ import { resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
+import {
+  clients as labels,
+  warmups,
+  rounds as measured,
+  first,
+} from './order-panel.mjs'
+import { selectTransport, ygcc } from './ygcc.mjs'
 import { requireVersion } from './versions.mjs'
 
 const {
@@ -27,11 +34,11 @@ const {
     prefixLength: { type: 'string' },
   },
 })
-const [dist, specialists, unified, single] = positionals
+const [dist, specialists, unified, single, ygccDir] = positionals
 const run = Number(process.env.RUN ?? 0)
-if (positionals.length !== 4 || !Number.isSafeInteger(run) || run < 0)
+if (positionals.length !== 5 || !Number.isSafeInteger(run) || run < 0)
   throw Error(
-    'Usage: RUN=0 node binance-orders.mjs dist specialists-dir ccxt-dir single-dir [--quick] [--burst]',
+    'Usage: RUN=0 node binance-orders.mjs dist specialists-dir ccxt-dir single-dir ygcc-dir [--quick] [--burst]',
   )
 
 // Fail closed even if an SDK changes how it selects its transport.
@@ -297,6 +304,11 @@ function verify(wire, client, job, expected, value) {
   if (client === 'branch') {
     assert.equal(value.state, cancel ? 'cancelled' : 'accepted')
     if (!cancel) assert.equal(value.id, id)
+  } else if (client === 'ygcc') {
+    assert.equal(value.id, id)
+    assert.equal(value.status, expected.status)
+    assert.equal(value.symbol, symbol)
+    if (!cancel) assert.equal(value.clientOrderId, expected.clientOrderId)
   } else if (client === 'ccxt') assert.equal(value.id, id)
   else {
     assert.equal(value.orderId, expected.orderId)
@@ -313,11 +325,12 @@ const factories = {
   'sdk-node-hmac': () => specialist(true),
   official,
   'api-node': direct,
+  ygcc: () => ygcc(ygccDir, transport(), markets, { apiKey, secret }),
 }
-const labels = Object.keys(factories)
+assert.deepEqual(Object.keys(factories), labels)
 const clients = {}
-const warmup = quick ? 1 : 4
-const rounds = quick ? 1 : 12
+const warmup = warmups(quick)
+const rounds = measured(quick)
 const count = quick ? 3 : 300
 let sequence = 100000000
 let neutral
@@ -331,6 +344,7 @@ async function block(job, label, round, position) {
     if (gap > 0) await wait(Math.ceil(gap))
     client.lastStart = performance.now()
   }
+  selectTransport(client)
   const records = []
   for (let index = 1; index <= count; index++) {
     const id = String(++sequence)
@@ -376,7 +390,8 @@ async function latency() {
   for (const job of jobs) {
     for (let r = -warmup; r < rounds; r++) {
       for (let p = 0; p < labels.length; p++) {
-        const label = labels[(r + warmup + p + 2 * (run % 3)) % labels.length]
+        const label =
+          labels[(r + labels.length + p + first(run, quick)) % labels.length]
         await block(job, label, r + 1, p + 1)
       }
     }

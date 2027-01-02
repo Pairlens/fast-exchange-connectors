@@ -21,6 +21,7 @@ export const projects = {
   unified: ['ccxt'],
   specialists: ['binance', '@binance/spot', 'axios'],
   single: ['binance-api-node'],
+  ygcc: ['@ygcc/ygcc'],
 }
 
 function npm(cwd, ...args) {
@@ -121,7 +122,13 @@ export function install(work, out, replay) {
   return {
     versions,
     sizes,
-    orderArgs: [candidate, roots.specialists, roots.unified, roots.single],
+    orderArgs: [
+      candidate,
+      roots.specialists,
+      roots.unified,
+      roots.single,
+      roots.ygcc,
+    ],
     cpuArgs: [nodeEntries(roots.published), candidate, roots.unified],
   }
 }

@@ -7,6 +7,11 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
+import {
+  clients,
+  rounds as measured,
+  first as startingPosition,
+} from './order-panel.mjs'
 
 const {
   positionals: files,
@@ -30,16 +35,8 @@ if (combinations && (quick || files.length !== 12))
 const gated = gate || consistent || combinations
 
 const jobs = ['market', 'limit', 'cancel']
-const clients = [
-  'branch',
-  'ccxt',
-  'sdk',
-  'sdk-node-hmac',
-  'official',
-  'api-node',
-]
 const stages = ['dispatch', 'done']
-const rounds = quick ? 1 : 12
+const rounds = measured(quick)
 const count = quick ? 3 : 300
 const samples = new Map()
 const groupRotations = new Set()
@@ -71,7 +68,10 @@ function read(file, run) {
     'Incomplete run',
   )
   const first = clients.indexOf(lines[0].split(',')[1])
-  assert.equal(first % 2, quick ? 1 : 0, 'Unexpected first position')
+  assert.ok(
+    [0, 1, 2].some((n) => startingPosition(n, quick) === first),
+    'Unexpected first position',
+  )
   if (!rotations.has(first)) rotations.set(first, [])
   rotations.get(first).push(run)
   if (consistent) {

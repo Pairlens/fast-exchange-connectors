@@ -14,6 +14,7 @@ function panel() {
     'sdk-node-hmac',
     'official',
     'api-node',
+    'ygcc',
     'branch',
     'ccxt',
   ]
@@ -64,6 +65,19 @@ test('Peak RSS compares absolute medians and a tie with one rival fails', () => 
   assert.equal(tie.pass, false)
   rival[2].peakRssBytes--
   assert.equal(summarizeMemory(samples).pass, false)
+})
+
+test('Every YGCC sample is required and YGCC can decide the memory result', () => {
+  const samples = panel()
+  assert.throws(() =>
+    summarizeMemory(samples.filter((s) => s.client !== 'ygcc')),
+  )
+  for (const sample of samples.filter((s) => s.client === 'ygcc'))
+    sample.after.heapUsed = sample.before.heapUsed + 10
+  const result = summarizeMemory(samples)
+  assert.ok(result.peakPass)
+  assert.equal(result.retainedPass, false)
+  assert.equal(result.pass, false)
 })
 
 test('Incomplete, duplicated and malformed samples cannot produce a memory win', () => {

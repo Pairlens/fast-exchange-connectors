@@ -76,6 +76,7 @@ export function packages(rows) {
       'binance',
       '@binance/spot',
       'binance-api-node',
+      '@ygcc/ygcc',
     ],
   )
   const [ours, ...others] = rows
@@ -220,7 +221,7 @@ export function score(dir) {
     '',
     '## Signed Binance Spot orders in microseconds',
     '',
-    'The branch is the local package. The sdk and sdk-node-hmac rows use binance, official uses @binance/spot and api-node uses binance-api-node.',
+    'The branch is the local package. The sdk and sdk-node-hmac rows use binance, official uses @binance/spot, api-node uses binance-api-node and ygcc uses @ygcc/ygcc.',
     '',
     '| Operation | Stage | Percentile | Candidate | Best rival | Rival time | 10% lead |',
     '|---|---|---|---:|---|---:|---|',

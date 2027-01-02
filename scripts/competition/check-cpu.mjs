@@ -30,11 +30,17 @@ function fixture(t, quick) {
       const lines = task === 'stream' ? stream : rest
       const rounds = quick ? 2 : lines === stream ? 18 : 12
       for (let r = 0; r < rounds; r++) {
-        const order = ['abc', 'bca', 'cab', 'cba', 'acb', 'bac'][r % 6]
+        const orders =
+          venue === 'binance' && ['market', 'limit', 'cancel'].includes(task)
+        const order = orders
+          ? ['abdc', 'bcad', 'cdba', 'dacb'][r % 4]
+          : ['abc', 'bca', 'cab', 'cba', 'acb', 'bac'][r % 6]
         for (const [p, code] of [...order].entries()) {
-          const client = { a: 'main', b: 'branch', c: 'ccxt' }[code]
+          const client = { a: 'main', b: 'branch', c: 'ccxt', d: 'ygcc' }[code]
           const calls = r % 2 ? 160000 : 320000
-          const time = { main: 2, branch: r % 2 ? 11 : 9, ccxt: 12 }[client]
+          const time = { main: 2, branch: r % 2 ? 11 : 9, ccxt: 12, ygcc: 13 }[
+            client
+          ]
           lines.push(
             [
               venue,
@@ -134,4 +140,30 @@ test('Reject incomplete schedules, incorrect rotations and invalid measurements'
     }
     writeFileSync(path, lines.join('\n'))
   }
+})
+
+test('YGCC can decide Binance order CPU results without changing the 19 workloads', (t) => {
+  const out = fixture(t, false)
+  const path = join(out, 'rest.csv')
+  const lines = readFileSync(path, 'utf8').trim().split('\n')
+  const samples = lines.map((row) => {
+    const fields = row.split(',')
+    if (fields[4] === 'ygcc') fields[6] = String(10 * Number(fields[5]))
+    return fields.join(',')
+  })
+  writeFileSync(path, samples.join('\n'))
+  const { rows, pass } = summarizeCpu(out)
+  assert.equal(pass, false)
+  assert.equal(rows.length, 19)
+  const missed = rows.filter((row) => !row.pass)
+  assert.deepEqual(
+    missed.map((row) => row.operation),
+    ['binance/market', 'binance/limit', 'binance/cancel'],
+  )
+  assert.ok(missed.every((row) => row.bestClient === 'ygcc'))
+  writeFileSync(
+    path,
+    samples.filter((row) => !row.includes(',ygcc,')).join('\n'),
+  )
+  assert.throws(() => summarizeCpu(out))
 })

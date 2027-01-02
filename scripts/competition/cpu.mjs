@@ -3,9 +3,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { cpuPanel } from './order-panel.mjs'
 
-const unified = ['main', 'branch', 'ccxt']
-const order = ['012', '120', '201', '210', '021', '102']
 const specialists = [
   'main',
   'candidate',
@@ -65,7 +64,6 @@ export function summarizeCpu(out, quick = false) {
     const file = name + '.csv'
     const sdk = name === 'binance-clients'
     const stream = name === 'stream'
-    const clients = sdk ? specialists : unified
     const rounds = quick ? 2 : stream ? 18 : 12
     const lines = readFileSync(join(out, file), 'utf8').split(/\r?\n/)
     if (lines.at(-1) === '') lines.pop()
@@ -76,23 +74,21 @@ export function summarizeCpu(out, quick = false) {
         : 'venue,task,round,position,library,calls,cpu_us,wall_us',
       file,
     )
-    assert.equal(
-      lines.length,
-      1 + operations.length * rounds * clients.length,
-      file,
-    )
     let index = 1
     for (const [venue, task] of operations) {
+      const { labels, order } = cpuPanel(venue, task)
+      const clients = sdk ? specialists : labels
       const samples = Object.fromEntries(clients.map((client) => [client, []]))
       const batch = sdk ? 8 : stream ? 1 : task === 'book' ? 4 : 32
       for (let r = 0; r < rounds; r++) {
         for (let p = 0; p < clients.length; p++) {
           const client = sdk
             ? specialists[(r + p) % specialists.length]
-            : unified[order[r % order.length][p]]
+            : clients[order[r % order.length][p]]
           const prefix = sdk
             ? [task, client, r + 1, p + 1]
             : [venue, task, r + 1, p + 1, client]
+          assert.ok(index < lines.length, file + ' is incomplete')
           const fields = lines[index++].split(',')
           const where = file + ' line ' + index
           const [calls, cpu, wall] = fields.splice(-3).map(Number)
@@ -125,8 +121,9 @@ export function summarizeCpu(out, quick = false) {
         native.push(
           compare(operation, times, ['binance-native', 'spot-native']),
         )
-      } else rows.push(compare(operation, times, ['ccxt']))
+      } else rows.push(compare(operation, times, clients.slice(2)))
     }
+    assert.equal(index, lines.length, file)
   }
   return { pass: rows.every((row) => row.pass), rows, native }
 }

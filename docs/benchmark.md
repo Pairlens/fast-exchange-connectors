@@ -17,7 +17,7 @@ bun run bench:competition --browser
 
 The runner prints the new directory under `competition-out/`. To choose a new directory use `--out path`. It refuses to overwrite a run. Use `--quick` to check the wiring in less time. Quick samples cannot earn a passing score.
 
-The runner builds and packs this checkout. It installs the archive, the published connector, CCXT, the Binance SDKs and binance-api-node in separate consumer projects. Each fresh run asks npm for the `latest` tag of each external client and Axios, saves exact versions, then uses `npm ci` with the resulting lockfiles. The measured clients come from those installations. The comparison libraries stay out of the shipped package. If a new version stops working with the harness, the run fails. It never silently substitutes an older version.
+The runner builds and packs this checkout. It installs the archive, the published connector, CCXT, the Binance SDKs, binance-api-node and @ygcc/ygcc in separate consumer projects. Each fresh run asks npm for the `latest` tag of each external client and Axios, saves exact versions, then uses `npm ci` with the resulting lockfiles. The measured clients come from those installations. The comparison libraries stay out of the shipped package. If a new version stops working with the harness, the run fails. It never silently substitutes an older version.
 
 ### Browser builds
 
@@ -74,7 +74,7 @@ Every row uses the rivals actually measured for that workload. A tie for first f
 
 ### Signed orders
 
-The [order experiment](order-latency.md) describes the clock, request checks and schedules. The weekly run uses the clock-bounded schedule. Twelve fresh processes rotate six configurations. They make 777,600 timed calls after warmup. The launch order is recorded in `orders-01.csv` through `orders-12.csv`. The 64 combinations pick one launch from each of three starting rotations, so they overlap.
+The weekly run uses the clock and request checks from the [original order experiment](order-latency.md). The current comparison adds [YGCC](https://github.com/yuzgecoguz/ygcc) alongside all five previous rivals. Each of twelve fresh processes runs four warmup rounds and fourteen measured rounds per operation. Each round gives each of the seven configurations 300 consecutive calls. Every client takes each position twice during measurement. This gives 50,400 timed calls per operation and client, or 1,058,400 in total. The launch order is recorded in `orders-01.csv` through `orders-12.csv`. The 64 combinations pick one launch from each of three starting rotations, so they overlap.
 
 Each client signs a Binance Spot market buy, limit sell and cancellation. Dispatch ends at the transport. Completion ends when the public call resolves. Each stage has a median, a p95 and a p99. The fastest rival is selected separately for every comparison. The raw rows include stalls. To inspect just the latency checks, run the following command.
 
@@ -90,12 +90,15 @@ node scripts/competition/summarize-orders.mjs --consistent --combinations --json
 | sdk-node-hmac | binance with its supported Node HMAC signer |
 | official      | @binance/spot                               |
 | api-node      | binance-api-node                            |
+| ygcc          | @ygcc/ygcc                                  |
+
+YGCC uses its Binance client with a single market loaded through a simulated exchange information request. Its built-in rate limiter is disabled, as for CCXT. Only YGCC's blocks use its global fetch transport. All seven configurations use the same order fields, equal length client IDs, dummy credentials and signed request checks. Each client's block starts are at least 320 ms apart. Samples from the older six-client benchmark must be scored with the original commit.
 
 ### CPU per operation
 
 These tests use one fresh process per script with warmups and rotating blocks. The clock counts calling-thread CPU, so these rows cannot be compared directly with order wall times.
 
-- `rest.csv` compares the candidate with CCXT on tickers, books, candles, trades, market buys, limit sells and cancellations for OKX and Binance. Each client runs 12 measured rounds of at least 100 ms per operation.
+- `rest.csv` compares the candidate with CCXT on tickers, books, candles, trades, market buys, limit sells and cancellations for OKX and Binance. Binance market buys, limit sells and cancellations also include YGCC. For these three operations the four clients rotate through all four positions and all pairs of consecutive clients once per four rounds. Each client runs 12 measured rounds of at least 100 ms per operation.
 - `stream.csv` compares delivery of an OKX book update with CCXT Pro over 18 measured rounds of at least 300 ms. The transport replays recorded messages.
 - `binance-clients.csv` compares a Binance ticker, two book sizes and a page of 300 candles with binance and @binance/spot. Each client runs 12 measured rounds of at least 60 ms. The comparison uses the same numeric fields. The report also shows both SDKs' native results, which can return strings without conversion.
 

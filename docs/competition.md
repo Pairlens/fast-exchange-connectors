@@ -62,7 +62,7 @@ The comparison covers two venues, a small set of operations and one runtime. It 
 
 ### Repeat from the repository root
 
-Use Node 24.22.3 and the Bun version in `package.json`. These dependencies go into separate temporary projects. The published connector has no dependency on the comparison clients.
+The commands below use the historical scripts at `c235e4e`. The [weekly benchmark](benchmark.md) also tests YGCC. To use the current REST script, install `@ygcc/ygcc` in a separate project and pass that directory after `"$work/ccxt"`. Use Node 24.22.3 and the Bun version in `package.json`. These dependencies go into separate temporary projects. The published connector has no dependency on the comparison clients.
 
 ```bash
 bun install --frozen-lockfile

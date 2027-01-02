@@ -102,8 +102,8 @@ try {
       [...orderArgs, ...mode],
       n % 3,
     )
-  for (const name of ['rest', 'stream'])
-    collect(name, name + '.csv', [...cpuArgs, ...mode])
+  collect('rest', 'rest.csv', [...cpuArgs, orderArgs[4], ...mode])
+  collect('stream', 'stream.csv', [...cpuArgs, ...mode])
   collect('binance-clients', 'binance-clients.csv', [
     cpuArgs[0],
     cpuArgs[1],

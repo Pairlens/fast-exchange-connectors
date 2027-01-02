@@ -5,15 +5,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
-
-const clients = [
-  'branch',
-  'ccxt',
-  'sdk',
-  'sdk-node-hmac',
-  'official',
-  'api-node',
-]
+import { clients } from './order-panel.mjs'
 
 function bytes(snapshot) {
   const { heapUsed, arrayBuffers } = snapshot
@@ -90,9 +82,9 @@ if (import.meta.main) {
     allowPositionals: true,
     options: { quick: { type: 'boolean' } },
   })
-  if (positionals.length !== 4)
+  if (positionals.length !== 5)
     throw Error(
-      'Usage: node memory.mjs dist specialists-dir ccxt-dir single-dir [--quick]',
+      'Usage: node memory.mjs dist specialists-dir ccxt-dir single-dir ygcc-dir [--quick]',
     )
   const args = [
     '--expose-gc',

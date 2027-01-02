@@ -15,6 +15,7 @@ test('Packed and unpacked bytes are independent and every rival counts', () => {
     'binance',
     '@binance/spot',
     'binance-api-node',
+    '@ygcc/ygcc',
   ].map((name, i) => ({ name, size: i + 100, unpackedSize: i + 200 }))
   assert.equal(packages(panel).packed, true)
   panel.at(-1).size = 99
