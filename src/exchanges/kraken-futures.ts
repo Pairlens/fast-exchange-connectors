@@ -16,7 +16,8 @@
  */
 
 import { say, look } from '../core/account'
-import { withAccount } from '../core/connect'
+import { inTurn } from '../core/asker'
+import { withLeverage } from '../core/connect'
 import {
   krakenFuturesAccount,
   krakenFuturesSockets,
@@ -344,11 +345,11 @@ export const krakenFuturesPrices: PriceFile = {
 }
 
 export const krakenFutures: ExchangeFile<ApiKey, never> =
-  /* @__PURE__ */ withAccount(
+  /* @__PURE__ */ withLeverage(
     krakenFuturesPrices,
     () => ({
       account: krakenFuturesAccount,
       sockets: krakenFuturesSockets,
     }),
-    { say, look },
+    { say, look, inTurn },
   )

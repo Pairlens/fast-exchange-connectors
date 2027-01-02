@@ -18,6 +18,7 @@
  *   thousand candles, is refused.
  */
 
+import { orderFills } from '../core/account'
 import { worstFromBook, notPassed } from '../core/order'
 import { withAccount } from '../core/connect'
 import { level } from '../core/rows'
@@ -438,5 +439,5 @@ export const htx: ExchangeFile<ApiKey, never> = /* @__PURE__ */ withAccount(
       unified: newOwnSocket('private/business', htxUnifiedNews),
     },
   }),
-  { worstFromBook, notPassed },
+  { orderFills, worstFromBook, notPassed },
 )

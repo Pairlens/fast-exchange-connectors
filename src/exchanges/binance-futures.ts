@@ -18,7 +18,7 @@
  */
 
 import { orderNumbers } from '../core/names'
-import { withAccount } from '../core/connect'
+import { withLeverage } from '../core/connect'
 import {
   binanceFuturesAccount,
   futuresAccountSocket,
@@ -250,7 +250,7 @@ function socketOf(channel: 'market' | 'public') {
 }
 
 export const binanceFutures: ExchangeFile<ApiKey, 'code'> =
-  /* @__PURE__ */ withAccount(
+  /* @__PURE__ */ withLeverage(
     binanceFuturesPrices,
     () => ({
       account: binanceFuturesAccount,

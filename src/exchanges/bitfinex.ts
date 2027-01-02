@@ -21,6 +21,7 @@
  *   prices of their own.
  */
 
+import { inTurn } from '../core/asker'
 import { withAccount } from '../core/connect'
 import { crc32 } from '../core/crc32'
 import {
@@ -442,8 +443,12 @@ export const bitfinexPrices: PriceFile = {
 }
 
 export const bitfinex: ExchangeFile<ApiKey, 'code'> =
-  /* @__PURE__ */ withAccount(bitfinexPrices, () => ({
-    account: bitfinexAccount,
-    sockets: { account: bitfinexAccountSocket },
-    atPractice: { account: bitfinexPaperAccount },
-  }))
+  /* @__PURE__ */ withAccount(
+    bitfinexPrices,
+    () => ({
+      account: bitfinexAccount,
+      sockets: { account: bitfinexAccountSocket },
+      atPractice: { account: bitfinexPaperAccount },
+    }),
+    { inTurn },
+  )

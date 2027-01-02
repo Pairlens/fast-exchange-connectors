@@ -368,6 +368,8 @@ export const binanceAccount: AccountFile<ApiKey, 'code'> = {
       cancelled,
     ),
   ],
+  cancelOwn: ({ id: symbol }, origClientOrderId) =>
+    act('DELETE', ORDER, { symbol, origClientOrderId }, () => {}),
   order: ({ id: symbol }, which) => [
     own(
       ORDER,

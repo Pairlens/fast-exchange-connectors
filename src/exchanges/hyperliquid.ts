@@ -16,8 +16,9 @@
  *   1970.
  */
 
+import { orderFills } from '../core/account'
 import { worstFromBook } from '../core/order'
-import { withAccount } from '../core/connect'
+import { withLeverage } from '../core/connect'
 import { unpackText } from '../core/inflate'
 import { TIMEFRAME_MS } from '../format'
 import {
@@ -331,10 +332,10 @@ export const hyperliquidPrices: PriceFile = {
 export const hyperliquid: ExchangeFile<
   'address' | 'privateKey',
   'address' | 'feeBps'
-> = /* @__PURE__ */ withAccount(
+> = /* @__PURE__ */ withLeverage(
   hyperliquidPrices,
   () => ({
     account: hyperliquidAccount,
   }),
-  { worstFromBook },
+  { orderFills, worstFromBook },
 )

@@ -69,9 +69,16 @@ export function orderNumbers(limit: number): ReturnType<typeof orderNames> {
       !text.startsWith(start)
     )
       return -1
-    const digits = text.slice(start.length)
-    if (!/^\d+$/.test(digits)) return -1
-    return +digits
+    // The width check leaves at most nine digits. Read them in place
+    // instead of making a substring and scanning it twice per column.
+    if (text.length === start.length) return -1
+    let value = 0
+    for (let i = start.length; i < text.length; i++) {
+      const digit = (text.charCodeAt(i) - 48) >>> 0
+      if (digit > 9) return -1
+      value = value * 10 + digit
+    }
+    return value
   }
 
   // The first exception restores the two independent insertion orders.

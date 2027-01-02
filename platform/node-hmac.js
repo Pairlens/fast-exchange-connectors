@@ -1,14 +1,29 @@
 // Copyright (c) 2026 Juan Ignacio Molina Estrada
 // SPDX-License-Identifier: MIT
-// Node's synchronous signer. No key or hash state survives a call here.
-import { createHmac, hash } from 'node:crypto'
+// Each call gets its own HMAC. The account can reuse its native secret key.
+import { createHmac, createSecretKey, hash } from 'node:crypto'
 import { fromBase64 } from '#encoding'
 export { bytesOf, hex, fromBase64, base64, base64url, jwtPart } from '#encoding'
 
-export function forgetKey() {}
+const keys = new WeakMap()
+
+export function forgetKey(key) {
+  keys.delete(key)
+}
+
+// Import the UTF-8 bytes once for a burst of orders. Never reuse the
+// handle after a caller changes its secret or closes the account.
+function nativeKey(key) {
+  const { secret } = key
+  const saved = keys.get(key)
+  if (saved && saved.secret === secret) return saved.handle
+  const handle = createSecretKey(secret)
+  keys.set(key, { secret, handle })
+  return handle
+}
 
 export const signHex = (key, text) =>
-  createHmac('sha256', key.secret).update(text).digest('hex')
+  createHmac('sha256', nativeKey(key)).update(text).digest('hex')
 
 // Give callers independent Uint8Arrays with the same slice semantics as
 // the portable signer, including on versions of Node without toHex().
@@ -16,9 +31,9 @@ const mac = (algorithm, secret, text) =>
   new Uint8Array(createHmac(algorithm, secret).update(text).digest())
 
 export const hmacSha256 = (secret, text) => mac('sha256', secret, text)
-export const signSha256 = (key, text) => hmacSha256(key.secret, text)
-export const signSha384 = (key, text) => mac('sha384', key.secret, text)
-export const signSha512 = (key, text) => mac('sha512', key.secret, text)
+export const signSha256 = (key, text) => mac('sha256', nativeKey(key), text)
+export const signSha384 = (key, text) => mac('sha384', nativeKey(key), text)
+export const signSha512 = (key, text) => mac('sha512', nativeKey(key), text)
 
 // Keep the same strict Base64 decoding and clear temporary key bytes.
 function decoded(algorithm, secret, text) {

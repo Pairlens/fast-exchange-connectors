@@ -434,6 +434,11 @@ export const binanceFuturesAccount: AccountFile<ApiKey, 'code'> = {
     act('DELETE', ORDER, { symbol, orderId: id }, () => {}),
     act('DELETE', WAITING, { symbol, algoId: id }, () => {}),
   ],
+  // The algo endpoint has no symbol parameter. Verify the market before
+  // acting on a customer-supplied clientAlgoId, then use its exact number.
+  cancelWaiting: (_, algoId) => act('DELETE', WAITING, { algoId }, () => {}),
+  cancelOwn: ({ id: symbol }, origClientOrderId) =>
+    act('DELETE', ORDER, { symbol, origClientOrderId }, () => {}),
   order: ({ id: symbol }, which) => {
     return [
       own(
@@ -448,9 +453,9 @@ export const binanceFuturesAccount: AccountFile<ApiKey, 'code'> = {
         WAITING,
         'id' in which
           ? { symbol, algoId: which.id }
-          : { symbol, clientAlgoId: which.ownId },
+          : { clientAlgoId: which.ownId },
         1,
-        waiting,
+        (raw: BinanceWaiting) => (raw.symbol === symbol ? waiting(raw) : null),
       ),
     ]
   },

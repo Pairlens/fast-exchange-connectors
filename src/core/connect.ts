@@ -11,7 +11,14 @@
 
 import { isExchangeError } from '../errors'
 import { walk, worstFromBook, notPassed } from './order'
-import { createAccount, say, look, type AccountTools } from './account'
+import {
+  createAccount,
+  margin,
+  orderFills,
+  say,
+  look,
+  type AccountTools,
+} from './account'
 import { askAll, inTurn } from './asker'
 import { forgetKey } from './hmac'
 import { createLater } from './later'
@@ -136,7 +143,7 @@ const openAccount: (
       ? Promise.reject(wrongKey.error)
       : ask(question, by).catch(remember)
   const own = new Map<string, TopicPool>()
-  const asks = rules.inTurn ? inTurn(askWithKey) : askWithKey
+  const asks = rules.inTurn ? tools.inTurn!(askWithKey) : askWithKey
   const mode = where.paper ? 'paper' : 'live'
   const end = (): void => {
     closed = true
@@ -250,6 +257,19 @@ export const withAccount = <
   }
 }
 
+/** Keep the rules for changing margin out of a spot-only page.
+ * @internal
+ */
+export const withLeverage = <
+  KeyField extends string,
+  BrokerField extends string,
+>(
+  prices: ExchangeFile<any, any>,
+  accounts: () => WithAccount<KeyField, BrokerField>,
+  tools?: AccountTools,
+): ExchangeFile<KeyField, BrokerField> =>
+  withAccount(prices, accounts, { ...tools, margin })
+
 /** A custom account file can use either kind of socket and all book checks. */
 export const withAllTools = <
   KeyField extends string,
@@ -258,4 +278,12 @@ export const withAllTools = <
   prices: ExchangeFile<any, any>,
   accounts: () => WithAccount<KeyField, BrokerField>,
 ): ExchangeFile<KeyField, BrokerField> =>
-  withAccount(prices, accounts, { say, look, walk, worstFromBook, notPassed })
+  withLeverage(prices, accounts, {
+    say,
+    look,
+    walk,
+    worstFromBook,
+    notPassed,
+    inTurn,
+    orderFills,
+  })

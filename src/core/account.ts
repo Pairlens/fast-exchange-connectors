@@ -38,6 +38,7 @@ import { marketsById } from './markets'
 import { keepAsking, refuseWatch } from './watch'
 import type {
   AccountFile,
+  Fill,
   Look,
   OrderNews,
   OrderOut,
@@ -60,7 +61,7 @@ import type {
   Order,
   Position,
 } from '../types'
-import type { Asker, Signer } from './asker'
+import type { Asker, Signer, inTurn } from './asker'
 import type { MarketLike, Stop } from './exchange'
 import { sayOn, type LineState, type TopicPool } from './pool'
 import type { Hear, HearState, StreamState } from './hears'
@@ -115,7 +116,7 @@ export type Account = {
    * the size is too small. For that there is `market.size`.
    */
   checkOrder: (order: Order) => Promise<string | null>
-  /** By the exchange's number or by yours, which takes one more question. */
+  /** By the exchange's number or by yours, which may take one more question. */
   cancelOrder: (market: MarketLike, which: OrderName) => Promise<CancelAnswer>
   /** One order. Null when there is none. */
   order: (market: MarketLike, which: OrderName) => Promise<AccountOrder | null>
@@ -227,6 +228,9 @@ const idsOf = (all: Array<{ marketId: string }>) =>
  * @internal
  */
 export type AccountTools = {
+  margin?: typeof margin
+  inTurn?: typeof inTurn
+  orderFills?: typeof orderFills
   numbers?: typeof orderNames
   notPassed?: typeof notPassed
   worstFromBook?: typeof worstFromBook
@@ -310,6 +314,71 @@ export function look<T>(
   const tail = mine.then(done, done)
   queue.set(on, tail)
   return mine
+}
+
+/** Only venues with a separate trade history need to look up missing fills.
+ * @internal
+ */
+export async function orderFills(
+  news: Array<OrderNews>,
+  listed: ReadonlyMap<string, Market>,
+  load: () => Promise<Array<Fill>>,
+) {
+  const missing = news.some(
+    ({ filled = '0', averagePrice, fee, quoteFee, marketId }) =>
+      listed.has(marketId) &&
+      Number(filled) > 0 &&
+      // What it cost is left out where only the trades say it.
+      (!averagePrice || (fee === undefined && quoteFee === undefined)),
+  )
+  if (!missing) return null
+  const of = fillsOf(await load())
+  return (order: OrderNews) => sumOf(of(order))
+}
+
+/** Only venues that can set leverage need these margin rules.
+ * @internal
+ */
+export async function margin(
+  { file, key, host }: AccountDeps,
+  market: Market,
+  times: number,
+  more: { isolated?: boolean } | undefined,
+  {
+    tryOut,
+    denied,
+    all,
+  }: {
+    tryOut: boolean
+    denied: (why: string) => ExchangeError
+    all: <T>(question: Questions<T> | Question<T>) => Promise<T>
+  },
+): Promise<{ to: Leverage; isSet: boolean }> {
+  const name = host.file.name
+  const { maxLeverage = Infinity } = market
+  if (!Number.isInteger(times) || times < 1 || times > maxLeverage) {
+    throw denied(
+      `Leverage on ${market.id} is a whole number from 1 to ${maxLeverage}`,
+    )
+  }
+  const now = file.leverage ? await all(file.leverage(market, key)) : null
+  const usual = file.leverageIsolates ?? now?.isolated ?? false
+  const to = { times, isolated: more?.isolated ?? usual }
+  if (!to.isolated && file.leverageIsolates) {
+    throw denied(`Cross margin on ${name} has no leverage of its own`)
+  }
+  if (to.isolated && file.onlyCross) {
+    throw denied(`Positions on ${name} share the money of the account here`)
+  }
+  if (file.isolatesAll && now && to.isolated !== now.isolated) {
+    throw denied(`Margin mode is a setting of the whole account on ${name}`)
+  }
+  // Practice orders must never change a real account setting.
+  if (tryOut || (now?.times === times && now.isolated === to.isolated))
+    return { to, isSet: true }
+  const steps = file.setLeverage!(market, to, now)
+  for (const step of steps) await all(step)
+  return { to, isSet: steps.length > 0 }
 }
 
 /** @internal */
@@ -432,28 +501,15 @@ export function createAccount(deps: AccountDeps): Account {
   ): Promise<Array<AccountOrder>> => {
     if (!news.length) return []
     const listed = await byId(idsOf(news))
-    const tradesOf =
-      file.fills &&
-      news.some(
-        ({ filled = '0', averagePrice, fee, quoteFee, marketId }) =>
-          listed.has(marketId) &&
-          Number(filled) > 0 &&
-          // What it cost is left out where only the trades say it.
-          (!averagePrice || (fee === undefined && quoteFee === undefined)),
-      )
-        ? fillsOf(await ask(file.fills(key)))
-        : null
+    const filled = file.fills
+      ? await tools.orderFills!(news, listed, () => ask(file.fills!(key)))
+      : null
     const orders: Array<AccountOrder> = []
     for (const each of news) {
       const market = listed.get(each.marketId)
       if (market)
         orders.push(
-          wholeOrder(
-            each,
-            market,
-            tradesOf ? sumOf(tradesOf(each)) : null,
-            nameOf(each),
-          ),
+          wholeOrder(each, market, filled?.(each) ?? null, nameOf(each)),
         )
     }
     return orders.sort((a, b) => b.updatedAt - a.updatedAt)
@@ -615,7 +671,11 @@ export function createAccount(deps: AccountDeps): Account {
   /** The way the exchange knows it, by its number wherever we have it. */
   const theirs = (by: OrderName): { id: string } | { ownId: string } => {
     if ('id' in by) return by
-    const own = ownId(by.clientOrderId)
+    const { clientOrderId } = by
+    if (typeof clientOrderId !== 'string' || !clientOrderId) {
+      throw denied('An order needs an id of its own, its clientOrderId')
+    }
+    const own = ownId(clientOrderId)
     const id = numbers?.get(own)
     return id === undefined ? { ownId: own } : { id }
   }
@@ -626,18 +686,25 @@ export function createAccount(deps: AccountDeps): Account {
     }
     let market: Market
     let id: string
+    let direct: Question<void> | undefined
     try {
       market = await find(which)
       const order = theirs(by)
-      const found = 'id' in order ? order : await findOrder(market, order)
-      if (!found) throw noOrder()
-      id = found.id
+      if ('id' in order) id = order.id
+      else if (file.cancelOwn) {
+        id = order.ownId
+        direct = file.cancelOwn(market, id, key)
+      } else {
+        const found = await findOrder(market, order)
+        if (!found) throw noOrder()
+        id = found.id
+      }
     } catch (error) {
       // Only looked for so far, so it is as it was.
       return refused(asTrouble(error))
     }
     try {
-      const places = file.cancel(market, id, key)
+      const places = direct ? [direct] : file.cancel(market, id, key)
       // A single destination has no fallback. A null answer still means
       // the order may have moved to another number when its trigger fired.
       if (places.length === 1) {
@@ -645,13 +712,17 @@ export function createAccount(deps: AccountDeps): Account {
       } else await askPlaces(places)
       return cancelled()
     } catch (error) {
-      return checkCancellation(market, id, asTrouble(error))
+      return checkCancellation(
+        market,
+        direct ? { ownId: id } : { id },
+        asTrouble(error),
+      )
     }
   }
 
   async function checkCancellation(
     market: Market,
-    id: string,
+    order: ReturnType<typeof theirs>,
     what: ExchangeError,
   ): Promise<CancelAnswer> {
     const gone = what.kind === 'gone'
@@ -659,15 +730,33 @@ export function createAccount(deps: AccountDeps): Account {
       return refused(what)
     }
     try {
-      const found = await findOrder(market, { id })
+      const found = await findOrder(market, order)
+      // A separate list may be account-wide. Never act on another market.
+      if (
+        'ownId' in order &&
+        found &&
+        (found.marketId !== market.id || found.ownId !== order.ownId)
+      ) {
+        throw noOrder()
+      }
       if (gone) {
-        // It may wait under the number it got when its trigger went off.
-        const { state, nowId = id } = found ?? {}
-        if (state !== 'open' || nowId === id) {
-          return refused(what)
+        if (found?.state !== 'open') return refused(what)
+        const { nowId, id } = found
+        const moved = nowId && nowId !== id
+        let next
+        if (moved) next = file.cancel(market, nowId, key)
+        else if ('ownId' in order && found.trigger && file.cancelWaiting) {
+          next = [file.cancelWaiting(market, id, key)]
+        } else return refused(what)
+        try {
+          await askPlaces(next)
+          return cancelled()
+        } catch (error) {
+          // A trigger can fire between the lookup and the cancel. Follow it once.
+          const why = asTrouble(error)
+          if (moved && why.kind === 'gone') return refused(why)
+          return checkCancellation(market, { id: nowId ?? id }, why)
         }
-        await askPlaces(file.cancel(market, nowId, key))
-        return cancelled()
       }
       if (found) return found.state === 'open' ? refused(what) : cancelled()
     } catch {
@@ -706,30 +795,11 @@ export function createAccount(deps: AccountDeps): Account {
     if (!file.setLeverage) {
       throw denied(`${name} takes no leverage`)
     }
-    const { maxLeverage = Infinity } = market
-    if (!Number.isInteger(times) || times < 1 || times > maxLeverage) {
-      throw denied(
-        `Leverage on ${market.id} is a whole number from 1 to ${maxLeverage}`,
-      )
-    }
-    const now = file.leverage ? await all(file.leverage(market, key)) : null
-    const usual = file.leverageIsolates ?? now?.isolated ?? false
-    const to = { times, isolated: more?.isolated ?? usual }
-    if (!to.isolated && file.leverageIsolates) {
-      throw denied(`Cross margin on ${name} has no leverage of its own`)
-    }
-    if (to.isolated && file.onlyCross) {
-      throw denied(`Positions on ${name} share the money of the account here`)
-    }
-    if (file.isolatesAll && now && to.isolated !== now.isolated) {
-      throw denied(`Margin mode is a setting of the whole account on ${name}`)
-    }
-    // Practice orders must never change a real account setting.
-    if (tryOut || (now?.times === times && now.isolated === to.isolated))
-      return { to, isSet: true }
-    const steps = file.setLeverage(market, to, now)
-    for (const step of steps) await ask(step)
-    return { to, isSet: steps.length > 0 }
+    return tools.margin!(deps, market, times, more, {
+      tryOut: !!tryOut,
+      denied,
+      all,
+    })
   }
 
   const setLeverage: Account['setLeverage'] = async (...args) => {

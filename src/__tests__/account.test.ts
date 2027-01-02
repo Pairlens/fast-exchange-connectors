@@ -791,6 +791,28 @@ describe('a cancel', () => {
     ])
   })
 
+  it('still finds the number first when only that can cancel an order', async () => {
+    const { net, account } = start()
+    net
+      .answer(
+        '/order?',
+        { order: { id: '77', state: 'open' } },
+        { order: null },
+      )
+      .answer('/cancel?', {})
+    expect(
+      (await account.cancelOrder(A, { clientOrderId: 'first' })).state,
+    ).toBe('cancelled')
+    expect(
+      (await account.cancelOrder(A, { clientOrderId: 'second' })).state,
+    ).toBe('refused')
+    expect(net.sent.map(({ url }) => new URL(url).search)).toEqual([
+      `?${A.id}&own-first`,
+      `?${A.id}&77`,
+      `?${A.id}&own-second`,
+    ])
+  })
+
   it('keeps a null reply distinct from a successful empty cancellation', async () => {
     const { net, account } = start({
       cancel: () => [

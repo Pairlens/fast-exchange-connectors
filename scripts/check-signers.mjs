@@ -18,6 +18,19 @@ export async function checkSigners(dist) {
   const portable = await import(pathToFileURL(join(dist, 'core/hmac.js')))
   assert.deepEqual(Object.keys(native), Object.keys(portable))
   const key = { secret: 'example' }
+  // Two accounts can share a secret, rotate it independently and close
+  // in either order. Compare against a freshly prepared reference.
+  const second = { ...key }
+  for (const secret of ['example', '次', 'example', '']) {
+    key.secret = secret
+    for (const account of [key, second]) {
+      const expected = portable.signHex({ ...account }, 'order')
+      assert.equal(native.requestHex(account, 'order', true), expected)
+      native.forgetKey(account)
+      assert.equal(native.signHex(account, 'order'), expected)
+    }
+  }
+  native.forgetKey(second)
   const bytes = Uint8Array.of(0, 0xff, 0x80)
   for (const text of ['', 'a'.repeat(1025), '世界🙂', 'x\ud800']) {
     for (const method of ['digest', 'digest512'])

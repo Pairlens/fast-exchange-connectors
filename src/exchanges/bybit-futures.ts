@@ -16,7 +16,7 @@
  * - ByBit EU has none of these. Prices are the same for everybody.
  */
 
-import { withAccount } from '../core/connect'
+import { withLeverage } from '../core/connect'
 import { accountSocket, bybitAccount } from './bybit-account'
 import { get, pages, plain, priceSocket, reads } from './bybit-shared'
 import type { BybitTicker, Fields } from './bybit-shared'
@@ -152,7 +152,7 @@ export const bybitFuturesPrices: PriceFile = {
 }
 
 export const bybitFutures: ExchangeFile<ApiKey, 'code'> =
-  /* @__PURE__ */ withAccount(bybitFuturesPrices, () => ({
+  /* @__PURE__ */ withLeverage(bybitFuturesPrices, () => ({
     account: bybitAccount('linear'),
     sockets: { account: accountSocket('linear') },
   }))

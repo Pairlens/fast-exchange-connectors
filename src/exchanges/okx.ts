@@ -26,7 +26,7 @@
  */
 
 import { spot, level, candle } from '../core/rows'
-import { withAccount } from '../core/connect'
+import { withLeverage } from '../core/connect'
 import {
   PERPS,
   accountNews,
@@ -493,7 +493,7 @@ export const okxPrices: PriceFile = {
 const mine: Mine = { signIn, hears: accountNews }
 
 export const okx: ExchangeFile<ApiKey | 'passphrase', 'code'> =
-  /* @__PURE__ */ withAccount(okxPrices, () => ({
+  /* @__PURE__ */ withLeverage(okxPrices, () => ({
     account: okxAccount,
     sockets: {
       business: socket('business', mine),
