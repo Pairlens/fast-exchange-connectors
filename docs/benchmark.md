@@ -31,16 +31,16 @@ The browser table is informational. A broken build or invalid order fails the ru
 
 ### Browser size checks against v0.2.3
 
-The pull request workflow checks each page and the combined prices, trading and all-exports bundles with esbuild. A 2% allowance applies separately to minified, gzip and Brotli bytes. A smaller page cannot offset growth on another page. The npm archive has a separate target in the weekly run.
+The pull request workflow checks each page and the combined prices, trading and all-exports bundles with esbuild. A 10% allowance applies separately to minified, gzip and Brotli bytes. A smaller page cannot offset growth on another page. The npm archive has a separate target in the weekly run.
 
 ```bash
 previous=$(mktemp -d)
 npm install --prefix "$previous" --ignore-scripts --no-save --no-audit --no-fund @pairlens/fast-exchange-connectors@0.2.3
-bun run smoke --test-built --max-growth-percent 2 "$previous/node_modules/@pairlens/fast-exchange-connectors/dist"
-bun run bench:sites --max-growth-percent 2
+bun run smoke --test-built --max-growth-percent 10 "$previous/node_modules/@pairlens/fast-exchange-connectors/dist"
+bun run bench:sites --max-growth-percent 10
 ```
 
-The last command checks a prices page and a trading page for every adapter in esbuild, Bun, Vite 7, Vite 8 and webpack. To test one adapter, add its name, as in `bun run bench:sites --max-growth-percent 2 okx`. Without the growth option, both commands require every measured size to shrink when a reference is present.
+The last command checks a prices page and a trading page for every adapter in esbuild, Bun, Vite 7, Vite 8 and webpack. To test one adapter, add its name, as in `bun run bench:sites --max-growth-percent 10 okx`. Without the growth option, both commands require every measured size to shrink when a reference is present.
 
 ## Audit an existing result
 

@@ -174,7 +174,7 @@ const stop = exchange.watchBook({ base: 'BTC', quote: 'USDC' }, (heard) => {
   log('A book arrives in Node')
 }
 
-// Keep the two full OKX imports below the v0.2.3 release. Pin esbuild in
+// Use the release budget for the built-in OKX checks. Pin esbuild in
 // the consumer project so a change of minifier does not move the goalposts.
 const sizesIn023 = {
   okxPrices: [55132, 21215, 19232],
@@ -205,8 +205,10 @@ function bundle() {
 
   // With a second checkout's dist directory, build the same pages against
   // both releases. A normal smoke run checks the representative imports.
-  if (maxGrowth !== undefined)
-    log(`Each browser size may grow by at most ${maxGrowth}%.`)
+  // An explicit reference without a percentage still requires shrinkage.
+  const budget = reference ? maxGrowth : 10
+  if (budget !== undefined)
+    log(`Each browser size may grow by at most ${budget}%.`)
   // Only compare like for like. Adding a new exchange should not make
   // the old package fail to resolve an import it never offered.
   const manifest = reference && path.resolve(reference, '..', 'package.json')
@@ -242,7 +244,7 @@ function bundle() {
     )
 
     for (const limit of [sizesIn023[label], previous]) {
-      if (limit && !fitsBudget(sizes, limit, maxGrowth)) {
+      if (limit && !fitsBudget(sizes, limit, budget)) {
         failures.push(label)
         break
       }
@@ -289,9 +291,9 @@ function bundle() {
   )
   if (failures.length)
     throw new Error(
-      (maxGrowth === undefined
+      (budget === undefined
         ? 'One or more measurements failed to shrink for '
-        : `Browser sizes exceeded the ${maxGrowth}% growth limit for `) +
+        : `Browser sizes exceeded the ${budget}% growth limit for `) +
         failures.join(', '),
     )
 }

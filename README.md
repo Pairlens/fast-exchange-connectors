@@ -19,7 +19,7 @@
 - **One API across exchanges.** Books, candles, orders and errors have the same shape on Kraken and Hyperliquid.
 - **Automatic recovery.** After a missed update or disconnect, the library repairs books and fetches missing candles.
 - **Direct orders.** Requests go straight from your app to the exchange. We add no broker code or fee.
-- **Small browser builds.** Import only the exchanges you use. For OKX, minified builds with Brotli take about 11 KiB for requests, 18.5 KiB for live prices and 34 KiB for trading.
+- **Small browser builds.** Import only the exchanges you use. For OKX, minified builds with Brotli take about 11 KiB for requests, 19 KiB for live prices and 35 KiB for trading.
 - **Readable adapters.** Each exchange has separate files for prices and accounts. The shared core manages connections, timers and state.
 
 ## Installation
@@ -28,7 +28,7 @@
 npm i @pairlens/fast-exchange-connectors
 ```
 
-`bun add`, `pnpm add` and `yarn add` work the same way. It is made of ES modules with type declarations and runs in browsers, Node 22 and later, Bun and Deno. It uses `@noble/hashes` and `@noble/curves` for signatures, with built-in HMAC on Node. A bundler can leave both packages out of a page that uses only prices. If you serve raw modules with a handwritten import map, map `#hmac` to the package's `dist/core/hmac.js`.
+`bun add`, `pnpm add` and `yarn add` work the same way. It is made of ES modules with type declarations and runs in browsers, Node 22 and later, Bun and Deno. It uses `@noble/hashes` and `@noble/curves` for signatures, with built-in HMAC on Node. A bundler can leave both packages out of a page that uses only prices. If you serve raw modules with a handwritten import map, map `#hmac` to the package's `dist/core/browser-hmac.js`. See the [import map example](docs/RELEASING.md#check-both-signing-implementations).
 
 ## A live order book
 

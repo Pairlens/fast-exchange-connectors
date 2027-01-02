@@ -2,9 +2,9 @@
 
 1. Write the version into `package.json` and the release into `CHANGELOG.md`. Merge that as a pull request.
 2. Look at what the last version on npm had and this one does not: `npm pack` for both, and compare the `.d.ts` files.
-3. Push the tag `v0.2.0`, or start the Publish workflow by hand on `main`. It runs every check, then publishes the version if npm does not have it yet. So it can be started again after a failure.
+3. Push a tag matching the version on `main`, such as `v0.3.0`, or start the Publish workflow by hand on `main`. It runs every check, then publishes the version if npm does not have it yet. So it can be started again after a failure.
 
-A version with a suffix, `0.2.0-beta.1`, goes to the `next` channel and nobody gets it who did not ask for it.
+A version with a suffix, such as `0.3.0-beta.1`, goes to the `next` channel and nobody gets it who did not ask for it.
 
 A version on npm cannot be taken back or replaced. What went wrong is put right with the next one.
 

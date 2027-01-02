@@ -4,13 +4,21 @@ All notable changes to `@pairlens/fast-exchange-connectors` are documented here.
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Until 1.0
 a new minor version may change how something is called.
 
-## Unreleased
+## 0.3.0
 
 - Pages that only make public requests can use `createMarketReader` with a prices import.
   The code for live connections and trading stays out of the page.
-- Both the live prices and trading bundles are smaller than in 0.2.3. Looking up markets,
-  checking and placing orders, reading books and loading long charts take less work.
-  See [how we measured the changes](docs/performance.md).
+- Market lookups, order checks, book updates and long charts take less work.
+  The combined live prices bundle is smaller than in 0.2.3. With esbuild and
+  Brotli, the combined trading bundle grew by 1.7%.
+- Node uses native HMAC for signed requests. Browsers can use Web Crypto for
+  ordinary Binance requests and sign urgent orders synchronously. If you serve
+  raw modules, [update your import map](docs/RELEASING.md#check-both-signing-implementations).
+- Binance can cancel an order directly by client ID when its exchange order
+  number is unknown. A known exchange order number still takes priority.
+- Bybit and OKX prepare cancellation requests as needed, keeping the original
+  market and order IDs across attempts. Both exchanges spend less time preparing
+  and signing spot orders. See the [offline measurements](docs/benchmark-ygcc-orders.md).
 - A book with a bad checksum is repaired before it reaches a listener. Reconnecting
   during a repair no longer leaves a second request running.
 - Compressed updates from HTX and Hyperliquid take less work to read. The buffer
