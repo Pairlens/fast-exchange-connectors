@@ -44,7 +44,7 @@ import type {
 } from '../format'
 import type { Balance, Leverage } from '../types'
 import type { Fields, OlderFrame } from './kucoin-shared'
-import type { KucoinBroker } from './kucoin-private'
+import type { KucoinBroker } from './kucoin-broker'
 
 type KucoinOrder = {
   id: string

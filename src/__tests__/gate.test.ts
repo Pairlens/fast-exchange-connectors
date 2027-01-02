@@ -246,6 +246,25 @@ describe('Gate', () => {
     })
   })
 
+  it('matches book updates with or without the depth in the pair name', () => {
+    const read = gate.sockets.all.read
+    const line = { notes: new Map(), answer: () => {} }
+    const channel = 'spot.obu'
+    const pair = 'X.7_USDT'
+    const deep = `ob.${pair}.400`
+    const on = `${channel}:${pair}`
+    expect(
+      read({ channel, event: 'subscribe', payload: [deep] }, line),
+    ).toEqual([{ on, joined: true }])
+    for (const s of [pair, deep]) {
+      const result = { s, t: 1, u: 2, b: [['12.50', '3']] }
+      const news = read({ channel, event: 'update', result }, line)
+      expect(news).toMatchObject([
+        { on, book: { bids: [[12.5, 3]], asks: [], seq: 2, ts: 1 } },
+      ])
+    }
+  })
+
   it('keeps a book as the exchange does', async () => {
     const { net, exchange, asked } = start()
     const byNumber = new Map<number, Book>()

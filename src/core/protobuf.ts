@@ -21,22 +21,24 @@ const FOUR_BYTES = 5
 const utf8 = new TextDecoder('utf-8', { fatal: true })
 
 export class Packed {
-  private readonly fields = new Map<number, Array<Value>>()
+  readonly #fields = new Map<number, Array<Value>>()
 
   constructor(bytes: Uint8Array) {
     let at = 0
-    const take = (length: number): Uint8Array => {
+    const advance = (length: number) => {
       const from = at
       at += length
       if (length < 0 || at > bytes.length) {
         throw new Error('This message is cut off')
       }
-      return bytes.subarray(from, at)
+      return from
     }
     const number = (): number => {
+      // Ordinary field tags and short lengths fit in one byte.
+      if (bytes[at] < 128) return bytes[at++]
       let value = 0n
       for (let shift = 0n; shift < 70n; shift += 7n) {
-        const [byte] = take(1)
+        const byte = bytes[advance(1)]
         value |= BigInt(byte & 0x7f) << shift
         if (byte < 0x80) return Number(BigInt.asIntN(64, value))
       }
@@ -50,38 +52,43 @@ export class Packed {
         throw new Error('This message has a field without a number')
       if (how === EIGHT_BYTES || how === FOUR_BYTES) {
         // Numbers with a fraction. No exchange here has said a price that way.
-        take(how === EIGHT_BYTES ? 8 : 4)
+        advance(how === EIGHT_BYTES ? 8 : 4)
         continue
       }
       if (how !== NUMBER && how !== BYTES) {
         throw new Error(`This message has something of an unknown kind, ${how}`)
       }
-      const value = how === NUMBER ? number() : take(number())
-      const there = this.fields.get(field)
+      let value: Value
+      if (how === NUMBER) value = number()
+      else {
+        const from = advance(number())
+        value = bytes.subarray(from, at)
+      }
+      const there = this.#fields.get(field)
       if (there) there.push(value)
-      else this.fields.set(field, [value])
+      else this.#fields.set(field, [value])
     }
   }
 
   /** What was left out is empty: a text of nothing is not sent at all. */
   text(field: number): string {
-    const value = this.last(field)
+    const value = this.#last(field)
     return value instanceof Uint8Array ? utf8.decode(value) : ''
   }
 
   /** 0 when it was left out, which is how a 0 is sent. */
   number(field: number): number {
-    const value = this.last(field)
+    const value = this.#last(field)
     return typeof value === 'number' ? value : 0
   }
 
   has(field: number): boolean {
-    return this.fields.has(field)
+    return this.#fields.has(field)
   }
 
   /** All the messages in this field, in order. */
   each(field: number): Array<Packed> {
-    return (this.fields.get(field) ?? []).flatMap((value) =>
+    return (this.#fields.get(field) ?? []).flatMap((value) =>
       value instanceof Uint8Array ? [new Packed(value)] : [],
     )
   }
@@ -92,7 +99,7 @@ export class Packed {
   }
 
   /** The last one counts when something is there twice. */
-  private last(field: number): Value | undefined {
-    return this.fields.get(field)?.at(-1)
+  #last(field: number): Value | undefined {
+    return this.#fields.get(field)?.at(-1)
   }
 }

@@ -19,6 +19,8 @@
  * - Whoever asks too often is not answered for 15 minutes.
  */
 
+import { above0, spot, level, candle } from '../core/rows'
+import { say } from '../core/account'
 import { withAccount } from '../core/connect'
 import { bitvavoAccount, bitvavoAccountSocket } from './bitvavo-account'
 import { plain, refusal, says, socket } from './bitvavo-shared'
@@ -31,7 +33,7 @@ import type {
   News,
   SocketRule,
 } from '../format'
-import type { Candle, Level, Market, Ticker, Timeframe, Trade } from '../types'
+import type { Market, Ticker, Timeframe, Trade } from '../types'
 import type { Frame } from './bitvavo-shared'
 
 type Listed = {
@@ -101,11 +103,7 @@ const market = (raw: Listed): Market => ({
   contractSize: 1,
 })
 
-const above0 = (value: string | null): number | null =>
-  Number(value) > 0 ? Number(value) : null
-
-function sinceYesterday(raw: Day): Partial<Ticker> {
-  const last = above0(raw.last)
+function sinceYesterday(raw: Day, last = above0(raw.last)): Partial<Ticker> {
   const open = above0(raw.open)
   return {
     high24h: above0(raw.high),
@@ -118,13 +116,12 @@ function sinceYesterday(raw: Day): Partial<Ticker> {
 
 function day(raw: Day): Partial<Ticker> {
   const last = above0(raw.last)
-  return {
-    ...sinceYesterday(raw),
-    ...(last === null ? {} : { last }),
-    bid: above0(raw.bid),
-    ask: above0(raw.ask),
-    ts: raw.timestamp,
-  }
+  const price = sinceYesterday(raw, last)
+  if (last !== null) price.last = last
+  price.bid = above0(raw.bid)
+  price.ask = above0(raw.ask)
+  price.ts = raw.timestamp
+  return price
 }
 
 const trade = (raw: RawTrade): Trade => ({
@@ -134,20 +131,6 @@ const trade = (raw: RawTrade): Trade => ({
   side: raw.side,
   ts: raw.timestamp,
 })
-
-const candle = (raw: RawCandle): Candle => ({
-  ts: raw[0],
-  open: Number(raw[1]),
-  high: Number(raw[2]),
-  low: Number(raw[3]),
-  close: Number(raw[4]),
-  volume: Number(raw[5]),
-})
-
-const level = ([price, size]: [string, string]): Level => [
-  Number(price),
-  Number(size),
-]
 
 const book = (raw: RawBook): BookNews => ({
   bids: raw.bids.map(level),
@@ -162,7 +145,7 @@ type Channel = 'book' | 'candles' | 'ticker' | 'ticker24h' | 'trades'
 type Wanted = { name: Channel; market: string; interval?: string }
 
 const topicOf = ({ name, market: id, interval }: Wanted): string =>
-  [name, ...(interval ? [interval] : []), id].join(':')
+  interval ? `${name}:${interval}:${id}` : `${name}:${id}`
 
 const hear = (name: Channel, id: string, interval?: string) => {
   const ask: Wanted = { name, market: id, interval }
@@ -195,9 +178,10 @@ function bookNews(frame: Frame, notes: Map<string, unknown>): Array<News> {
   const place = `count of ${frame.market}`
   const before = notes.get(place)
   notes.set(place, seq)
+  news.after = seq - 1
   return typeof before === 'number' && seq <= before
     ? [{ lost: 'It began to count its changes anew' }]
-    : [{ on, book: { ...news, after: seq - 1 } }]
+    : [{ on, book: news }]
 }
 
 function news(frame: Frame, notes: Map<string, unknown>): Array<News> {
@@ -215,11 +199,10 @@ function news(frame: Frame, notes: Map<string, unknown>): Array<News> {
     // Only what changed, and at once.
     case 'ticker': {
       const { lastPrice, bestBid, bestAsk } = frame
-      const ticker: Partial<Ticker> = {
-        ...(lastPrice ? { last: Number(lastPrice) } : {}),
-        ...(bestBid ? { bid: Number(bestBid) } : {}),
-        ...(bestAsk ? { ask: Number(bestAsk) } : {}),
-      }
+      const ticker: Partial<Ticker> = {}
+      if (lastPrice) ticker.last = Number(lastPrice)
+      if (bestBid) ticker.bid = Number(bestBid)
+      if (bestAsk) ticker.ask = Number(bestAsk)
       return [{ on: `ticker:${id}`, ticker }]
     }
     case 'trade':
@@ -301,18 +284,7 @@ export const bitvavoPrices: PriceFile = {
 
   markets: () => [get('/markets', (all: Array<Listed>) => all.map(market))],
   guess: (base, quote, settle) =>
-    settle
-      ? null
-      : {
-          id: `${base}-${quote}`,
-          kind: 'spot',
-          base,
-          quote,
-          open: true,
-          price: {},
-          size: { step: '1' },
-          contractSize: 1,
-        },
+    settle ? null : spot(`${base}-${quote}`, base, quote),
 
   timeframes: TIMEFRAMES,
   folds: { '3m': '1m', '3d': '1d', '1w': '1d', '1M': '1d' },
@@ -359,4 +331,5 @@ export const bitvavo: ExchangeFile<ApiKey, never> = /* @__PURE__ */ withAccount(
     account: bitvavoAccount,
     sockets: { account: bitvavoAccountSocket },
   }),
+  { say },
 )

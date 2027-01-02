@@ -1,0 +1,100 @@
+name: Weekly connector benchmark
+
+on:
+  schedule:
+    - cron: '17 4 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    outputs:
+      misses: ${{ steps.summary.outputs.misses }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: bun install --frozen-lockfile
+      - run: bun run bench:competition --browser --out competition-out/weekly
+
+      - name: Summarize all results even when a target failed
+        id: summary
+        if: always()
+        run: |
+          set -euo pipefail
+          if [[ -s competition-out/weekly/report.md ]]; then
+            cat competition-out/weekly/report.md >> "$GITHUB_STEP_SUMMARY"
+            jq -r '{
+              "order latency": .orders.pass,
+              "CPU time": .cpu.pass,
+              "packed size": .size.packed,
+              "unpacked size": .size.unpacked,
+              "retained memory": .memory.retainedPass,
+              "peak RSS": .memory.peakPass
+            } | to_entries | map(select(.value != true).key) | "misses=" + join(", ")' \
+              competition-out/weekly/results.json >> "$GITHUB_OUTPUT"
+          else
+            echo 'The comparison did not finish. Check the logs and partial evidence.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          path: competition-out/weekly/
+          retention-days: 90
+          if-no-files-found: warn
+
+  # No checkout, dependencies or artifact downloads in the job with write access.
+  issue:
+    needs: compare
+    if: >-
+      always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      && (needs.compare.result == 'success' || needs.compare.result == 'failure')
+    permissions:
+      issues: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Keep one issue open until the comparison passes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.compare.result }}
+          MISSES: ${{ needs.compare.outputs.misses }}
+        run: |
+          set -euo pipefail
+          title='The weekly connector benchmark failed'
+          repo="$GITHUB_REPOSITORY"
+          url="$GITHUB_SERVER_URL/$repo/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          open=$(gh api --paginate "repos/$repo/issues?state=open&labels=weekly-benchmark&per_page=100" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and .title == "The weekly connector benchmark failed" and (.pull_request | not)) | .number')
+          if [[ "$RESULT" == success ]]; then
+            for number in $open; do
+              gh issue close "$number" --repo "$repo" --comment "All targets passed. $url"
+            done
+            exit 0
+          fi
+          reason="The run did not finish or could not save its evidence."
+          if [[ -n "$MISSES" ]]; then reason="The following targets failed: $MISSES."; fi
+          body=$(printf '%s\n\nCommit %s\n\n[View the run, summary and benchmark files](%s)' "$reason" "$GITHUB_SHA" "$url")
+          if [[ -n "$open" ]]; then
+            gh issue comment "${open%%$'\n'*}" --repo "$repo" --body "$body"
+          else
+            gh api "repos/$repo/labels/weekly-benchmark" --silent ||
+              gh label create weekly-benchmark --repo "$repo" --color B60205 --description 'Weekly connector performance checks'
+            gh issue create --repo "$repo" --label weekly-benchmark --title "$title" --body "$body"
+          fi

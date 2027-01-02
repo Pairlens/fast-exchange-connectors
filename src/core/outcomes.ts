@@ -13,18 +13,6 @@ const HOUR_MS = 3_600_000
 
 type Kept = { market: Market | null; until: number }
 
-/**
- * How long what we know of it holds. One that has paid stays as it is, and one
- * whose time is up may pay at any moment.
- */
-function goodFor(market: Market | null, now: number): number {
-  if (!market) return now + MINUTE_MS
-  const { paid = null, endsAt = null } = market.outcome ?? {}
-  if (paid !== null) return Infinity
-  const end = endsAt ?? Infinity
-  return Math.max(now + MINUTE_MS, Math.min(now + HOUR_MS, end))
-}
-
 export type Outcomes = {
   /** The one we know, as long as that holds. */
   known: (id: string) => Market | null
@@ -40,51 +28,82 @@ export function createOutcomes(
   const kept = new Map<string, Kept>()
   const underway = new Map<string, Promise<void>>()
 
-  const isGood = (id: string): boolean =>
-    (kept.get(id)?.until ?? 0) > Date.now()
+  const current = (id: string, now = Date.now()) => {
+    const entry = kept.get(id)
+    return entry && entry.until > now ? entry : undefined
+  }
+  const known = (id: string) => current(id)?.market ?? null
 
-  const keep = (market: Market): void => {
-    const until = goodFor(market, Date.now())
-    kept.set(market.id, { market, until })
+  // An explicit lookup can replace a current entry. Markets included with
+  // an event only fill gaps in what we already know.
+  const keep = (list: Array<Market>, missing?: Set<string>) => {
+    const now = Date.now()
+    for (const market of list) {
+      if (missing || !current(market.id, now)?.market) {
+        // A paid outcome is final. Check an expired one again in a minute.
+        const { paid, endsAt } = market.outcome ?? {}
+        const until =
+          paid != null
+            ? Infinity
+            : Math.max(
+                now + MINUTE_MS,
+                Math.min(now + HOUR_MS, endsAt ?? Infinity),
+              )
+        kept.set(market.id, { market, until })
+        missing?.delete(market.id)
+      }
+    }
   }
 
-  const lookUp = async (ids: Array<string>): Promise<void> => {
-    let missing = ids
+  const lookUp = async (missing: Set<string>): Promise<void> => {
     for (const place of places) {
-      if (missing.length === 0) break
-      const found = await place(missing)
-      found.forEach(keep)
-      const names = new Set(found.map(({ id }) => id))
-      missing = missing.filter((id) => !names.has(id))
+      if (!missing.size) break
+      keep(await place([...missing]), missing)
     }
+    const until = Date.now() + MINUTE_MS
     for (const id of missing) {
-      kept.set(id, { market: null, until: goodFor(null, Date.now()) })
+      kept.set(id, { market: null, until })
     }
   }
 
   return {
-    known: (id) => (isGood(id) ? (kept.get(id)?.market ?? null) : null),
-    learn(markets) {
-      for (const market of markets) {
-        if (!isGood(market.id) || !kept.get(market.id)?.market) keep(market)
-      }
+    known,
+    learn(list) {
+      keep(list)
     },
     async find(ids) {
-      const old = [...new Set(ids)].filter((id) => !isGood(id))
-      const fresh = old.filter((id) => !underway.has(id))
-      if (fresh.length > 0) {
-        const mine = lookUp(fresh).finally(() => {
+      const now = Date.now()
+      // Only missing names need a set. Keep the original list for the reply,
+      // including its order and repeated names.
+      const need = new Set<string>()
+      for (const id of ids) if (!current(id, now)) need.add(id)
+      const old = [...need]
+      // Lookups remove answered names from this set. Keep a separate
+      // list of the names to release, even when a later request fails.
+      if (underway.size)
+        for (const id of old) if (underway.has(id)) need.delete(id)
+      if (need.size) {
+        const fresh = underway.size ? [...need] : old
+        const mine = lookUp(need).finally(() => {
           for (const id of fresh) underway.delete(id)
         })
         for (const id of fresh) underway.set(id, mine)
       }
       try {
-        await Promise.all(old.map((id) => underway.get(id)))
+        // Many names can belong to the same request. Wait once for each.
+        const waiting = new Set<Promise<void>>()
+        for (const id of old) waiting.add(underway.get(id)!)
+        await Promise.all(waiting)
       } catch (error) {
         // What we knew an hour ago beats nothing.
         if (old.some((id) => !kept.get(id)?.market)) throw error
       }
-      return ids.flatMap((id) => kept.get(id)?.market ?? [])
+      const found: Array<Market> = []
+      for (const id of ids) {
+        const market = kept.get(id)?.market
+        if (market) found.push(market)
+      }
+      return found
     },
   }
 }

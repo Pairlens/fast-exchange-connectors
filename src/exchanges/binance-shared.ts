@@ -7,8 +7,10 @@
  * most things the same way. So each has a file, and this is not an exchange.
  */
 
-import { decimal, writeDecimal } from '../core/decimal'
-import { hex, hmacSha256 } from '../core/hmac'
+import { query } from '../core/query'
+import { above0, candle, level } from '../core/rows'
+import { plain } from '../core/decimal'
+import { requestHex } from '../core/hmac'
 import { fitId } from '../core/own-id'
 import type {
   AccountFile,
@@ -22,16 +24,7 @@ import type {
   SocketRule,
   Where,
 } from '../format'
-import type {
-  Broker,
-  Candle,
-  Key,
-  Level,
-  OrderState,
-  Side,
-  Ticker,
-  Trade,
-} from '../types'
+import type { Broker, Key, OrderState, Side, Ticker, Trade } from '../types'
 
 export type BinanceCandle = [
   opened: number,
@@ -100,21 +93,9 @@ export const get = <T>(
 export const named = (symbol: string): string =>
   `symbol=${encodeURIComponent(symbol)}`
 
-/** Zeros at the end mean nothing: 0.01000000 is 0.01. */
-export const plain = (text: string): string => writeDecimal(decimal(text))
+export { above0, plain }
 
-/** Nobody bids zero. It is how Binance says that nobody bids. */
-export const above0 = (text: string | undefined): number | null =>
-  Number(text) > 0 ? Number(text) : null
-
-export const candle = (raw: BinanceCandle): Candle => ({
-  ts: raw[0],
-  open: Number(raw[1]),
-  high: Number(raw[2]),
-  low: Number(raw[3]),
-  close: Number(raw[4]),
-  volume: Number(raw[5]),
-})
+export { candle }
 
 /**
  * What one order took from several others at one price is one trade here. Both
@@ -152,11 +133,6 @@ const dayNews = (raw: BinanceDayNews): Partial<Ticker> => ({
   ts: raw.E,
 })
 
-const level = ([price, size]: [string, string]): Level => [
-  Number(price),
-  Number(size),
-]
-
 /**
  * Its stream tells of changes at any price, however far away. A book that was
  * asked for ends after so many levels, so it says where that is.
@@ -185,9 +161,13 @@ const bookNews = (raw: BinanceBookNews): BookNews => ({
 /** One of the rules a market has for its orders. */
 export const rule = (
   filters: Array<BinanceFilter>,
-  ...names: Array<string>
-): Record<string, string | undefined> =>
-  filters.find(({ filterType }) => names.includes(filterType)) ?? {}
+  name: string,
+  other = name,
+): Record<string, string | undefined> => {
+  for (const filter of filters)
+    if (filter.filterType === name || filter.filterType === other) return filter
+  return {}
+}
 
 export const TIMEFRAMES: ExchangeFile['timeframes'] = {
   '1m': '1m',
@@ -279,56 +259,67 @@ const LATE_MS = 5_000
 
 /** Everything goes into the address, orders too, and the signature last. */
 export function signed(
-  { to, headers }: Pick<Ask<unknown>, 'to' | 'headers'>,
+  { to, headers, urgent }: Pick<Ask<unknown>, 'to' | 'headers' | 'urgent'>,
   key: Key,
   at: number,
-): Signature {
-  const [path, said = ''] = to.split('?')
-  const all = `${said}${said && '&'}recvWindow=${LATE_MS}&timestamp=${at}`
-  return {
-    to: `${path}?${all}&signature=${hex(hmacSha256(key.secret, all))}`,
-    headers: { ...headers, ...whoAsks(key) },
-  }
+): Signature | Promise<Signature> {
+  // The field formatter escapes question marks in values.
+  const start = to.indexOf('?') + 1
+  const join = !start ? '?' : start === to.length ? '' : '&'
+  const full = to + join + `recvWindow=${LATE_MS}&timestamp=${at}`
+  const tag = requestHex(key, full.slice(start || to.length + 1), urgent)
+  // Capture the matching API key before a browser signature can yield.
+  const all = whoAsks(key, headers)
+  if (typeof tag === 'string')
+    return { to: full + '&signature=' + tag, headers: all }
+  return tag.then((signature) => ({
+    to: full + '&signature=' + signature,
+    headers: all,
+  }))
 }
 
-export const whoAsks = (key: Key): Record<string, string> => ({
-  'X-MBX-APIKEY': key.apiKey,
-})
+export const whoAsks = (
+  key: Key,
+  headers?: Signature['headers'],
+): Record<string, string> =>
+  headers
+    ? { ...headers, 'X-MBX-APIKEY': key.apiKey }
+    : { 'X-MBX-APIKEY': key.apiKey }
 
 type Fields = Record<string, string | number | boolean | undefined>
-
-export const fields = (all: Fields): string =>
-  Object.entries(all)
-    .filter(([, value]) => value !== undefined)
-    .map(([name, value]) => `${name}=${encodeURIComponent(String(value))}`)
-    .join('&')
 
 export const own = <T>(
   path: string,
   about: Fields,
   weight: number,
   read: (answer: any) => T,
-): Ask<T> => {
-  const query = fields(about)
-  return {
-    ...get(query ? `${path}?${query}` : path, weight, read),
-    signed: true,
-  }
-}
+): Ask<T> => ({
+  to: query(path, about),
+  weight,
+  read,
+  signed: true,
+})
 
 /** Something that changes the account. */
 export const act = <T>(
   method: 'POST' | 'DELETE',
   path: string,
-  about: Fields,
+  about: Fields | null,
   read: (answer: any) => T,
-): Ask<T> => ({ ...own(path, about, 1, read), method, urgent: true })
+): Ask<T> => ({
+  to: about ? query(path, about) : path,
+  weight: 1,
+  read,
+  signed: true,
+  method,
+  urgent: true,
+})
 
-const NOT_THERE = new Set([-2011, -2013])
-const ABOUT_KEY = new Set([-1002, -1022, -2008, -2014, -2015])
-const TOO_OFTEN = new Set([-1003, -1015])
+const NOT_THERE = [-2011, -2013]
+const ABOUT_KEY = [-1002, -1022, -2008, -2014, -2015]
+const TOO_OFTEN = [-1003, -1015]
 /** "Status unknown": it may have done it all the same. */
-const NOBODY_KNOWS = new Set([-1001, -1006, -1007])
+const NOBODY_KNOWS = [-1001, -1006, -1007]
 /** "Server is currently overloaded": it did not, and may a moment later. */
 const OVERLOADED = -1008
 const CLOCK = -1021
@@ -339,15 +330,23 @@ export function refusal(status: number, answer: any): Refusal | null {
   const code: unknown = answer?.code
   // A yes may have a code as well: 200.
   if (typeof code !== 'number' || code >= 0) return null
-  const said: string | undefined = answer.msg || undefined
+  return reason(status, code, answer.msg || undefined)
+}
+function reason(
+  status: number,
+  code: number,
+  said: string | undefined,
+): Refusal {
   if (code === UNLISTED) return { kind: 'unlisted', said }
-  if (NOT_THERE.has(code)) return { kind: 'gone', said }
-  if (TOO_OFTEN.has(code) || status === 429 || status === 418) {
+  if (NOT_THERE.includes(code)) return { kind: 'gone', said }
+  if (TOO_OFTEN.includes(code) || status === 429 || status === 418) {
     return { kind: 'busy', said }
   }
   if (code === OVERLOADED) return { kind: 'busy', said, retryAfterMs: 1_000 }
-  if (NOBODY_KNOWS.has(code) || status >= 500) return { kind: 'network', said }
-  if (ABOUT_KEY.has(code)) return { kind: 'key', said: `${said} (${code})` }
+  if (NOBODY_KNOWS.includes(code) || status >= 500)
+    return { kind: 'network', said }
+  if (ABOUT_KEY.includes(code))
+    return { kind: 'key', said: `${said} (${code})` }
   if (code === CLOCK) {
     return { kind: 'refused', said: `${said} The clock of this device is off` }
   }
@@ -377,19 +376,19 @@ export const stateOf = (status: string): OrderState => STATES[status] ?? 'open'
 export const priceOrNull = (text: string | undefined): string | null =>
   above0(text) === null ? null : plain(text as string)
 
-/** 36 letters, digits, dashes and lines. A pair puts two more behind it. */
+/** Binance accepts 36 characters. Pairs reserve the last two for suffixes. */
 const MOST = 34
-const FITS = new RegExp(`^[\\w-]{1,${MOST}}$`)
+const FITS = /^[\w-]{1,34}$/
 
 /** An order that came through a broker begins with its code. */
 const markOf = ({ code }: Broker): string => `x-${code}`
 
 export function ownId(id: string, broker: Broker | null): string {
-  const mark = broker ? markOf(broker) : ''
+  if (!broker) return fitId(id, FITS)
+  const mark = markOf(broker)
   if (id.startsWith(mark) && FITS.test(id)) return id
   const room = MOST - mark.length
-  const short = new RegExp(`^[\\w-]{1,${room}}$`)
-  return mark + fitId(id, short, Math.min(room, 32))
+  return mark + fitId(id, FITS, room)
 }
 
 /**

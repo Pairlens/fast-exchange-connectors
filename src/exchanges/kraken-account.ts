@@ -17,7 +17,14 @@
  *   groups of orders, which are not built here.
  */
 
-import { compare, decimal, minus, plus, writeDecimal } from '../core/decimal'
+import {
+  type Decimal,
+  decimal,
+  minus,
+  plus,
+  writeDecimal,
+  ZERO,
+} from '../core/decimal'
 import {
   COMMON,
   EXECUTIONS,
@@ -78,17 +85,14 @@ const STATES: Record<string, OrderState> = {
 }
 
 /** The first of these that is a price. Some are written as a distance. */
-const priceIn = (...texts: Array<string | undefined>): string | null => {
-  const found = texts.find(
-    (text) => text && /^\d+(\.\d+)?$/.test(text) && Number(text) > 0,
-  )
-  return found ? plain(found) : null
-}
+const priceIn = (text?: string): string | null =>
+  text && /^\d+(\.\d+)?$/.test(text) && Number(text) > 0 ? plain(text) : null
 
-function order([id, raw]: [string, KrakenOrder]): OrderNews {
+function order(id: string, raw: KrakenOrder): OrderNews {
   const { descr, oflags = '' } = raw
   const kind = kindOf(descr.ordertype)
-  const trigger = kind && priceIn(raw.stopprice, descr.price)
+  const trigger = kind && (priceIn(raw.stopprice) ?? priceIn(descr.price))
+  const limit = isLimit(descr.ordertype)
   const state = STATES[raw.status] ?? 'open'
   const createdAt = Math.floor(raw.opentm * 1_000)
   const filled = plain(raw.vol_exec)
@@ -97,10 +101,8 @@ function order([id, raw]: [string, KrakenOrder]): OrderNews {
     ownId: raw.cl_ord_id,
     marketId: descr.pair,
     side: descr.type,
-    type: isLimit(descr.ordertype) ? 'limit' : 'market',
-    price: isLimit(descr.ordertype)
-      ? priceIn(kind ? descr.price2 : descr.price)
-      : null,
+    type: limit ? 'limit' : 'market',
+    price: limit ? priceIn(kind ? descr.price2 : descr.price) : null,
     trigger: kind && trigger ? { kind, price: trigger } : null,
     // One in money has no size in coins until it has bought some.
     size: oflags.includes('viqc') ? filled : plain(raw.vol),
@@ -116,36 +118,44 @@ function order([id, raw]: [string, KrakenOrder]): OrderNews {
 }
 
 const orders = (all: KrakenOrders): Array<OrderNews> =>
-  Object.entries(all).map(order)
+  Object.keys(all).map((id) => order(id, all[id]))
 
 /** Something that changes the account. */
 const act = <T>(
   path: string,
   about: Fields,
   read: (result: any) => T,
-): Ask<T> => ({ ...own(path, about, read), urgent: true })
+): Ask<T> => {
+  const request = own(path, about, read)
+  request.urgent = true
+  return request
+}
 
 const KINDS = { stop: 'stop-loss', target: 'take-profit' } as const
 
 function describe(out: OrderOut): Fields {
   const { trigger, type } = out
-  const price = type === 'limit' ? (out.price ?? undefined) : undefined
-  const flags = [
-    ...(out.postOnly ? ['post'] : []),
-    // The size is in the second currency of the pair.
-    ...(out.isMoney ? ['viqc'] : []),
-  ]
+  const limit = type === 'limit'
+  const price = limit ? (out.price ?? undefined) : undefined
+  // With viqc the size is in the second currency of the pair.
+  const flags = out.postOnly
+    ? out.isMoney
+      ? 'post,viqc'
+      : 'post'
+    : out.isMoney
+      ? 'viqc'
+      : undefined
   return {
     ordertype: trigger
-      ? `${KINDS[trigger.kind]}${type === 'limit' ? '-limit' : ''}`
+      ? `${KINDS[trigger.kind]}${limit ? '-limit' : ''}`
       : type,
     type: out.side,
     volume: out.size,
     pair: out.market.id,
-    ...(trigger
-      ? { price: trigger.price, price2: price, trigger: 'last' }
-      : { price }),
-    oflags: flags.join(',') || undefined,
+    price: trigger ? trigger.price : price,
+    price2: trigger ? price : undefined,
+    trigger: trigger ? 'last' : undefined,
+    oflags: flags,
     cl_ord_id: out.id,
   }
 }
@@ -157,45 +167,62 @@ type KrakenMoney = {
   credit_used?: string
 }
 
-const OLD_COINS = /^X(ETC|ETH|LTC|MLN|REP|XBT|XDG|XLM|XMR|XRP|ZEC)$/
-const OLD_MONEY =
-  /^Z(ARS|AUD|CAD|CLP|COP|DKK|EUR|GBP|GEL|GHS|JPY|LKR|MXN|PLN|SEK|UGX|USD|VND|XOF)$/
+// Only known legacy names lose the X or Z prefix.
+const OLD =
+  /^(?:X(ETC|ETH|LTC|MLN|REP|XBT|XDG|XLM|XMR|XRP|ZEC)|Z(ARS|AUD|CAD|CLP|COP|DKK|EUR|GBP|GEL|GHS|JPY|LKR|MXN|PLN|SEK|UGX|USD|VND|XOF))$/
 const OTHER_NAMES: Record<string, string> = { XBT: 'BTC', XDG: 'DOGE' }
 
 /** The name everybody knows, with what tells it apart from the rest of it. */
 function currencyOf(name: string): string {
-  const [first, ...rest] = name.split('.')
-  const known = first.replace(OLD_COINS, '$1').replace(OLD_MONEY, '$1')
-  return [
-    coinOf(OTHER_NAMES[known] ?? known),
-    // It earns something, and is spent under the name without it.
-    ...rest.filter((each) => each !== 'F'),
-  ].join('.')
+  const dot = name.indexOf('.')
+  const first = dot < 0 ? name : name.slice(0, dot)
+  const known = OLD.test(first) ? first.slice(1) : first
+  let currency = coinOf(OTHER_NAMES[known] ?? known)
+  // It earns something, and is spent under the name without it.
+  if (dot >= 0) {
+    for (const suffix of name.slice(dot + 1).split('.')) {
+      if (suffix !== 'F') currency += '.' + suffix
+    }
+  }
+  return currency
 }
 
-const ZERO = decimal(0)
-
 function balances(all: Record<string, KrakenMoney>): Array<Balance> {
-  const found = new Map<string, { total: string; available: string }>()
-  for (const [name, raw] of Object.entries(all)) {
+  const found = new Map<string, { total: Decimal; available: Decimal }>()
+  for (const name of Object.keys(all)) {
+    const raw = all[name]
     const currency = currencyOf(name)
-    const there = found.get(currency) ?? { total: '0', available: '0' }
     const total = decimal(raw.balance)
     const left = minus(
       plus(total, decimal(raw.credit ?? '0')),
       plus(decimal(raw.credit_used ?? '0'), decimal(raw.hold_trade)),
     )
-    found.set(currency, {
-      total: writeDecimal(plus(decimal(there.total), total)),
-      available: writeDecimal(
-        plus(decimal(there.available), compare(left, ZERO) > 0 ? left : ZERO),
-      ),
-    })
+    const available = left.digits > 0n ? left : ZERO
+    const there = found.get(currency)
+    if (there) {
+      there.total = plus(there.total, total)
+      there.available = plus(there.available, available)
+    } else found.set(currency, { total, available })
   }
-  return [...found]
-    .filter(([, { total }]) => Number(total) !== 0)
-    .map(([currency, money]) => ({ currency, ...money }))
+  const result = []
+  for (const [currency, balance] of found) {
+    const total = writeDecimal(balance.total)
+    if (Number(total) !== 0)
+      result.push({
+        currency,
+        total,
+        available: writeDecimal(balance.available),
+      })
+  }
+  return result
 }
+
+const first = (all: KrakenOrders) => orders(all)[0] ?? null
+
+const single = <T>(ask: Ask<T>) => ({
+  asks: [ask],
+  read: (answers: [T]) => answers[0],
+})
 
 export const krakenAccount: AccountFile<ApiKey, never> = {
   ...COMMON,
@@ -213,7 +240,6 @@ export const krakenAccount: AccountFile<ApiKey, never> = {
     act('AddOrder', { ...describe(out), validate: 'true' }, () => {}),
   cancel: (_, id) => [act('CancelOrder', { txid: id }, () => {})],
   order: (_, which) => {
-    const first = (all: KrakenOrders) => orders(all).at(0) ?? null
     if ('id' in which) return [own('QueryOrders', { txid: which.id }, first)]
     const about = { cl_ord_id: which.ownId }
     return [
@@ -225,20 +251,16 @@ export const krakenAccount: AccountFile<ApiKey, never> = {
       ),
     ]
   },
-  openOrders: () => ({
-    asks: [
+  openOrders: () =>
+    single(
       own('OpenOrders', {}, ({ open }: { open: KrakenOrders }) => orders(open)),
-    ],
-    read: ([all]: [Array<OrderNews>]) => all,
-  }),
-  pastOrders: () => ({
-    asks: [
+    ),
+  pastOrders: () =>
+    single(
       own('ClosedOrders', {}, ({ closed }: { closed: KrakenOrders }) =>
         orders(closed),
       ),
-    ],
-    read: ([all]: [Array<OrderNews>]) => all,
-  }),
+    ),
   watch: () => [
     {
       name: EXECUTIONS,
@@ -247,8 +269,5 @@ export const krakenAccount: AccountFile<ApiKey, never> = {
     },
   ],
 
-  balances: () => ({
-    asks: [own('BalanceEx', {}, balances)],
-    read: ([all]: [Array<Balance>]) => all,
-  }),
+  balances: () => single(own('BalanceEx', {}, balances)),
 }

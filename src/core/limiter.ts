@@ -22,6 +22,8 @@
  * steady state small.
  */
 
+import { wait } from './time'
+
 export type RequestLimiter = {
   /**
    * Resolves when the caller may issue its request, which may be immediately.
@@ -61,9 +63,6 @@ export type RequestLimiterOptions = {
   delay?: (ms: number) => Promise<void>
 }
 
-const realDelay = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms))
-
 type Caller = { weight: number; go: () => void }
 
 /**
@@ -77,12 +76,14 @@ type Caller = { weight: number; go: () => void }
 export function createRequestLimiter(
   options: RequestLimiterOptions,
 ): RequestLimiter {
-  const { capacity, windowMs, refills = false } = options
+  const { capacity, windowMs, refills } = options
   const now = options.now ?? (() => Date.now())
-  const delay = options.delay ?? realDelay
+  const delay = options.delay ?? wait
 
-  /** What was issued inside the current window, oldest first. */
-  const issued: Array<{ at: number; weight: number }> = []
+  // Store timestamp and weight together, without a new object for each
+  // millisecond. Drop the expired prefix when it holds half the storage.
+  let history: number[] = []
+  let first = 0
   let spent = 0
   /** When `spent` was last worked out, where it comes back little by little. */
   let countedAt = 0
@@ -90,80 +91,89 @@ export function createRequestLimiter(
   const callers: Array<Caller> = []
   /** Those who can wait, for as long as there are others. */
   const patient: Array<Caller> = []
-  let isServing = false
+  const waiting = () => callers.length + patient.length
 
-  /** Takes back what is not counted any more. */
-  const count = (t: number): void => {
+  // Count and spend at the same instant, unless a queued request has
+  // to wait for capacity to come back. Orders always go straight through.
+  function charge(weight: number, queued: boolean): number {
+    const t = now()
     if (refills) {
-      spent = Math.max(0, spent - ((t - countedAt) * capacity) / windowMs)
+      spent -= ((t - countedAt) * capacity) / windowMs
+      if (spent < 0) spent = 0
       countedAt = t
-      return
+    } else {
+      while (first < history.length && t - history[first] >= windowMs) {
+        spent -= history[first + 1]
+        first += 2
+      }
+      if (first === history.length) {
+        history.length = first = spent = 0
+      } else if (first * 2 >= history.length) {
+        history = history.slice(first)
+        first = 0
+      }
     }
-    while (issued.length > 0 && t - issued[0].at >= windowMs) {
-      spent -= issued.shift()!.weight
+    if (queued) {
+      if (cooldownUntil > t) return cooldownUntil - t
+      const excess = spent + weight - capacity
+      if (excess > 0)
+        return (
+          1 +
+          (refills
+            ? Math.ceil((excess * windowMs) / capacity)
+            : windowMs - (t - history[first]))
+        )
     }
-  }
-
-  const spend = (weight: number): void => {
-    const t = now()
-    count(t)
-    if (!refills) issued.push({ at: t, weight })
+    if (!refills) {
+      // Requests in the same millisecond leave the window together.
+      const last = history.length - 1
+      if (
+        last > 0 &&
+        history[last - 1] === t &&
+        Number.isSafeInteger(history[last]) &&
+        Number.isSafeInteger(weight)
+      ) {
+        history[last] += weight
+      } else history.push(t, weight)
+    }
     spent += weight
-  }
-
-  /** How long until there is room for this much, and 0 when there is. */
-  const waitFor = (weight: number): number => {
-    const t = now()
-    count(t)
-    if (cooldownUntil > t) return cooldownUntil - t
-    if (spent + weight <= capacity) return 0
-    // Exactly until the oldest request leaves the window, or until enough is
-    // back. `+ 1` so the re-check lands after the boundary rather than on it.
-    return refills
-      ? Math.ceil(((spent + weight - capacity) * windowMs) / capacity) + 1
-      : windowMs - (t - issued[0].at) + 1
-  }
-
-  /** Lets the first one of this line in when there is room. */
-  const letIn = (line: Array<Caller>): number => {
-    const { weight, go } = line[0]
-    const ms = waitFor(weight)
-    if (ms > 0) return ms
-    line.shift()
-    spend(weight)
-    go()
     return 0
   }
 
+  // Yield once per admission so that its caller can spend or set a cooldown
+  // before the next request. The resolved promise can serve every turn.
+  const tick = Promise.resolve()
   const serve = async (): Promise<void> => {
-    if (isServing) return
-    isServing = true
-    while (callers.length + patient.length > 0) {
+    while (waiting()) {
       // The one before is on its way before the next is looked at.
-      await null
-      const ms = letIn(callers.length > 0 ? callers : patient)
+      await tick
+      const line = callers.length ? callers : patient
+      const ms = charge(line[0].weight, true)
       // Whoever came meanwhile may be before the one this was for.
-      if (ms > 0) await delay(ms)
+      if (ms) await delay(ms)
+      else line.shift()!.go()
     }
-    isServing = false
   }
 
   return {
-    acquire: (weight = 1, canWait = false) =>
+    acquire: (weight = 1, canWait) =>
       new Promise((go) => {
         const line = canWait ? patient : callers
         // One that is heavier than the whole budget still goes, alone.
         line.push({ weight: Math.min(weight, capacity), go })
-        void serve()
+        // The loop always leaves a caller in the queue while it waits.
+        if (waiting() === 1) void serve()
       }),
-    spend: (weight = 1) => spend(weight),
+    spend(weight = 1) {
+      charge(weight, false)
+    },
     cooldown(ms) {
       const until = now() + Math.max(ms, 0)
       if (until > cooldownUntil) cooldownUntil = until
     },
-    waiting: () => callers.length + patient.length,
+    waiting,
     reset() {
-      issued.length = 0
+      first = history.length = 0
       spent = 0
       cooldownUntil = 0
     },

@@ -19,9 +19,11 @@
  */
 
 import { decimal, minus, writeDecimal } from '../core/decimal'
+import { bytesOf } from '../core/encoding'
 import { pack } from '../core/msgpack'
 import {
   addressOf,
+  fieldsOf,
   hash,
   join,
   numberBytes,
@@ -131,6 +133,11 @@ const DOMAIN = {
   verifyingContract: '0x0000000000000000000000000000000000000000',
 }
 
+const AGENT = /* @__PURE__ */ fieldsOf({
+  source: 'string',
+  connectionId: 'bytes32',
+})
+
 const sign: AccountFile['sign'] = ({ to, headers, body }, key, at, where) => {
   const action = JSON.parse(body as string) as Packable
   // The zero stands for "not on behalf of a vault".
@@ -138,10 +145,7 @@ const sign: AccountFile['sign'] = ({ to, headers, body }, key, at, where) => {
   const signature = signHash(
     typedHash(DOMAIN, {
       type: 'Agent',
-      fields: [
-        { name: 'source', type: 'string' },
-        { name: 'connectionId', type: 'bytes32' },
-      ],
+      fields: AGENT,
       values: { source: where.paper ? 'b' : 'a', connectionId: hash(packed) },
     }),
     key.privateKey,
@@ -368,7 +372,7 @@ export const hyperliquidAccount: AccountFile<
   ownId: (id) =>
     /^(0x)?[0-9a-f]{32}$/i.test(id)
       ? `0x${id.toLowerCase().replace(/^0x/, '')}`
-      : toHex(hash(new TextEncoder().encode(id)).slice(0, 16)),
+      : toHex(hash(bytesOf(id)).slice(0, 16)),
   // What its own programs allow.
   worstPrice: { market: 0.05, trigger: 0.1 },
   triggersClose: true,

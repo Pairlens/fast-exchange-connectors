@@ -19,6 +19,8 @@
  * - Its test network is for institutions it has invited.
  */
 
+import { spot, level } from '../core/rows'
+import { say } from '../core/account'
 import { withAccount } from '../core/connect'
 import { cryptocomAccount, cryptocomAccountSocket } from './cryptocom-account'
 import { above0, homeOf, refusal, socket } from './cryptocom-shared'
@@ -127,8 +129,7 @@ const candle = (raw: RawCandle): Candle => ({
   volume: Number(raw.v),
 })
 
-const levels = (all: RawLevels): Array<Level> =>
-  all.map(([price, size]) => [Number(price), Number(size)])
+const levels = (all: RawLevels): Array<Level> => all.map(level)
 
 const book = ({ bids, asks, t: ts, u }: RawBook): BookNews => ({
   whole: true,
@@ -225,18 +226,7 @@ export const cryptocomPrices: PriceFile = {
   ],
   // One that is paid in bitcoin goes by another name than the others do.
   guess: (base, quote, settle) =>
-    settle || quote === 'BTC'
-      ? null
-      : {
-          id: `${base}_${quote}`,
-          kind: 'spot',
-          base,
-          quote,
-          open: true,
-          price: {},
-          size: { step: '1' },
-          contractSize: 1,
-        },
+    settle || quote === 'BTC' ? null : spot(`${base}_${quote}`, base, quote),
 
   timeframes: TIMEFRAMES,
   folds: { '3m': '1m', '6h': '2h', '8h': '4h', '3d': '1d' },
@@ -281,7 +271,11 @@ export const cryptocomPrices: PriceFile = {
 }
 
 export const cryptocom: ExchangeFile<ApiKey, 'code'> =
-  /* @__PURE__ */ withAccount(cryptocomPrices, () => ({
-    account: cryptocomAccount,
-    sockets: { account: cryptocomAccountSocket },
-  }))
+  /* @__PURE__ */ withAccount(
+    cryptocomPrices,
+    () => ({
+      account: cryptocomAccount,
+      sockets: { account: cryptocomAccountSocket },
+    }),
+    { say },
+  )

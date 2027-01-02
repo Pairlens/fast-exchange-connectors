@@ -7,6 +7,9 @@
  */
 
 import {
+  AMOUNT,
+  ONE,
+  ZERO,
   compare,
   decimal,
   divide,
@@ -19,7 +22,6 @@ import {
   readDecimal,
   writeDecimal,
 } from './decimal'
-import { coins } from './order-keeper'
 import { rises } from './trigger'
 import type {
   AccountFile,
@@ -31,24 +33,12 @@ import type {
 import type { Book, Market, Order, Side, StopAndTarget } from '../types'
 import type { Decimal } from './decimal'
 
-const ZERO = decimal(0)
-const ONE = decimal(1)
-
-const KNOWN = new Set([
-  'clientOrderId',
-  'mode',
-  'market',
-  'side',
-  'type',
-  'size',
-  'price',
-  'worstPrice',
-  'postOnly',
-  'reduceOnly',
-  'trigger',
-  'exits',
-  'leverage',
-])
+const KNOWN = new Set(
+  (
+    'clientOrderId mode market side type size price worstPrice postOnly ' +
+    'reduceOnly trigger exits leverage'
+  ).split(' '),
+)
 
 export class UnclearOrder extends Error {}
 
@@ -58,58 +48,86 @@ const no = (why: string): never => {
 
 function above0(text: unknown, what: string): Decimal {
   const read = typeof text === 'string' ? readDecimal(text) : null
-  if (!read || compare(read, ZERO) <= 0) {
+  if (!read || read.digits <= 0n) {
     return no(`${what} has to be a number above zero, as text`)
   }
   return read
 }
 
+// A canonical amount at a decimal tick already fits if it has no
+// more fractional places than the tick. Other rules need exact arithmetic.
+const TICK = /^0\.0*1$/
+function fitsTick(text: unknown, tick: string): text is string {
+  if (typeof text !== 'string' || !TICK.test(tick) || !AMOUNT.test(text))
+    return false
+  const dot = text.indexOf('.')
+  // Compare from the dot, skipping the tick's leading zero.
+  return dot < 0 || text.length - dot <= tick.length - 1
+}
+
 function priceOf(text: unknown, what: string, market: Market): string {
+  const { step, ladder, decimals, figures, below } = market.price
+  if (
+    step &&
+    !ladder &&
+    decimals === undefined &&
+    figures === undefined &&
+    below === undefined &&
+    fitsTick(text, step)
+  )
+    return text
+  return checkPrice(text, what, market, below)
+}
+function checkPrice(
+  text: unknown,
+  what: string,
+  market: Market,
+  below: Market['price']['below'],
+) {
   const price = above0(text, what)
   if (!isPrice(price, market.price)) {
-    const { below } = market.price
+    const message = `${what} of ${text} does not fit ${market.id}, `
     if (below !== undefined && compare(price, decimal(below)) >= 0) {
-      no(
-        `${what} of ${text} does not fit ${market.id}, where every price is below ${below}`,
-      )
+      no(message + `where every price is below ${below}`)
     }
     const near = fitPrice(price, market.price, 'near')
-    const fits =
-      compare(near, ZERO) > 0 ? near : fitPrice(price, market.price, 'up')
-    no(
-      `${what} of ${text} does not fit ${market.id}, ${writeDecimal(fits)} would`,
-    )
+    const fits = near.digits > 0n ? near : fitPrice(price, market.price, 'up')
+    no(message + `${writeDecimal(fits)} would`)
   }
   return writeDecimal(price)
 }
 
-function sizeOf(
-  size: Order['size'],
-  market: Market,
-): { size: string; isMoney: boolean } {
+function sizeOf(size: Order['size'], market: Market): string {
   const units = Object.keys(size ?? {})
-  if (units.length !== 1) no('An order says its size in one unit')
+  if (units.length !== 1) no('Give the size in one unit')
   if ('money' in size) {
-    return {
-      size: writeDecimal(above0(size.money, 'The size')),
-      isMoney: true,
-    }
+    return writeDecimal(above0(size.money, 'The size'))
   }
-  const step = decimal(market.size.step)
-  const per = decimal(market.contractSize)
+  const tick = market.size.step
   const inCoins = 'coins' in size
   if (!inCoins && !('contracts' in size)) no(`No size comes in ${units[0]}`)
-  const asked = above0(inCoins ? size.coins : size.contracts, 'The size')
-  const smallest = inCoins ? multiply(step, per) : step
+  const text = inCoins ? size.coins : size.contracts
+  const convert = inCoins && market.contractSize !== 1
+  if (!convert && fitsTick(text, tick)) return text
+  return checkSize(text, tick, convert, market)
+}
+function checkSize(
+  text: unknown,
+  tick: string,
+  convert: boolean,
+  market: Market,
+) {
+  const step = decimal(tick)
+  const asked = above0(text, 'The size')
+  const per = convert ? decimal(market.contractSize) : null
+  const smallest = per ? multiply(step, per) : step
   if (!isMultiple(asked, smallest)) {
     no(
       `${market.id} takes sizes in steps of ${writeDecimal(smallest)}, and ${writeDecimal(asked)} is none`,
     )
   }
-  return {
-    size: writeDecimal(inCoins ? divide(asked, per) : asked),
-    isMoney: false,
-  }
+  // A multiple of the step needs at most as many places as the step itself.
+  return writeDecimal(per ? divide(asked, per, step.places) : asked)
 }
 
 /** What is in one of these, and nothing that nobody would see was ignored. */
@@ -141,18 +159,21 @@ export function worse(
   market: Market,
 ): string {
   const by = decimal(share)
-  const times = side === 'buy' ? plus(ONE, by) : minus(ONE, by)
+  const times = (side === 'buy' ? plus : minus)(ONE, by)
   return writeDecimal(fitPrice(multiply(price, times), market.price, 'near'))
 }
 
 const other = (side: Side): Side => (side === 'buy' ? 'sell' : 'buy')
 
-export const shapeOf = (order: OrderOut): OrderShape => ({
+export const shapeOf = (
+  order: OrderOut,
+  hasTrigger = order.trigger !== null,
+): OrderShape => ({
   market: order.market,
   side: order.side,
   type: order.type,
   isMoney: order.isMoney,
-  hasTrigger: order.trigger !== null,
+  hasTrigger,
 })
 
 /** How far off the worst price is, for an order that has to say one. */
@@ -166,16 +187,14 @@ export const worstShareOf = (
 export function readOrder(
   order: Order,
   market: Market,
-  account: {
-    mode: Order['mode']
-    name: string
-    file: AccountFile
-    ownId: (id: string) => string
-  },
+  file: AccountFile,
+  mode: Order['mode'],
+  name: string,
+  ownId: (id: string) => string,
 ): OrderOut {
-  const { file, mode, name, ownId } = account
-  for (const field of Object.keys(order)) {
-    if (!KNOWN.has(field)) no(`An order has no field called ${field}`)
+  for (const field in order) {
+    if (!KNOWN.has(field) && Object.hasOwn(order, field))
+      no(`An order has no field called ${field}`)
   }
   if (typeof order.clientOrderId !== 'string' || order.clientOrderId === '') {
     no('An order needs an id of its own, its clientOrderId')
@@ -183,22 +202,22 @@ export function readOrder(
   if (order.mode !== mode) {
     no(
       order.mode === 'live' || order.mode === 'paper'
-        ? `This order is for a ${order.mode} account, and this account is ${mode}`
-        : 'An order says whether it is live or paper',
+        ? `This order is for a ${order.mode} account. Yours is ${mode}`
+        : 'Set mode to live or paper',
     )
   }
   if (order.side !== 'buy' && order.side !== 'sell') {
     no('An order buys or sells')
   }
-  const { side, type, trigger, exits } = order
-  const { reduceOnly = false } = order
+  const { side, type, trigger, exits, reduceOnly = false, size } = order
   const out: OrderOut = {
     id: ownId(order.clientOrderId),
     at: Date.now(),
     market,
     side,
     type,
-    ...sizeOf(order.size, market),
+    size: sizeOf(size, market),
+    isMoney: 'money' in size,
     price: null,
     worth: null,
     gets: null,
@@ -209,9 +228,12 @@ export function readOrder(
     exits: [],
     leverage: null,
   }
-  const shape = { ...out, hasTrigger: trigger !== undefined }
-  const worst = worstShareOf(file, shape)
-  if (out.isMoney && !file.takesMoney?.(shape)) {
+  const shape =
+    file.worstPrice || out.isMoney || exits
+      ? shapeOf(out, trigger !== undefined)
+      : undefined
+  const worst = shape && worstShareOf(file, shape)
+  if (shape && out.isMoney && !file.takesMoney?.(shape)) {
     no(`${name} takes no size in money for this order`)
   }
   if (market.kind !== 'perp') {
@@ -232,7 +254,7 @@ export function readOrder(
       no('A market order has no price of its own')
     }
     if (file.onlyLimits) {
-      no(`${name} takes limit orders only. Give this one a price`)
+      no(`${name} takes limit orders only`)
     }
     if (order.worstPrice !== undefined) {
       if (!worst && !file.walksBook) no(`${name} takes no worst price`)
@@ -240,6 +262,21 @@ export function readOrder(
     }
   } else no('An order is a market or a limit order')
 
+  if (trigger || exits)
+    addTriggers(out, file, name, trigger, exits, shape, worst)
+  return out
+}
+
+function addTriggers(
+  out: OrderOut,
+  file: AccountFile,
+  name: string,
+  trigger: Order['trigger'],
+  exits: Order['exits'],
+  shape: OrderShape | undefined,
+  worst: AccountFile['worstPrice'],
+): void {
+  const { market, side, type, reduceOnly } = out
   if (trigger) {
     if (file.noTriggers) no(`${name} takes no stop or target`)
     const { stop, target } = pricesIn(trigger, 'A trigger', market)
@@ -249,7 +286,7 @@ export function readOrder(
         `${name} only takes a stop or a target that closes a position. Make it reduce-only`,
       )
     }
-    if (out.postOnly) no('An order that waits for a trigger is not post only')
+    if (out.postOnly) no('A trigger cannot be post only')
     const { triggersAreLimits: areLimits } = file
     if (
       (areLimits === true || areLimits === side) &&
@@ -263,7 +300,7 @@ export function readOrder(
     if (isPair) {
       if (!file.takesPairs) no(`${name} takes no stop and target as one order`)
       if (type !== 'market') {
-        no('A stop and a target as one order both wait, and go at market')
+        no('A stop and target as one order go at market')
       }
       const isUp = compare(decimal(target), decimal(stop)) > 0
       if (isUp !== (side === 'sell')) {
@@ -283,9 +320,9 @@ export function readOrder(
 
   if (exits) {
     if (trigger || reduceOnly) {
-      no('A stop and a target go along with an order that opens')
+      no('Only an order that opens a position takes exits')
     }
-    if (!file.takesExits?.(shape)) {
+    if (!shape || !file.takesExits?.(shape)) {
       no(`${name} takes no stop or target along with this order`)
     }
     const prices = pricesIn(exits, 'What closes a position', market)
@@ -301,7 +338,6 @@ export function readOrder(
       })
     }
   }
-  return out
 }
 
 /** Between the best of both sides, or the best there is. */
@@ -311,6 +347,10 @@ function middleOf({ bids: [bid], asks: [ask] }: Book): Decimal | null {
   return divide(plus(decimal(best[0]), decimal((ask ?? best)[0])), decimal(2))
 }
 
+function nobody(isBuy: boolean, market: Market, where = 'right now'): never {
+  return no(`Nobody ${isBuy ? 'sells' : 'buys'} ${market.id} ${where}`)
+}
+
 /** The worst price for a market order, from the book as it is now. */
 export function worstFromBook(
   book: Book,
@@ -318,13 +358,10 @@ export function worstFromBook(
   share: number,
   market: Market,
 ): string {
-  const others = side === 'buy' ? book.asks : book.bids
+  const isBuy = side === 'buy'
   const middle = middleOf(book)
-  if (others.length === 0 || !middle) {
-    return no(
-      `Nobody ${side === 'buy' ? 'sells' : 'buys'} ${market.id} right now`,
-    )
-  }
+  if (!(isBuy ? book.asks : book.bids).length || !middle)
+    return nobody(isBuy, market)
   return worse(middle, side, share, market)
 }
 
@@ -339,45 +376,45 @@ export function walk(
 ): Pick<OrderOut, 'price' | 'worth' | 'gets'> {
   const isBuy = side === 'buy'
   const levels = isBuy ? book.asks : book.bids
-  const nobody = (where: string) =>
-    no(`Nobody ${isBuy ? 'sells' : 'buys'} ${market.id} ${where}`)
-  if (levels.length === 0) return nobody('right now')
+  if (levels.length === 0) return nobody(isBuy, market)
   const [[best]] = levels
   const by = decimal(reach(best))
   const last = price
     ? decimal(price)
     : (isBuy ? plus : minus)(decimal(best), by)
-  const near = levels.filter(([at]) => {
-    const off = compare(decimal(at), last)
-    return isBuy ? off <= 0 : off >= 0
-  })
-  if (near.length === 0) return nobody(`at ${price} or better`)
-
-  let left = decimal(isMoney ? size : coins(size, market))
+  let left = decimal(size)
+  if (!isMoney && market.contractSize !== 1) {
+    left = multiply(left, decimal(market.contractSize))
+  }
   let worth = ZERO
   let gets = ZERO
-  let end = near[0][0]
-  for (const [at, there] of near) {
-    if (compare(left, ZERO) <= 0) break
-    end = at
-    const all = multiply(decimal(at), decimal(there))
-    const has = isMoney ? all : decimal(there)
+  let end: Decimal | null = null
+  // Best first. Stop at the first price out of reach or the last level needed.
+  for (const [at, there] of levels) {
+    const level = decimal(at)
+    const off = compare(level, last)
+    if (isBuy ? off > 0 : off < 0) break
+    end = level
+    const available = decimal(there)
+    const has = isMoney ? multiply(level, available) : available
     const isEnough = compare(has, left) >= 0
-    const taken = isEnough ? left : has
-    worth = plus(worth, isMoney ? taken : multiply(taken, decimal(at)))
-    gets = plus(gets, isMoney ? divide(taken, decimal(at)) : taken)
-    left = minus(left, taken)
+    if (isBuy) {
+      const taken = isEnough ? left : has
+      worth = plus(worth, isMoney ? taken : multiply(taken, level))
+      gets = plus(gets, isMoney ? divide(taken, level) : taken)
+    }
+    if (isEnough) break
+    left = minus(left, has)
   }
+  if (!end) return nobody(isBuy, market, `at ${price} or better`)
   const fits =
-    compare(last, ZERO) > 0
+    last.digits > 0n
       ? fitPrice(last, market.price, isBuy ? 'down' : 'up')
       : ZERO
   return {
     // Past the end of what a price can be, the last one it needs will do.
     price: writeDecimal(
-      compare(fits, ZERO) > 0 && isPrice(fits, market.price)
-        ? fits
-        : decimal(end),
+      fits.digits > 0n && isPrice(fits, market.price) ? fits : end,
     ),
     worth: isBuy ? writeDecimal(worth) : null,
     gets: isBuy ? writeDecimal(gets) : null,

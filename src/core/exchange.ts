@@ -4,28 +4,31 @@
  * An exchange somebody can use: a file that describes one, brought to life.
  */
 
-import { ExchangeError, asExchangeError, isExchangeError } from '../errors'
+import { firstAt } from './bars'
+import { ExchangeError, asExchangeError } from '../errors'
 import { TIMEFRAME_MS } from '../format'
-import { webNetwork } from '../network'
+import { webNetwork, webRequests } from '../network'
 import { askAll, createAsker } from './asker'
-import { askedBook, askedCandles, askedTicker, askedTrades } from './asked'
-import { TopicPool } from './pool'
+import { createPool, type TopicPool } from './pool'
 import { times } from './book'
 import { brokerTrouble } from './broker'
-import { orComplain, starting, tell, turnOf } from './hears'
+import { orComplain, starting, tell } from './hears'
+import { marketsById, namedMarket } from './markets'
+import type { Listing } from './markets'
 import { createOutcomes } from './outcomes'
-import { pagesBack } from './pages'
-import { tradedSource } from './traded'
+import { chronological, pagesBack } from './pages'
+import { candleSource } from './traded'
 import {
-  Shared,
+  share,
+  type Shared,
   bookSource,
-  candleSource,
   foldCandles,
   foldedSource,
   fullBook,
   fullTicker,
   hearPrices,
-  keepAsking,
+  watchWhen,
+  refuseWatch,
   readTrades,
   scaleCandles,
   tickerSource,
@@ -37,14 +40,13 @@ import type { Asker } from './asker'
 import type { Host, OwnWay } from './connect'
 import type {
   Ask,
-  Asks,
   ExchangeFile,
   PageHears,
   SocketAddress,
   Topic,
   Where,
 } from '../format'
-import type { Network } from '../network'
+import type { Network, RequestNetwork } from '../network'
 import type {
   Book,
   Broker,
@@ -62,7 +64,8 @@ import type {
   Timeframe,
   Trade,
 } from '../types'
-import type { Hear, HearState, Source } from './watch'
+import type { Hear, HearState } from './hears'
+import type { Source } from './watch'
 
 /**
  * A list of markets, when it came, and which of the exchange's addresses gave
@@ -174,7 +177,8 @@ export type Exchange<KeyField extends string = string> = {
 
   /**
    * Everything it lists. A list older than an hour still answers at once, and a
-   * new one is fetched meanwhile for the next time.
+   * new one is fetched meanwhile for the next time. The array is yours. Its
+   * market records are shared and should be treated as read-only.
    */
   markets: () => Promise<Array<Market>>
   /** One market. An `unlisted` error when it does not have it. */
@@ -278,8 +282,40 @@ const DEFAULT_EVENTS = 40
 
 /** From the last one on that began by then: it says what the price was. */
 function since(candles: Array<Candle>, after = -Infinity): Array<Candle> {
-  const old = candles.filter(({ ts }) => ts <= after).length
-  return candles.slice(Math.max(0, old - 1))
+  // The pages are sorted. Most reads want the whole list.
+  if (after === -Infinity) return candles
+  const low = firstAt(candles, after, true)
+  return low > 1 ? candles.slice(low - 1) : candles
+}
+
+type LiveMethod =
+  'watchCandles' | 'watchTicker' | 'watchTrades' | 'watchBook' | 'connect'
+
+/** One request at a time or many together, without sockets or an account. */
+export type MarketReader = Omit<Exchange, LiveMethod>
+export type ReaderOptions = Omit<
+  ExchangeOptions,
+  'network' | 'broker' | 'onLatency' | 'onError'
+> & {
+  network?: RequestNetwork
+}
+
+/**
+ * The same public reads as createExchange, for a page that never opens a
+ * connection. Check has.ticker and has.tickers where prices only stream.
+ */
+export function createMarketReader<
+  KeyField extends string,
+  BrokerField extends string,
+>(
+  file: ExchangeFile<KeyField, BrokerField>,
+  options?: ReaderOptions,
+): MarketReader
+export function createMarketReader(
+  file: ExchangeFile,
+  options: ReaderOptions = {},
+): MarketReader {
+  return open(file, options, options.network ?? webRequests)
 }
 
 export function createExchange<
@@ -293,8 +329,19 @@ export function createExchange(
   given: ExchangeFile,
   options: ExchangeOptions = {},
 ): Exchange {
-  const file = options.paper ? { ...given, ...given.atPractice } : given
   const network = options.network ?? webNetwork
+  return open(given, options, network, (host) =>
+    startLive(host, options, network),
+  ) as Exchange
+}
+
+function open(
+  given: ExchangeFile,
+  options: ReaderOptions & Pick<ExchangeOptions, 'broker'>,
+  network: RequestNetwork,
+  live?: (host: LiveOptions) => ReturnType<typeof startLive>,
+): MarketReader {
+  const file = options.paper ? { ...given, ...given.atPractice } : given
   const kinds = options.kinds ?? file.kinds
   const bookLevels = options.bookLevels ?? 500
   const where: Where = {
@@ -302,11 +349,6 @@ export function createExchange(
     paper: options.paper ?? false,
     broker: options.broker ?? null,
   }
-  const pools = new Map<string, TopicPool>()
-  /** All of them, those of accounts too, and what tells where each one is. */
-  const everyPool = new Map<TopicPool, () => string>()
-  const accounts = new Set<Account>()
-  const watches = new Map<string, Shared<any>>()
   let closed = false
 
   const trouble = (
@@ -318,7 +360,14 @@ export function createExchange(
   const broken = (error: unknown): ExchangeError =>
     asExchangeError(error, file.id, `${file.name} could not be reached`)
 
-  const request = createAsker({ file, network, where: () => where })
+  const unreadable = (cause: unknown) =>
+    trouble(
+      'unreadable',
+      `${file.name} answered in a way this version does not know`,
+      { cause },
+    )
+
+  const request = createAsker({ file, network, where, trouble, unreadable })
   const ask: Asker = (question, sign) =>
     closed
       ? Promise.reject(trouble('closed', `${file.name} was closed`))
@@ -333,23 +382,18 @@ export function createExchange(
     if (why) throw trouble('refused', why)
   }
 
-  const unreadable = (cause: unknown) =>
-    trouble(
-      'unreadable',
-      `${file.name} answered in a way this version does not know`,
-      { cause },
-    )
-
   // Markets
 
   /** By where they came from: in another country that may be another one. */
-  const lists = new Map<string, Omit<KeptMarkets, 'from'>>()
+  const lists = new Map<string, Listing>()
   const listing = new Map<string, Promise<Array<Market>>>()
   const listHome = () => file.rest(where) ?? ''
   const listed = () => lists.get(listHome()) ?? null
 
   const keep = (kept: KeptMarkets | null) => {
-    if (kept && !lists.has(kept.from)) lists.set(kept.from, kept)
+    if (kept && !lists.has(kept.from)) {
+      lists.set(kept.from, { list: kept.list.slice(), at: kept.at })
+    }
   }
   let keeping: Promise<void> | null = null
   if (options.markets instanceof Promise) {
@@ -368,10 +412,12 @@ export function createExchange(
       file.markets(kinds, !!network.isWebPage).map((each) => ask(each)),
     )
       .then((parts) => {
-        const kept = { list: parts.flat(), at: Date.now(), from }
-        lists.set(from, kept)
-        tell(options.onMarkets, kept)
-        return kept.list
+        const list = parts.flat()
+        const at = Date.now()
+        lists.set(from, { list, at })
+        if (options.onMarkets)
+          tell(options.onMarkets, { list: list.slice(), at, from })
+        return list
       })
       .finally(() => listing.delete(from))
     listing.set(from, fetching)
@@ -379,8 +425,8 @@ export function createExchange(
   }
 
   /** The list, and a new one first when it is older than this. */
-  const marketsWithin = async (ms: number): Promise<Array<Market>> => {
-    await keeping
+  const markets = async (ms = WEEK_MS): Promise<Array<Market>> => {
+    if (keeping) await keeping
     const here = listed()
     const age = Date.now() - (here?.at ?? 0)
     if (here && age <= HOUR_MS) return here.list
@@ -389,32 +435,31 @@ export function createExchange(
     const best = here ? fresh.catch(() => here.list) : fresh
     return here && age <= ms ? here.list : best
   }
-  const markets = () => marketsWithin(WEEK_MS)
 
   /** By country as well, as the list is. */
-  const outcomesAt = new Map<string, ReturnType<typeof createOutcomes>>()
+  let outcomesAt: Map<string, ReturnType<typeof createOutcomes>> | undefined
   const outcomes = () => {
     const from = listHome()
-    const there = outcomesAt.get(from)
+    const there = outcomesAt?.get(from)
     if (there) return there
     const made = createOutcomes(
       (file.outcomes?.named ?? []).map(
         (place) => (ids) => askAll(ask, place(ids), unreadable),
       ),
     )
-    outcomesAt.set(from, made)
+    ;(outcomesAt ??= new Map()).set(from, made)
     return made
   }
 
   const nameOf = (name: MarketName | OutcomeName) => {
     if ('outcome' in name) return name.outcome
     const { base, quote, settle } = name
-    return settle ? `${base}/${quote}:${settle}` : `${base}/${quote}`
+    return `${base}/${quote}${settle ? ':' + settle : ''}`
   }
 
   const unlisted = (name: MarketName | OutcomeName) => {
     const nothing = `${file.name} does not have ${nameOf(name)}`
-    const other = isOfCoins(name) ? named(name, () => true) : null
+    const other = isOfCoins(name) ? namedMarket(listed(), name, false) : null
     return trouble(
       'unlisted',
       other
@@ -440,48 +485,38 @@ export function createExchange(
       id.catch(() => {})
       return null
     }
-    return named(name, ({ kind }) => !isOfCoins(name) || kind === 'spot')
+    return namedMarket(listed(), name, isOfCoins(name))
   }
 
-  /** The first in the list that is called this. */
-  function named(
-    { base, quote, settle }: MarketName,
-    isMeant: (market: Market) => boolean,
-  ): Market | null {
-    const inList = (same: (a: string, b: string) => boolean) =>
-      listed()?.list.find(
-        (each) =>
-          isMeant(each) &&
-          same(each.base, base) &&
-          same(each.quote, quote) &&
-          (settle === undefined || same(each.settle ?? '', settle)),
-      )
-    return (
-      inList((a, b) => a === b) ??
-      // kPEPE is KPEPE to an app that writes everything large.
-      inList((a, b) => a.toUpperCase() === b.toUpperCase()) ??
-      null
-    )
+  const market = (name: MarketName | OutcomeName): Promise<Market> => {
+    try {
+      if ('outcome' in name) return outcome(name)
+      const list = listed()
+      if (!list && keeping) return keeping.then(() => inList(name, listed()))
+      return inList(name, list)
+    } catch (error) {
+      return Promise.reject(error)
+    }
   }
-
-  const market = async (name: MarketName | OutcomeName): Promise<Market> => {
-    if ('outcome' in name) {
-      const id = await outcomeId(name.outcome)
-      const [here] = id === null ? [] : await outcomes().find([id])
-      if (here) return here
-      throw unlisted(name)
+  function inList(name: MarketName, list: Listing | null): Promise<Market> {
+    const here = namedMarket(list, name, isOfCoins(name))
+    const age = Date.now() - (list?.at ?? 0)
+    if (!here) return missing(name, age)
+    if (age > HOUR_MS) void markets().catch(() => {})
+    return Promise.resolve(here)
+  }
+  async function outcome(name: OutcomeName) {
+    const id = await outcomeId(name.outcome)
+    const [here] = id === null ? [] : await outcomes().find([id])
+    if (here) return here
+    throw unlisted(name)
+  }
+  async function missing(name: MarketName, age: number) {
+    if (age > LIST_AGAIN_MS) {
+      await fetchMarkets()
+      const found = known(name)
+      if (found) return found
     }
-    if (!listed()) await keeping
-    const here = known(name)
-    const age = Date.now() - (listed()?.at ?? 0)
-    if (here) {
-      // Fresh prices do not wait for a fresh list.
-      if (age > HOUR_MS) void markets().catch(() => {})
-      return here
-    }
-    if (age > LIST_AGAIN_MS) await fetchMarkets()
-    const found = known(name)
-    if (found) return found
     throw unlisted(name)
   }
 
@@ -491,11 +526,11 @@ export function createExchange(
     isMissing = false,
   ): Promise<Array<Market>> => {
     if (file.outcomes) return outcomes().find(ids)
-    return isMissing ? marketsWithin(HOUR_MS) : markets()
+    return markets(isMissing ? HOUR_MS : WEEK_MS)
   }
 
-  const find = async (which: MarketLike): Promise<Market> =>
-    'id' in which ? which : market(which)
+  const find = (which: MarketLike): Promise<Market> =>
+    'id' in which ? Promise.resolve(which) : market(which)
 
   /**
    * Good enough to look at: a chart does not wait for the list. The list is on
@@ -511,14 +546,11 @@ export function createExchange(
 
   const findToRead = async (which: MarketLike): Promise<Market> => {
     if ('id' in which) return which
-    if (!listed()) await keeping
+    if (keeping && !listed()) await keeping
     return guess(which) ?? market(which)
   }
 
   // Requests
-
-  const askFor = <T>(question: Ask<T> | Asks<T>): Promise<T> =>
-    'asks' in question ? askAll(ask, question, unreadable) : ask(question)
 
   const candlePages = async (
     of: Market,
@@ -534,13 +566,17 @@ export function createExchange(
         const question = file.candles(of, timeframe, page)
         if (!question) return null
         return 'asks' in question
-          ? askFor({ ...question, asks: question.asks.map(later) })
-          : askFor(later(question))
+          ? askAll(
+              ask,
+              { ...question, asks: question.asks.map(later) },
+              unreadable,
+            )
+          : ask(later(question))
       },
-      perAsk:
+      perAsk: (before) =>
         typeof candlesPerAsk === 'number'
-          ? () => candlesPerAsk
-          : (before) => candlesPerAsk(timeframe, before),
+          ? candlesPerAsk
+          : candlesPerAsk(timeframe, before),
       limit,
       spanMs: TIMEFRAME_MS[timeframe],
       areTime: pagesAreTime,
@@ -567,14 +603,21 @@ export function createExchange(
     sourceOf(timeframe)
     const of = await findToRead(which)
     const source = sourceOf(timeframe, of)
-    const read = (wanted: number, from?: number) => {
-      const pages = { until: before, after: from, more: 2 }
-      return candlePages(of, source, wanted, pages, canWait)
-    }
-    if (source === timeframe) return since(await read(limit, after), after)
-    // One more, as the first one may begin before the parts we get.
-    const wanted = (limit + 1) * (span / TIMEFRAME_MS[source])
-    const parts = await read(wanted, after === undefined ? after : after - span)
+    const same = source === timeframe
+    // Include the candle that started before the first part we get.
+    const wanted = same ? limit : (limit + 1) * (span / TIMEFRAME_MS[source])
+    const parts = await candlePages(
+      of,
+      source,
+      wanted,
+      {
+        until: before,
+        after: same || after === undefined ? after : after - span,
+        more: 2,
+      },
+      canWait,
+    )
+    if (same) return since(parts, after)
     const whole = foldCandles(parts, timeframe, file.daysBegin)
     return since(whole, after).slice(-limit)
   }
@@ -582,154 +625,35 @@ export function createExchange(
   const cannot = (what: string) =>
     trouble('refused', `${file.name} does not say its ${what}`)
 
-  // Watching
+  const scaled = (
+    market: Market,
+    { openInterest, ts }: PastOpenInterest,
+  ): PastOpenInterest => ({
+    openInterest: times(openInterest, market.contractSize),
+    ts,
+  })
 
-  /** Finds the connections a topic belongs on, among `among`. */
-  const poolIn =
-    (among: Map<string, TopicPool>, from: Where = where, own: OwnWay = {}) =>
-    ({ socket }: Pick<Topic, 'socket'>): TopicPool => {
-      const name = socket ?? Object.keys(file.sockets)[0]
-      const there = among.get(name)
-      if (there) return there
-      const rule = file.sockets[name]
-      const { ask: asks = ask, sign, signIn } = own
-      const made = new TopicPool({
-        exchange: file.id,
-        rule,
-        network,
-        address: async (): Promise<SocketAddress> => {
-          const address = rule.url(from)
-          return typeof address === 'string'
-            ? { url: address }
-            : asks(address, address.signed ? sign : undefined)
-        },
-        keep: async ({ keep }) => {
-          if (keep) await asks(keep, keep.signed ? sign : undefined)
-        },
-        ...(signIn && rule.signIn ? { signIn: () => signIn(rule) } : {}),
-        onLatency: options.onLatency,
-        onError: options.onError,
-      })
-      among.set(name, made)
-      everyPool.set(made, () => JSON.stringify(rule.url(from)))
-      return made
-    }
-
-  const deps = {
+  const streams = live?.({
     file,
-    ask,
-    pool: poolIn(pools),
-    broken,
-    refused: (said: string, kind: ErrorKind = 'refused') =>
-      trouble(
-        kind,
-        kind === 'needs-app'
-          ? `${file.name} lets no web page hear this`
-          : `${file.name} will not send this`,
-        { said },
-      ),
-  }
-
-  /** Connections for prices that somebody asks for once. */
-  const listening = { ...deps, pool: poolIn(new Map()) }
-  let heard: Promise<unknown> = Promise.resolve()
-  /** One after the other: who is there already does not hear the first word. */
-  const hear = (list: Array<Market>): Promise<Map<string, Ticker>> => {
-    const mine = heard.then(() => {
-      if (closed) throw trouble('closed', `${file.name} was closed`)
-      return hearPrices(listening, list)
-    })
-    heard = mine.catch(() => {})
-    return mine.catch((error: unknown) => {
-      if (isExchangeError(error)) throw error
-      throw trouble('network', `${file.name} could not be reached`, {
-        cause: error,
-      })
-    })
-  }
-
-  const watch = <T>(
-    which: MarketLike,
-    name: string,
-    source: (of: Market) => Source<T>,
-    hear: Hear<T>,
-    onState?: HearState,
-  ): Stop => {
-    const say = starting(orComplain(onState, options.onError))
-    let stop: Stop | null = null
-    let isOver = false
-    const refuse = (error: unknown): void =>
-      queueMicrotask(() => {
-        if (!isOver) say({ is: 'refused', error: broken(error) })
-      })
-    const start = (of: Market): void => {
-      const key = `${name} ${of.kind} ${of.id}`
-      let shared = watches.get(key) as Shared<T> | undefined
-      if (!shared) {
-        try {
-          shared = new Shared<T>(source(of), () => watches.delete(key))
-        } catch (error) {
-          refuse(error)
-          return
-        }
-        watches.set(key, shared)
-      }
-      stop = shared.add(hear, say)
-    }
-    const here = 'id' in which ? which : (known(which) ?? guess(which))
-    if (closed) {
-      refuse(trouble('closed', `${file.name} was closed`))
-    } else if (here) {
-      start(here)
-    } else {
-      const name = which
-      queueMicrotask(() => {
-        if (!isOver) say({ is: 'starting' })
-      })
-      stop = keepAsking(() => market(name), {
-        got: start,
-        failed: (error, retryInMs) => {
-          say(turnOf(broken(error), retryInMs))
-        },
-      })
-    }
-    return () => {
-      isOver = true
-      stop?.()
-      stop = null
-    }
-  }
-
-  // Accounts
-
-  const host: Host = {
-    file,
-    network,
     where,
     kinds,
-    onError: options.onError,
+    bookLevels,
     ask,
     trouble,
     broken,
     unreadable,
     named: byIds,
     find,
-    poolIn,
-    forget: (pool) => everyPool.delete(pool),
-  }
-
-  const connect: Exchange['connect'] = (asked) => {
-    if (closed) throw trouble('closed', `${file.name} was closed`)
-    const { account: rules } = file
-    if (!rules) {
-      throw trouble('refused', `${file.name} takes no orders from here`)
-    }
-    const account = rules.open(host, rules, asked, () =>
-      accounts.delete(account),
-    )
-    accounts.add(account)
-    return account
-  }
+    market,
+    known,
+    guess,
+    sourceOf,
+    candlePages,
+    cannot,
+    closed: () =>
+      closed ? trouble('closed', `${file.name} was closed`) : null,
+  })
+  const canQuote = !file.hearsTickers || !!streams
 
   return {
     id: file.id,
@@ -738,18 +662,18 @@ export function createExchange(
     get has() {
       const { isWebPage } = network
       const { account, needsApp } = file
-      const can = (it: unknown) => !!it && !(isWebPage && needsApp)
+      const blocked = isWebPage && needsApp
+      const can = (it: unknown) => !!it && !blocked
       const hears = (what: PageHears): boolean =>
-        !isWebPage ||
-        !needsApp ||
-        (needsApp !== true && needsApp.hears.includes(what))
+        !!streams &&
+        (!blocked || (blocked !== true && blocked.hears.includes(what)))
       return {
         markets: can(file.markets),
         events: can(file.outcomes),
-        candles: can(true),
-        ticker: can(true),
-        tickers: can(file.tickers ?? file.hearsTickers),
-        book: can(true),
+        candles: !blocked,
+        ticker: can(canQuote),
+        tickers: can(canQuote && (file.tickers ?? file.hearsTickers)),
+        book: !blocked,
         trades: can(file.trades),
         fundingRates: can(file.fundingRates),
         pastFundingRates: can(file.pastFundingRates),
@@ -757,19 +681,23 @@ export function createExchange(
         pastOpenInterest:
           can(file.pastOpenInterest) &&
           !(isWebPage && file.appOnly === 'pastOpenInterest'),
-        watchCandles: can(true),
+        watchCandles: can(streams),
         watchTicker: hears('watchTicker'),
         watchTrades:
           !!(file.watchTrades ?? (file.asksEveryMs && file.trades)) &&
           hears('watchTrades'),
         watchBook: hears('watchBook'),
-        connect: can(account && !(isWebPage && account.needsApp?.(where))),
+        connect: can(
+          streams && account && !(isWebPage && account.needsApp?.(where)),
+        ),
       }
     },
     timeframes: (Object.keys(TIMEFRAME_MS) as Array<Timeframe>).filter(
       (each) => file.timeframes[file.folds?.[each] ?? each] !== undefined,
     ),
-    markets,
+    // A caller may sort or filter the returned array in place. Keep the
+    // order and contents of the list behind the indexes to ourselves.
+    markets: async () => (await markets()).slice(),
     market,
     events: async (wanted, limit = DEFAULT_EVENTS) => {
       if (!file.outcomes) {
@@ -800,8 +728,8 @@ export function createExchange(
     },
     pastFundingRates: async (which, limit = 100) => {
       const of = await find(which)
-      if (!file.pastFundingRates) throw cannot('past funding')
       const page = file.pastFundingRates
+      if (!page) throw cannot('past funding')
       return pagesBack({
         ask: (wanted) => {
           const question = page(of, wanted)
@@ -820,20 +748,223 @@ export function createExchange(
         if (openInterest === null) throw cannot('open interest')
         return { openInterest, ts }
       }
-      const { openInterest, ts } = await ask(file.openInterest(of))
-      return { openInterest: times(openInterest, of.contractSize), ts }
+      return scaled(of, await ask(file.openInterest(of)))
     },
     pastOpenInterest: async (which, hours = 24) => {
       const of = await find(which)
       if (!file.pastOpenInterest) throw cannot('past open interest')
       const past = await ask(file.pastOpenInterest(of, hours))
-      return past
-        .map(({ openInterest, ts }) => ({
-          openInterest: times(openInterest, of.contractSize),
-          ts,
-        }))
-        .sort((a, b) => a.ts - b.ts)
+      return chronological(past.map((row) => scaled(of, row)))
     },
+    ...streams?.methods,
+    setRegion: (region) => {
+      if (streams) streams.setRegion(region)
+      else where.region = region
+    },
+    close: () => {
+      if (closed) return
+      closed = true
+      streams?.close()
+    },
+  }
+
+  async function ticker(which: MarketLike): Promise<Ticker> {
+    if (file.hearsTickers && !streams) throw cannot('price without a stream')
+    const of = await findToRead(which)
+    const price = file.hearsTickers
+      ? (await streams!.hear([of])).get(of.id)
+      : file.ticker
+        ? fullTicker(file, await ask(file.ticker(of)), of)
+        : (await tickers()).get(of.id)
+    if (price) return price
+    throw trouble('unlisted', `${file.name} has no price for ${of.id}`)
+  }
+
+  async function tickers(): Promise<Map<string, Ticker>> {
+    if (file.hearsTickers) {
+      if (!streams) throw cannot('prices without a stream')
+      return streams.hear((await markets()).filter(({ open }) => open))
+    }
+    if (!file.tickers) throw cannot('prices at once')
+    const [said, all] = await Promise.all([
+      askAll(ask, file.tickers(kinds), unreadable),
+      markets(),
+    ])
+    const byId = marketsById(all)
+    const found = new Map<string, Ticker>()
+    for (const { id, ticker } of said) {
+      const full = fullTicker(file, ticker, byId.get(id) ?? null)
+      if (full) found.set(id, full)
+    }
+    return found
+  }
+}
+
+type LiveOptions = Omit<Host, 'poolIn' | 'forget' | 'network' | 'onError'> & {
+  bookLevels: number
+  market: Exchange['market']
+  known: (which: MarketName | OutcomeName) => Market | null
+  guess: (which: MarketName | OutcomeName) => Market | null
+  sourceOf: (timeframe: Timeframe, of?: Market) => Timeframe
+  candlePages: (
+    of: Market,
+    timeframe: Timeframe,
+    limit: number,
+  ) => Promise<Array<Candle>>
+  cannot: (what: string) => ExchangeError
+  closed: () => ExchangeError | null
+}
+
+/** Keeping the live methods together lets a bundler leave them all out. */
+function startLive(
+  context: LiveOptions,
+  options: ExchangeOptions,
+  network: Network,
+) {
+  const {
+    file,
+    where,
+    bookLevels,
+    ask,
+    trouble,
+    broken,
+    market,
+    known,
+    guess,
+    sourceOf,
+    candlePages,
+    cannot,
+    closed,
+  } = context
+  const pools = new Map<string, TopicPool>()
+  /** All of them, those of accounts too, and what tells where each one is. */
+  const everyPool = new Map<TopicPool, () => string>()
+  const accounts = new Set<Account>()
+  const watches = new Map<string, Shared<any>>()
+  // Watches still waiting for a market have no shared source to close yet.
+  const pending = new Set<Stop>()
+
+  /** Finds the connections a topic belongs on, among `among`. */
+  const poolIn =
+    (among: Map<string, TopicPool>, from: Where = where, own: OwnWay = {}) =>
+    ({ socket }: Pick<Topic, 'socket'>): TopicPool => {
+      const name = socket ?? Object.keys(file.sockets)[0]
+      const there = among.get(name)
+      if (there) return there
+      const rule = file.sockets[name]
+      const { ask: asks = ask, sign, signIn } = own
+      const made = createPool({
+        exchange: file.id,
+        rule,
+        network,
+        address: async (): Promise<SocketAddress> => {
+          const address = rule.url(from)
+          return typeof address === 'string'
+            ? { url: address }
+            : asks(address, address.signed ? sign : undefined)
+        },
+        keep: async ({ keep }) => {
+          if (keep) await asks(keep, keep.signed ? sign : undefined)
+        },
+        signIn: signIn && rule.signIn ? () => signIn(rule) : undefined,
+        onLatency: options.onLatency,
+        onError: options.onError,
+      })
+      among.set(name, made)
+      everyPool.set(made, () => JSON.stringify(rule.url(from)))
+      return made
+    }
+
+  const deps = {
+    file,
+    ask,
+    pool: poolIn(pools),
+    broken,
+    refused: (said: string, kind: ErrorKind = 'refused') =>
+      trouble(
+        kind,
+        kind === 'needs-app'
+          ? `${file.name} lets no web page hear this`
+          : `${file.name} will not send this`,
+        { said },
+      ),
+  }
+
+  /** Connections for prices that somebody asks for once. */
+  let listening: typeof deps | undefined
+  let heard: Promise<unknown> = Promise.resolve()
+  /** One after the other: who is there already does not hear the first word. */
+  const hear = (list: Array<Market>): Promise<Map<string, Ticker>> => {
+    const mine = heard.then(() => {
+      const error = closed()
+      if (error) throw error
+      listening ??= { ...deps, pool: poolIn(new Map()) }
+      return hearPrices(listening, list)
+    })
+    heard = mine.then(
+      () => {},
+      () => {},
+    )
+    return mine.catch((error: unknown) => {
+      throw broken(error)
+    })
+  }
+
+  const watch = <T>(
+    which: MarketLike,
+    name: string,
+    source: (of: Market) => Source<T>,
+    hear: Hear<T>,
+    onState?: HearState,
+  ): Stop => {
+    const say = starting(orComplain(onState, options.onError))
+    const start = (of: Market): Stop => {
+      const key = `${name} ${of.kind} ${of.id}`
+      let shared = watches.get(key) as Shared<T> | undefined
+      if (!shared) {
+        try {
+          shared = share<T>(source(of), () => watches.delete(key))
+        } catch (error) {
+          return refuseWatch(say, broken(error))
+        }
+        watches.set(key, shared)
+      }
+      return shared.add(hear, say)
+    }
+    const error = closed()
+    if (error) return refuseWatch(say, error)
+    if ('id' in which) return start(which)
+    const here = known(which) ?? guess(which)
+    return here
+      ? start(here)
+      : watchWhen(() => market(which), start, say, broken, pending)
+  }
+
+  // Accounts
+
+  const host: Host = {
+    ...context,
+    network,
+    onError: options.onError,
+    poolIn,
+    forget: (pool) => everyPool.delete(pool),
+  }
+
+  const connect: Exchange['connect'] = (asked) => {
+    const error = closed()
+    if (error) throw error
+    const { account: rules } = file
+    if (!rules) {
+      throw trouble('refused', `${file.name} takes no orders from here`)
+    }
+    const account = rules.open(host, rules, asked, () =>
+      accounts.delete(account),
+    )
+    accounts.add(account)
+    return account
+  }
+
+  const methods: Pick<Exchange, LiveMethod> = {
     watchCandles: (which, timeframe, hear, onState) =>
       watch(
         which,
@@ -843,36 +974,23 @@ export function createExchange(
           // No page more than needed: a chart of a young coin is not worth
           // another request each time somebody looks at it.
           const past = (limit: number) => candlePages(of, source, limit)
-          const bars = file.asksEveryMs
-            ? askedCandles
-            : file.watchCandles
-              ? candleSource
-              : tradedSource
           return source === timeframe
-            ? bars(deps, of, timeframe, past)
+            ? candleSource(deps, of, timeframe, past)
             : foldedSource(
                 { timeframe, source, daysBegin: file.daysBegin },
-                (wanted) => bars(deps, of, source, past, wanted),
+                (wanted) => candleSource(deps, of, source, past, wanted),
               )
         },
         hear,
         onState,
       ),
     watchTicker: (which, hear, onState) =>
-      watch(
-        which,
-        'ticker',
-        (of) =>
-          file.asksEveryMs ? askedTicker(deps, of) : tickerSource(deps, of),
-        hear,
-        onState,
-      ),
+      watch(which, 'ticker', (of) => tickerSource(deps, of), hear, onState),
     watchTrades: (which, hear, onState) => {
       const { asksEveryMs, trades, watchTrades } = file
       const source = (of: Market) => {
-        if (watchTrades) return tradeSource(deps, of, watchTrades(of))
-        if (asksEveryMs && trades) return askedTrades(deps, of)
-        throw cannot('trades')
+        if (!watchTrades && !(asksEveryMs && trades)) throw cannot('trades')
+        return tradeSource(deps, of, watchTrades?.(of))
       }
       return watch(which, 'trades', source, hear, onState)
     },
@@ -880,15 +998,16 @@ export function createExchange(
       watch(
         which,
         'book',
-        (of) =>
-          file.asksEveryMs
-            ? askedBook(deps, of, bookLevels)
-            : bookSource(deps, of, bookLevels),
+        (of) => bookSource(deps, of, bookLevels),
         hear,
         onState,
       ),
     connect,
-    setRegion: (region) => {
+  }
+  return {
+    methods,
+    hear,
+    setRegion: (region: string | null) => {
       if (region === where.region) return
       const before = [...everyPool].map(
         ([each, address]) => [each, address, address()] as const,
@@ -899,49 +1018,13 @@ export function createExchange(
       }
     },
     close: () => {
-      if (closed) return
-      closed = true
-      for (const each of [...accounts]) each.close()
+      for (const cancel of pending) cancel()
+      for (const each of accounts) each.close()
       for (const each of watches.values()) each.end()
       watches.clear()
       for (const each of everyPool.keys()) each.close()
       everyPool.clear()
       pools.clear()
     },
-  }
-
-  async function ticker(which: MarketLike): Promise<Ticker> {
-    const of = await findToRead(which)
-    if (file.hearsTickers) {
-      const heard = (await hear([of])).get(of.id)
-      if (heard) return heard
-      throw trouble('unlisted', `${file.name} has no price for ${of.id}`)
-    }
-    if (!file.ticker) {
-      const inAll = (await tickers()).get(of.id)
-      if (inAll) return inAll
-      throw trouble('unlisted', `${file.name} has no price for ${of.id}`)
-    }
-    const ticker = fullTicker(file, await ask(file.ticker(of)), of)
-    if (ticker) return ticker
-    throw trouble('unlisted', `${file.name} has no price for ${of.id}`)
-  }
-
-  async function tickers(): Promise<Map<string, Ticker>> {
-    if (file.hearsTickers) {
-      return hear((await markets()).filter(({ open }) => open))
-    }
-    if (!file.tickers) throw cannot('prices at once')
-    const [said, all] = await Promise.all([
-      askAll(ask, file.tickers(kinds), unreadable),
-      markets(),
-    ])
-    const byId = new Map(all.map((each) => [each.id, each]))
-    const found = new Map<string, Ticker>()
-    for (const { id, ticker } of said) {
-      const full = fullTicker(file, ticker, byId.get(id) ?? null)
-      if (full) found.set(id, full)
-    }
-    return found
   }
 }

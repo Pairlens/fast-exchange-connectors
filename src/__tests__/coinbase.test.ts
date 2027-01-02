@@ -79,6 +79,22 @@ describe('Coinbase', () => {
     expect(net.asked).toEqual(['https://api.exchange.coinbase.com/products'])
   })
 
+  it('keeps a separate USDC book even if it is listed after the dollar book', async () => {
+    const [dollar, second] = reads.inPage
+    const net = new FakeNet().answer('/products ', [
+      dollar,
+      { ...second, status: 'online' },
+    ])
+    open = createExchange(coinbase, {
+      network: { ...net.network, isWebPage: true },
+    })
+    const all = await open.markets()
+    expect(all.map(({ id, own }) => [id, own?.book])).toEqual([
+      ['BTC-USD', 'BTC-USD'],
+      ['BTC-USDC', 'BTC-USDC'],
+    ])
+  })
+
   it('has candles by the clock, and never asks for the last ones twice alike', async () => {
     const { net, exchange } = start()
     const [now, before] = reads.candles
@@ -216,6 +232,37 @@ describe('Coinbase', () => {
           volume: expect.closeTo(now[5] + 0.00088159, 8),
         }),
       ],
+    })
+  })
+
+  it('applies mixed changes in order and leaves unknown sides out', async () => {
+    const { net, exchange, asked } = start()
+    const heard: Array<Book> = []
+    exchange.watchBook({ base: 'XSGD', quote: 'USDC' }, (book) =>
+      heard.push(book),
+    )
+    await until(() => asked().length > 0)
+    const product_id = 'XSGD-USDC'
+    const time = '2026-12-30T12:01:02.345Z'
+    net.socket.says(
+      { type: 'snapshot', product_id, bids: [['1', '3']], asks: [['2', '4']] },
+      {
+        type: 'l2update',
+        product_id,
+        time,
+        changes: [
+          ['buy', '1', '0'],
+          ['sell', '2', '7'],
+          ['unknown', '1.5', '9'],
+          ['buy', '1', '6'],
+          ['sell', '2', '0'],
+        ],
+      },
+    )
+    expect(heard.at(-1)).toEqual({
+      bids: [[1, 6]],
+      asks: [],
+      ts: Date.parse(time),
     })
   })
 

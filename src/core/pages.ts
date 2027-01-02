@@ -70,13 +70,16 @@ export async function pagesBack<T extends { ts: number }>({
   }
 
   let before = until
-  let all: Array<T> = []
+  // Keep the pages newest first. Prepending each one to a growing array
+  // would copy the most recent page once for every page of history.
+  const parts: Array<Array<T>> = []
+  let count = 0
   const afterFirst = Math.max(limit - perAsk(until), 0)
   let pages = 1 + Math.ceil(afterFirst / perAsk(until ?? 0)) + more
   let quiet = 0
   let ahead: Array<Asked<T>> = []
 
-  for (let asked = 0; asked < pages && all.length < limit; asked++) {
+  for (let asked = 0; asked < pages && count < limit; asked++) {
     const next = ahead.at(0)?.before ?? null
     const leavesGap =
       !areTime && next !== null && before !== null && next <= before - spanMs
@@ -85,7 +88,7 @@ export async function pagesBack<T extends { ts: number }>({
       ahead = []
     }
     if (ahead.length === 0) {
-      ahead = askFor(limit - all.length, before, pages - asked)
+      ahead = askFor(limit - count, before, pages - asked)
     }
     const page = ahead.shift()
     if (!page) break
@@ -93,22 +96,21 @@ export async function pagesBack<T extends { ts: number }>({
     // one can have little or nothing new, and does not count.
     const isGuess = !areTime && page.before !== before
     if (isGuess) pages++
-    const older = (await page.answer)
-      .filter(({ ts }) => before === null || ts < before)
-      .sort((a, b) => a.ts - b.ts)
+    const rows = await page.answer
+    const older = chronological(rows.slice(), before)
     // The last ones have the one of right now among them, which began before.
     const begins = areTime
       ? page.before === null
         ? Date.now() - (page.limit - 1) * spanMs
         : page.before - page.limit * spanMs
       : older.at(0)?.ts
-    if (begins !== undefined && begins <= after) {
-      all = [...older, ...all]
-      break
+    if (older.length > 0) {
+      parts.push(older)
+      count += older.length
     }
+    if (begins !== undefined && begins <= after) break
     if (older.length > 0) {
       quiet = 0
-      all = [...older, ...all]
       before = older[0].ts
     } else if (areTime && page.before !== null && quiet < QUIET_PAGES) {
       quiet++
@@ -119,5 +121,42 @@ export async function pagesBack<T extends { ts: number }>({
       ahead = []
     } else break
   }
-  return all.slice(-limit)
+  if (parts.length === 1 && count <= limit) return parts[0]
+  const all = new Array<T>(Math.min(Math.max(0, Math.trunc(limit)) || 0, count))
+  let at = all.length
+  for (const part of parts) {
+    for (let i = part.length - 1; i >= 0 && at > 0; i--) all[--at] = part[i]
+  }
+  return all
+}
+
+/** Remove any overlap while checking the order of the copy. Keep ties in place. */
+export function chronological<T extends { ts: number }>(
+  rows: Array<T>,
+  before: number | null = null,
+): Array<T> {
+  let last = -Infinity
+  // A page in strictly decreasing order can be reversed. Equal
+  // timestamps must keep their original order, even after overlap.
+  let newestFirst = true
+  let ordered = true
+  let count = 0
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]
+    const ts = row.ts
+    if (before !== null && !(ts < before)) continue
+    if (count) {
+      if (ts < last) ordered = false
+      else newestFirst = false
+    }
+    last = ts
+    if (count !== i) rows[count] = row
+    count++
+  }
+  if (count < rows.length) rows.length = count
+  return ordered
+    ? rows
+    : newestFirst
+      ? rows.reverse()
+      : rows.sort((a, b) => a.ts - b.ts)
 }

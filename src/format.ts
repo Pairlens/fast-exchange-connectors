@@ -614,7 +614,17 @@ export type AccountFile<
    * Every place the order may be in, as many exchanges keep stops apart. The
    * next one is asked when one says `gone`.
    */
-  cancel: (market: Market, id: string, key: Key) => Array<Question<void>>
+  cancel: ((market: Market, id: string, key: Key) => Array<Question<void>>) & {
+    /** When only the two IDs are needed, prepare each request just before
+     * sending it. Replacing the cancellation function replaces its routes. */
+    routes?: ReadonlyArray<
+      (marketId: string, id: string, key: Key) => Question<void>
+    >
+  }
+  /** A direct cancellation by our id on this market, when its number is unknown. */
+  cancelOwn?: (market: Market, ownId: string, key: Key) => Question<void>
+  /** Only after the regular cancel says gone and the market and waiting order are verified. */
+  cancelWaiting?: (market: Market, id: string, key: Key) => Question<void>
   /**
    * One order, by its number or by ours, in every place it may be in. Null, or
    * a refusal that says `gone`, when it is not there. `Asks` for a place that

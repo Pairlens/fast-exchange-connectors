@@ -19,6 +19,8 @@
  * - A connection may be sent five frames a second. One more and it hangs up.
  */
 
+import { spot } from '../core/rows'
+import { orderNumbers } from '../core/names'
 import { withAccount } from '../core/connect'
 import { accountSocket, binanceAccount } from './binance-account'
 import {
@@ -51,7 +53,11 @@ export const isUs = ({ region, paper }: Where): boolean =>
   !paper && region?.toUpperCase() === 'US'
 
 function market(raw: BinanceMarket): Market {
-  const { step, min, max } = sizes(raw)
+  const {
+    stepSize = '1',
+    minQty = '0',
+    maxQty = '0',
+  } = rule(raw.filters, 'LOT_SIZE')
   const { minNotional } = rule(raw.filters, 'NOTIONAL', 'MIN_NOTIONAL')
   return {
     id: raw.symbol,
@@ -61,22 +67,13 @@ function market(raw: BinanceMarket): Market {
     open: raw.status === 'TRADING',
     price: { step: plain(rule(raw.filters, 'PRICE_FILTER').tickSize ?? '1') },
     size: {
-      step,
-      min,
-      max,
+      step: plain(stepSize),
+      min: plain(minQty),
+      max: plain(maxQty),
       ...(minNotional ? { minWorth: plain(minNotional) } : {}),
     },
     contractSize: 1,
   }
-}
-
-function sizes({ filters }: Pick<BinanceMarket, 'filters'>) {
-  const {
-    stepSize = '1',
-    minQty = '0',
-    maxQty = '0',
-  } = rule(filters, 'LOT_SIZE')
-  return { step: plain(stepSize), min: plain(minQty), max: plain(maxQty) }
 }
 
 const LEVELS = 1000
@@ -129,18 +126,7 @@ export const binancePrices: PriceFile = {
       ),
     ),
   guess: (base, quote, settle) =>
-    settle
-      ? null
-      : {
-          id: `${base}${quote}`,
-          kind: 'spot',
-          base,
-          quote,
-          open: true,
-          price: {},
-          size: { step: '1' },
-          contractSize: 1,
-        },
+    settle ? null : spot(`${base}${quote}`, base, quote),
 
   timeframes: TIMEFRAMES,
   candlesPerAsk: 1_000,
@@ -180,7 +166,11 @@ export const binancePrices: PriceFile = {
 }
 
 export const binance: ExchangeFile<ApiKey, 'code'> =
-  /* @__PURE__ */ withAccount(binancePrices, () => ({
-    account: binanceAccount,
-    sockets: { account: accountSocket },
-  }))
+  /* @__PURE__ */ withAccount(
+    binancePrices,
+    () => ({
+      account: binanceAccount,
+      sockets: { account: accountSocket },
+    }),
+    { numbers: orderNumbers },
+  )

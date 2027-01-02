@@ -19,6 +19,8 @@
  * - A web page may read all of this, and nothing that needs a key.
  */
 
+import { level, spot } from '../core/rows'
+import { worstFromBook } from '../core/order'
 import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import { gateAccount, gateAccountNews } from './gate-account'
@@ -167,8 +169,8 @@ const candleNews = (raw: GateCandleNews): Candle => ({
   volume: Number(raw.a),
 })
 
-const levels = (all: GateLevels = []): Array<Level> =>
-  all.map(([price, size]) => [Number(price), Number(size)])
+const levels = (all?: GateLevels): Array<Level> =>
+  all === undefined ? [] : all.map(level)
 
 // Streams
 
@@ -300,16 +302,7 @@ export const gatePrices: PriceFile = {
   guess: (base, quote, settle) => {
     const names = [theirNameOf(base), theirNameOf(quote)]
     if (settle || names.includes(null)) return null
-    return {
-      id: names.join('_'),
-      kind: 'spot',
-      base,
-      quote,
-      open: true,
-      price: {},
-      size: { step: '1' },
-      contractSize: 1,
-    }
+    return spot(names.join('_'), base, quote)
   },
 
   timeframes: TIMEFRAMES,
@@ -364,4 +357,5 @@ export const gatePrices: PriceFile = {
 export const gate: ExchangeFile<ApiKey, 'code'> = /* @__PURE__ */ withAccount(
   gatePrices,
   () => ({ account: gateAccount, sockets: { all: socket(gateAccountNews) } }),
+  { worstFromBook },
 )

@@ -9,9 +9,11 @@
  * account answers to `v2` only and a unified one to `v3` only.
  */
 
+import { above0 } from '../core/rows'
+import { query } from '../core/query'
 import { oneCode } from '../core/broker'
-import { decimal, writeDecimal } from '../core/decimal'
-import { base64, hmacSha256 } from '../core/hmac'
+import { plain } from '../core/decimal'
+import { base64, signSha256 } from '../core/hmac'
 import { fitId } from '../core/own-id'
 import type {
   AccountFile,
@@ -19,6 +21,7 @@ import type {
   News,
   OrderNews,
   OrderShape,
+  OrderOut,
   Refusal,
   Signature,
   SocketRule,
@@ -26,13 +29,7 @@ import type {
 } from '../format'
 import type { Key, Market, OrderState, Side } from '../types'
 
-/** Zeros at the end mean nothing. */
-export const plain = (value: string | number): string =>
-  writeDecimal(decimal(value))
-
-/** Null where it writes 0 or nothing for "there is none". */
-export const above0 = (value: string | number | null | undefined) =>
-  Number(value) > 0 ? Number(value) : null
+export { above0, plain }
 
 // What only its markets have to say
 
@@ -54,15 +51,10 @@ export const get = <T>(
   path: string,
   about: Fields,
   read: (data: any) => T,
-): Ask<T> => {
-  const said = Object.entries(about)
-    .filter(([, value]) => value !== undefined)
-    .map(([name, value]) => `${name}=${encodeURIComponent(String(value))}`)
-  return {
-    to: said.length > 0 ? `${path}?${said.join('&')}` : path,
-    read: ({ data }) => read(data),
-  }
-}
+): Ask<T> => ({
+  to: query(path, about),
+  read: ({ data }) => read(data),
+})
 
 export const signed = <T>(
   path: string,
@@ -80,13 +72,14 @@ export function pages<TRaw>(
 ): Ask<Array<TRaw>> {
   const wanted = { ...about, limit: PAGE }
   return {
-    ...signed(path, wanted, () => []),
+    to: query(path, wanted),
+    signed: true,
     read: (answers) => answers.flatMap(({ data }: any) => rowsOf(data)),
     next: ({ data }) => {
       const rows = rowsOf(data)
       const last = rows.at(-1)
       if (rows.length < PAGE || !last) return null
-      return get(path, { ...wanted, ...after(last, data) }, () => null).to
+      return query(path, { ...wanted, ...after(last, data) })
     },
   }
 }
@@ -98,7 +91,9 @@ export const act = <T>(
   about: Fields,
   read: (data: any) => T,
 ): Ask<T> => ({
-  ...signed(path, {}, read),
+  to: path,
+  read: ({ data }) => read(data),
+  signed: true,
   method: 'POST',
   urgent: true,
   body: JSON.stringify(about),
@@ -107,13 +102,44 @@ export const act = <T>(
 // Orders
 
 /** A purchase of so many coins at market, which it has no order for. */
-export const isMadeUp = ({
+const isMadeUp = ({
   type,
   side,
   isMoney,
-  hasTrigger,
-}: Pick<OrderShape, 'type' | 'side' | 'isMoney' | 'hasTrigger'>): boolean =>
-  type === 'market' && side === 'buy' && !isMoney && !hasTrigger
+}: Pick<OrderShape, 'type' | 'side' | 'isMoney'>): boolean =>
+  type === 'market' && side === 'buy' && !isMoney
+
+type OrderName = { id: string } | { ownId: string }
+
+export const which =
+  (by: OrderName) =>
+  ({ orderId, clientOid }: { orderId: string; clientOid: string }) =>
+    'id' in by ? orderId === by.id : clientOid === by.ownId
+
+export const numberOf = (by: OrderName): Fields =>
+  'id' in by ? { orderId: by.id } : { clientOid: by.ownId }
+
+export const cancel = (to: string, fields: Fields) => act(to, fields, () => {})
+export const placed = ({ orderId }: { orderId: string }) => ({ id: orderId })
+
+/** Add the price and instructions to the fresh fields of this request. */
+export function placeOrder(
+  path: string,
+  about: Fields,
+  out: OrderOut,
+  unified = false,
+) {
+  const atOnce = isMadeUp(out)
+  const isLimit = out.type === 'limit' || atOnce
+  const force = atOnce ? 'ioc' : out.postOnly ? 'post_only' : 'gtc'
+  about.orderType = isLimit ? 'limit' : 'market'
+  if (!unified) about.force = force
+  if (isLimit && out.price !== null) {
+    about.price = out.price
+    if (unified) about.timeInForce = force
+  }
+  return act(path, about, placed)
+}
 
 /** Farther than this from the last price no order of ours goes. */
 const FAR = 0.05
@@ -133,7 +159,7 @@ export const common = {
     market: (market) =>
       Math.min(FAR, (ownOf(market)?.band ?? FAR) * IN_ITS_BAND),
     trigger: FAR,
-    for: isMadeUp,
+    for: (order) => !order.hasTrigger && isMadeUp(order),
   },
   takesMoney: ({ type, side, hasTrigger }) =>
     type === 'market' && side === 'buy' && !hasTrigger,
@@ -145,34 +171,42 @@ export const STATES: Record<string, OrderState | undefined> = {
   cancelled: 'cancelled',
 }
 
+export function sideOf(side: string): Side {
+  return side === 'sell' ? 'sell' : 'buy'
+}
+
 /** How an order of either kind of account is told, once it was read. */
-export function order(raw: {
-  id: string
-  ownId?: string
-  marketId: string
-  side: string
-  /** What its answers call `force` or `timeInForce`. */
-  lasts?: string
-  type: string
-  price?: string
-  size: string
-  filled: string
-  averagePrice?: string
-  fee: OrderNews['fee']
-  status: string
-  why?: string
-  createdAt: string
-  updatedAt: string
-}): OrderNews {
-  const side: Side = raw.side === 'sell' ? 'sell' : 'buy'
-  const isAtMarket = raw.type === 'market' || raw.lasts === 'ioc'
-  const isMoney = raw.type === 'market' && side === 'buy'
+export function order(
+  common: {
+    orderId: string
+    clientOid: string
+    orderType: string
+    side: string
+  },
+  raw: {
+    marketId: string
+    /** What its answers call `force` or `timeInForce`. */
+    lasts?: string
+    price?: string
+    size: string
+    filled: string
+    averagePrice?: string
+    fee: OrderNews['fee']
+    status: string
+    why?: string
+    createdAt: string
+    updatedAt: string
+  },
+): OrderNews {
+  const side = sideOf(common.side)
+  const isAtMarket = common.orderType === 'market' || raw.lasts === 'ioc'
+  const isMoney = common.orderType === 'market' && side === 'buy'
   const filled = plain(raw.filled || '0')
   const hasTraded = above0(filled) !== null
   const state = STATES[raw.status] ?? 'open'
   return {
-    id: raw.id,
-    ownId: raw.ownId || undefined,
+    id: common.orderId,
+    ownId: common.clientOid || undefined,
     marketId: raw.marketId,
     side,
     type: isAtMarket ? 'market' : 'limit',
@@ -207,39 +241,21 @@ export function feeOf(all: Array<BitgetFee> | undefined): OrderNews['fee'] {
 // Refusals
 
 /** Its numbers, by what they mean to whoever asked. */
-const KINDS: Array<[kind: Refusal['kind'], codes: Array<string>]> = [
+const KIND_OF = new Map<string, Refusal['kind']>()
+for (const [kind, codes] of [
+  // 40099 is what a demo key and a real one get where the other belongs.
+  // People report this code even though the manual leaves it out.
   [
     'key',
-    [
-      ...['22010', '25620', '40001', '40002', '40003', '40005', '40006'],
-      ...['40008', '40009', '40011', '40012', '40014', '40018', '40025'],
-      ...['40036', '40037', '40038', '40040', '40041'],
-      // Not in its manual: what a demo key and a real one get where the other
-      // belongs, as people tell it.
-      '40099',
-    ],
+    '22010 25620 40001 40002 40003 40005 40006 40008 40009 40011 40012 40014 40018 40025 40036 40037 40038 40040 40041 40099',
   ],
-  ['unlisted', ['25100', '40034', '40102']],
-  [
-    'gone',
-    [
-      ...['25204', '25597', '40109', '43001', '43004', '43020', '43021'],
-      ...['43025', '43026'],
-    ],
-  ],
-  ['busy', ['429', '25004', '40500']],
+  ['unlisted', '25100 40034 40102'],
+  ['gone', '25204 25597 40109 43001 43004 43020 43021 43025 43026'],
+  ['busy', '429 25004 40500'],
   // Its manual says to look for an order after one of these.
-  [
-    'network',
-    [
-      ...['25000', '25001', '40010', '40015', '40200', '40725', '40808'],
-      '45001',
-    ],
-  ],
-]
-const KIND_OF = new Map(
-  KINDS.flatMap(([kind, codes]) => codes.map((code) => [code, kind] as const)),
-)
+  ['network', '25000 25001 40010 40015 40200 40725 40808 45001'],
+] as const)
+  for (const code of codes.split(' ')) KIND_OF.set(code, kind)
 
 export function refusal(status: number, answer: any): Refusal | null {
   const code = answer?.code === undefined ? undefined : String(answer.code)
@@ -257,8 +273,7 @@ export function refusal(status: number, answer: any): Refusal | null {
 
 // Signatures
 
-const seal = (key: Key, words: string): string =>
-  base64(hmacSha256(key.secret, words))
+const seal = (key: Key, words: string): string => base64(signSha256(key, words))
 
 function sign(
   { to, method = 'GET', body = '' }: Ask<unknown>,
@@ -306,15 +321,18 @@ export type BitgetFrame = {
   ts?: number
 }
 
-export const nameOf = (arg: Arg): string =>
-  [
+export function nameOf(arg: Arg): string {
+  let name = ''
+  for (const part of [
     arg.topic ?? arg.channel,
     arg.symbol ?? arg.instId,
-    ...(arg.interval ? [arg.interval] : []),
-  ]
+    arg.interval,
+  ]) {
     // What is about everything says so in one place and not in another.
-    .filter((part) => part && part !== 'default')
-    .join(':')
+    if (part && part !== 'default') name += (name ? ':' : '') + part
+  }
+  return name
+}
 
 /** `{"instType":"spot","symbol":"NOPEUSDT","topic":"books"} doesn't exist` */
 function argIn(words: string): Arg | undefined {
@@ -323,16 +341,15 @@ function argIn(words: string): Arg | undefined {
 }
 
 const NOT_LET_IN = new Set(
-  ['30004', '30005', '30011', '30012', '30013', '30014', '30015'].concat(
-    KINDS[0][1],
-  ),
+  '30004 30005 30011 30012 30013 30014 30015'.split(' '),
 )
 /** It is about to hang up, or will not hear any more of us here. */
 const LOST = new Set(['30006', '30007', '30033'])
 
 function refused({ code = '', msg = '', arg }: BitgetFrame): Array<News> {
   const number = String(code)
-  if (NOT_LET_IN.has(number)) return [{ denied: `${msg} (${number})` }]
+  if (NOT_LET_IN.has(number) || KIND_OF.get(number) === 'key')
+    return [{ denied: `${msg} (${number})` }]
   if (LOST.has(number)) return [{ lost: msg }]
   const about = arg ?? argIn(msg)
   if (!about) return []

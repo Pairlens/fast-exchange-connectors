@@ -14,8 +14,6 @@
  * - No web page gets in. Its prices are open to them.
  */
 
-import { sha256 } from '@noble/hashes/sha2.js'
-
 import { compare, decimal } from '../core/decimal'
 import {
   base64,
@@ -23,7 +21,7 @@ import {
   digest,
   fromBase64,
   hex,
-  hmacSha512,
+  signSha512Bytes,
 } from '../core/hmac'
 import { writeJson } from '../core/json'
 import { fillsOf, joinNews, sumOf } from '../core/order-keeper'
@@ -62,7 +60,7 @@ const UUID =
 /** It keeps our id as a number, so it is written the one way that stays as it is. */
 function ownId(id: string): string {
   if (UUID.test(id)) return id
-  const bytes = digest(id).slice(0, 16)
+  const bytes = digest(id).subarray(0, 16)
   bytes[6] = (bytes[6] & 0x0f) | 0x40
   bytes[8] = (bytes[8] & 0x3f) | 0x80
   return hex(bytes).replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-')
@@ -75,18 +73,21 @@ export const own = <T>(
   path: string,
   about: Fields,
   read: (result: any) => T,
-): Ask<T> => ({
-  to: `${HOME}/0/private/${path}`,
-  method: 'POST',
-  headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-  body: new URLSearchParams(
-    Object.entries(about).filter(
-      (each): each is [string, string] => each[1] !== undefined,
-    ),
-  ).toString(),
-  signed: true,
-  read: ({ result }) => read(result),
-})
+): Ask<T> => {
+  const body = new URLSearchParams()
+  for (const name of Object.keys(about)) {
+    const value = about[name]
+    if (value !== undefined) body.append(name, value)
+  }
+  return {
+    to: `${HOME}/0/private/${path}`,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString(),
+    signed: true,
+    read: ({ result }) => read(result),
+  }
+}
 
 function together(first: Uint8Array, second: Uint8Array): Uint8Array {
   const both = new Uint8Array(first.length + second.length)
@@ -109,12 +110,9 @@ function sign(
       ...headers,
       'API-Key': key.apiKey,
       'API-Sign': base64(
-        hmacSha512(
-          fromBase64(key.secret),
-          together(
-            bytesOf(`${pathname}${search}`),
-            sha256(bytesOf(`${at}${said}`)),
-          ),
+        signSha512Bytes(
+          key,
+          together(bytesOf(`${pathname}${search}`), digest(`${at}${said}`)),
         ),
       ),
     },
@@ -226,6 +224,8 @@ export function order(raw: Execution, known?: Known): OrderNews | null {
   const { order_type: type, cash_order_qty: money } = raw
   const kind = type === undefined ? null : kindOf(type)
   const at = above0(raw.triggers?.actual_price) ?? above0(raw.triggers?.price)
+  const limit = type !== undefined && isLimit(type)
+  const filled = some(raw.cum_qty)
   const state = stateOf(raw.order_status)
   const ts = timeOf(raw.timestamp)
   const isNew = raw.exec_type === 'new' || raw.exec_type === 'pending_new'
@@ -237,13 +237,13 @@ export function order(raw: Execution, known?: Known): OrderNews | null {
     ...(type === undefined
       ? {}
       : {
-          type: isLimit(type) ? ('limit' as const) : ('market' as const),
-          price: isLimit(type) ? above0(raw.limit_price) : null,
+          type: limit ? ('limit' as const) : ('market' as const),
+          price: limit ? above0(raw.limit_price) : null,
         }),
     ...(kind && at ? { trigger: { kind, price: at } } : {}),
     // One in money has no size in coins until it has bought some.
-    size: money ? some(raw.cum_qty) : some(raw.order_qty),
-    filled: some(raw.cum_qty),
+    size: money ? filled : some(raw.order_qty),
+    filled,
     averagePrice: above0(raw.avg_price),
     reduceOnly: raw.reduce_only,
     state,
@@ -273,69 +273,60 @@ export function fill(raw: Execution, known?: Known): Fill | null {
   }
 }
 
-const isThere = <T>(each: T | null): each is T => each !== null
-
-/** What the last trades say of the orders they were for. */
-function traded(all: Array<Execution>, open: Set<string>): Array<OrderNews> {
-  const tradesOf = fillsOf(all.map((raw) => fill(raw)).filter(isThere))
-  const orders = joinNews(all.map((raw) => order(raw)).filter(isThere))
-  return orders.map((each) => {
-    const sum = sumOf(tradesOf(each))
-    // Some of its trades may be older than all that are told of.
-    const isAll =
-      sum !== null && compare(sum.filled, decimal(each.filled ?? '0')) >= 0
-    const isOver = each.state === 'open' && !open.has(each.id)
-    return {
-      ...each,
-      ...(isOver ? { state: 'cancelled' as const, why: null } : {}),
-      ...(isAll ? { averagePrice: sum.averagePrice, fee: sum.fee } : {}),
-    }
-  })
+/** Later messages about an order may give only its number. */
+function remember(
+  { order_id, symbol, side }: Execution,
+  notes: Line['notes'],
+): void {
+  if (symbol && side) notes.set(order_id, { symbol, side } satisfies Known)
 }
 
-/** All that is open, and in a second piece what was traded last. */
-function snapshot(on: string, all: Array<Execution>): Array<News> {
-  const orders = all
-    .filter((raw) => raw.exec_type !== 'trade')
-    .map((raw) => order(raw))
-    .filter(isThere)
-  const trades = all.filter((raw) => raw.exec_type === 'trade')
-  const open = new Set(orders.map(({ id }) => id))
-  return [
-    { on, orders, whole: true },
-    { on, orders: traded(trades, open) },
-  ]
-}
-
-const remember = (
-  all: Array<Execution>,
-  { notes }: Pick<Line, 'notes'>,
-): void => {
-  for (const { order_id: id, symbol, side } of all) {
-    if (symbol && side) notes.set(id, { symbol, side } satisfies Known)
-  }
-}
-
-/** Later messages about an order may only have its number. */
-function changes(
+/** The snapshot lists open orders separately from recent trades. */
+function executions(
   on: string,
   all: Array<Execution>,
   { notes }: Line,
+  whole: boolean,
 ): Array<News> {
-  const read = all.map((raw) => {
-    const { order_id: id } = raw
-    remember([raw], { notes })
-    const known = notes.get(id) as Known | undefined
-    const told = [order(raw, known), fill(raw, known)] as const
-    if (stateOf(raw.order_status) !== 'open') notes.delete(id)
-    return told
-  })
+  const orders: Array<OrderNews> = []
+  // Changes stay in wire order, including trades interleaved with orders.
+  const trades: Array<OrderNews> = whole ? [] : orders
+  const fills: Array<Fill> = []
+  if (whole) for (const raw of all) remember(raw, notes)
+  for (const raw of all) {
+    let known: Known | undefined
+    if (!whole) {
+      remember(raw, notes)
+      known = notes.get(raw.order_id) as Known | undefined
+    }
+    const each = order(raw, known)
+    const trade = fill(raw, known)
+    if (each) (raw.exec_type === 'trade' ? trades : orders).push(each)
+    if (trade) fills.push(trade)
+    if (!whole && stateOf(raw.order_status) !== 'open')
+      notes.delete(raw.order_id)
+  }
+  if (!whole) return [{ on, orders, fills }]
+  const past = joinNews(trades)
+  if (past.length) {
+    const open = new Set(orders.map(({ id }) => id))
+    const tradesOf = fillsOf(fills)
+    for (const each of past) {
+      const sum = sumOf(tradesOf(each))
+      if (each.state === 'open' && !open.has(each.id)) {
+        each.state = 'cancelled'
+        each.why = null
+      }
+      // Some trades may be older than the history Kraken sent.
+      if (sum && compare(sum.filled, decimal(each.filled ?? '0')) >= 0) {
+        each.averagePrice = sum.averagePrice
+        each.fee = sum.fee
+      }
+    }
+  }
   return [
-    {
-      on,
-      orders: read.map(([each]) => each).filter(isThere),
-      fills: read.map(([, each]) => each).filter(isThere),
-    },
+    { on, orders, whole: true },
+    { on, orders: past },
   ]
 }
 
@@ -389,9 +380,7 @@ export const accountSocket = (
         return [{ on, refused: said, kind: troubleWith(said) }]
       }
       if (channel !== EXECUTIONS || !frame.data) return more(frame)
-      if (frame.type !== 'snapshot') return changes(channel, frame.data, line)
-      remember(frame.data, line)
-      return snapshot(channel, frame.data)
+      return executions(channel, frame.data, line, frame.type === 'snapshot')
     },
   }
 }

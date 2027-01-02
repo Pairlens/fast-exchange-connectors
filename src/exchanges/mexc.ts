@@ -23,6 +23,8 @@
  * - A book by request ends after so many levels, and its stream does not.
  */
 
+import { spot, level, candle } from '../core/rows'
+import { worstFromBook } from '../core/order'
 import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import { mexcAccount, mexcAccountSocket } from './mexc-account'
@@ -127,15 +129,6 @@ function market(raw: MexcMarket): Market {
   }
 }
 
-const candle = (raw: MexcCandle): Candle => ({
-  ts: raw[0],
-  open: Number(raw[1]),
-  high: Number(raw[2]),
-  low: Number(raw[3]),
-  close: Number(raw[4]),
-  volume: Number(raw[5]),
-})
-
 const inPercent = (fraction: string): number =>
   Number((Number(fraction) * 100).toFixed(4))
 
@@ -150,11 +143,6 @@ const day = (raw: MexcDay): Partial<Ticker> => ({
   quoteVolume24h: raw.quoteVolume === null ? null : Number(raw.quoteVolume),
   ts: raw.closeTime,
 })
-
-const level = ([price, size]: [string, string]): Level => [
-  Number(price),
-  Number(size),
-]
 
 const bookOf = (symbol: string, levels: number): Ask<BookNews> =>
   get(`/depth?${named(symbol)}&limit=${levels}`, 3, (raw: MexcBook) => ({
@@ -262,18 +250,7 @@ export const mexcPrices: PriceFile = {
     ),
   ],
   guess: (base, quote, settle) =>
-    settle
-      ? null
-      : {
-          id: `${base}${quote}`,
-          kind: 'spot',
-          base,
-          quote,
-          open: true,
-          price: {},
-          size: { step: '1' },
-          contractSize: 1,
-        },
+    settle ? null : spot(`${base}${quote}`, base, quote),
 
   timeframes: {
     '1m': '1m',
@@ -332,4 +309,5 @@ export const mexcPrices: PriceFile = {
 export const mexc: ExchangeFile<ApiKey, 'code'> = /* @__PURE__ */ withAccount(
   mexcPrices,
   () => ({ account: mexcAccount, sockets: { account: mexcAccountSocket } }),
+  { worstFromBook },
 )

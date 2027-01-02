@@ -23,7 +23,7 @@
 
 import { oneCode } from '../core/broker'
 import { decimal, minus, multiply, plus, writeDecimal } from '../core/decimal'
-import { digest, hex, hmacSha384 } from '../core/hmac'
+import { digest, hex, signSha384 } from '../core/hmac'
 import { ACCOUNT, coinOf, sideOf, sizeOf } from './bitfinex-shared'
 import type {
   AccountFile,
@@ -211,8 +211,7 @@ const balances = ([all, waiting = []]: [
 /** Its numbers have to grow, over all devices that use the key. */
 const nonceOf = (at: number): string => String(at * 1_000)
 
-const seal = (key: Key, said: string): string =>
-  hex(hmacSha384(key.secret, said))
+const seal = (key: Key, said: string): string => hex(signSha384(key, said))
 
 /** One question about the account. The signature is added when it leaves. */
 const own = <T>(

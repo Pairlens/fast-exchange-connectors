@@ -29,6 +29,35 @@ describe('unpacking a frame', () => {
     expect(inflate(deflateRawSync('', how)).length).toBe(0)
   })
 
+  it('finds the next byte boundary between compressed and stored blocks', () => {
+    const first = deflateRawSync('one', {
+      strategy: constants.Z_FIXED,
+      finishFlush: constants.Z_SYNC_FLUSH,
+    })
+    const last = deflateRawSync('two', { level: 0 })
+    expect(text(inflate(new Uint8Array([...first, ...last])))).toBe('onetwo')
+  })
+
+  it('rejects reserved length codes before reading a distance', () => {
+    // A final block with fixed codes, starting with symbol 286 or 287.
+    for (const byte of [3, 7]) {
+      expect(() => inflate(Uint8Array.of(0x1b, byte))).toThrow(
+        'code nobody defined',
+      )
+    }
+  })
+
+  it('bounds the initial buffer and every increase by the output limit', () => {
+    for (const length of [17, 7_000]) {
+      const expected = new Uint8Array(length).fill(42)
+      const frame = deflateRawSync(expected)
+      const got = inflate(frame, length)
+      expect(got).toEqual(expected)
+      expect(got.buffer.byteLength).toBeLessThanOrEqual(length)
+      expect(() => inflate(frame, length - 1)).toThrow('too large')
+    }
+  })
+
   it('reads a gzip file, whatever is written on it', () => {
     const file = new Uint8Array(gzipSync(words))
     expect(unzip(file)).toBe(words)

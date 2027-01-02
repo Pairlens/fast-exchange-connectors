@@ -17,7 +17,6 @@ import {
 } from './pretend'
 import type { Exchange, ExchangeOptions } from '../core/exchange'
 import type { StreamState } from '../core/watch'
-import type { ExchangeFile } from '../format'
 import type { AccountOrder, Candle, Market, Outcome } from '../types'
 
 let open: Exchange | null = null
@@ -46,7 +45,7 @@ const asks = (to: string) => ({
 })
 
 function start(
-  more: Partial<ExchangeFile> = {},
+  more: Parameters<typeof pretend>[0] = {},
   outcomeId?: ExchangeOptions['outcomeId'],
 ) {
   const net = new FakeNet()
@@ -108,6 +107,37 @@ describe('an outcome', () => {
     const found = await exchange.market({ outcome: 'snow' })
     expect(found.outcome?.paid).toBe(1)
     expect(path(net.asked)).toEqual(['/named?snow', '/archive?snow'])
+  })
+
+  it('shares overlapping lookups and keeps the order of every request', async () => {
+    const snow = outcome('snow', { paid: 0 })
+    const wind = outcome('wind')
+    const hail = outcome('hail')
+    const asked: Array<Array<string>> = []
+    const outcomes = createOutcomes([
+      async (ids) => {
+        asked.push(ids.slice())
+        return [wind, rain].filter(({ id }) => ids.includes(id))
+      },
+      async (ids) => {
+        asked.push(ids.slice())
+        return [snow]
+      },
+    ])
+    const [first, second] = await Promise.all([
+      outcomes.find(['rain', 'snow', 'hail', 'rain']),
+      outcomes.find(['hail', 'wind', 'rain', 'wind']),
+    ])
+    expect(first).toEqual([rain, snow, rain])
+    expect(second).toEqual([wind, rain, wind])
+    expect(asked).toEqual([
+      ['rain', 'snow', 'hail'],
+      ['wind'],
+      ['snow', 'hail'],
+    ])
+    outcomes.learn([hail])
+    expect(await outcomes.find(['hail', 'snow'])).toEqual([hail, snow])
+    expect(asked).toHaveLength(3)
   })
 
   it('may go by a name that only the app knows', async () => {
@@ -335,6 +365,35 @@ describe('what is asked for again and again', () => {
 })
 
 describe('several questions at once', () => {
+  it('requires the only answer before asking for more, even when some would do', async () => {
+    const calls: Array<unknown> = []
+    const question = (to: string) => ({ to, read: (value: unknown) => value })
+    const { net, exchange } = start({
+      outcomes: {
+        named: [],
+        events: () => ({
+          asks: [question('/one')],
+          evenSome: true,
+          more: (answers: Array<unknown>) => {
+            calls.push(answers.slice())
+            return [question('/two')]
+          },
+          read: (answers: Array<unknown>) => {
+            calls.push(answers)
+            return []
+          },
+        }),
+      },
+    })
+    net.answer('/one', new Response('', { status: 500 }), [1]).answer('/two', 2)
+    await expect(exchange.events({ busy: true })).rejects.toMatchObject({
+      kind: 'network',
+    })
+    expect(calls).toEqual([])
+    expect(await exchange.events({ busy: true })).toEqual([])
+    expect(calls).toEqual([[[1]], [[1], 2]])
+  })
+
   const some = (evenSome?: true) =>
     start({
       outcomes: {
@@ -402,6 +461,45 @@ describe('an order for an outcome', () => {
       expect(answer).toMatchObject({ state: 'refused' })
     }
     expect(net.asked.some((url) => url.includes('/place'))).toBe(false)
+  })
+
+  it('discards queued stream updates when the account closes during a lookup', async () => {
+    const { net, account, exchange } = start({
+      sockets: pretend().sockets,
+      account: pretendAccount(),
+    })
+    let finish!: (markets: Array<Market>) => void
+    const pending = new Promise<Array<Market>>((resolve) => {
+      finish = resolve
+    })
+    net.answer('/named?rain', () => pending)
+    const own = account()
+    const heard: Array<AccountOrder> = []
+    own.watchOrders((each) => heard.push(each))
+    await until(() => net.sockets.length > 0 && net.socket.sent.length > 0)
+    const row = {
+      id: '77',
+      marketId: 'rain',
+      side: 'buy',
+      type: 'limit',
+      price: '0.4',
+      size: '3',
+      state: 'open',
+    }
+    net.socket.says(
+      { on: 'orders', joined: true },
+      { on: 'list', joined: true },
+      { on: 'orders', orders: [row] },
+      { on: 'orders', orders: [{ ...row, filled: '1' }] },
+    )
+    await until(() => net.asked.some((url) => url.includes('/named?rain')))
+    const lookup = exchange.market({ outcome: 'rain' })
+    own.close()
+    finish([rain])
+    expect((await lookup).id).toBe('rain')
+    await wait(0)
+    expect(heard).toEqual([])
+    expect(path(net.asked)).toEqual(['/named?rain'])
   })
 
   it('is told of though nobody had asked about its question', async () => {

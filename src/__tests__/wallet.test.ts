@@ -4,6 +4,8 @@
 import { describe, expect, it } from 'bun:test'
 import {
   domainHash,
+  fromHex,
+  join,
   recordHash,
   toHex,
   typeText,
@@ -62,5 +64,31 @@ describe('typed data', () => {
   it('leaves the contract out of a domain that has none', () => {
     const { verifyingContract: _, ...without } = domain
     expect(toHex(domainHash(without))).not.toBe(toHex(domainHash(domain)))
+  })
+})
+
+describe('wallet bytes', () => {
+  it('keeps the leading zeros and a single prefix across fields', () => {
+    const a = fromHex('0X000afB')
+    const b = fromHex('00a1')
+    const both = join(a, fromHex('0x'), b)
+    a.fill(0)
+    b.fill(0)
+    expect(toHex(both)).toBe('0x000afb00a1')
+    expect(toHex(join())).toBe('0x')
+  })
+  it('refuses partial and malformed bytes with the same error', () => {
+    for (const bad of [
+      '0',
+      '0x123',
+      '0x0xab',
+      '0Z',
+      'g4',
+      '0x0-',
+      '00 0',
+      ' 0x00',
+    ]) {
+      expect(() => fromHex(bad)).toThrow('Not written in hex')
+    }
   })
 })

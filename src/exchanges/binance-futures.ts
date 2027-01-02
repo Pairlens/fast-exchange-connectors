@@ -17,7 +17,8 @@
  * - What is held of a contract is only told one market at a time.
  */
 
-import { withAccount } from '../core/connect'
+import { orderNumbers } from '../core/names'
+import { withLeverage } from '../core/connect'
 import {
   binanceFuturesAccount,
   futuresAccountSocket,
@@ -64,12 +65,13 @@ const ENDLESS = new Set(['PERPETUAL', 'TRADIFI_PERPETUAL'])
 
 function market(raw: BinanceContract): Array<Market> {
   if (!ENDLESS.has(raw.contractType)) return []
+  const { filters } = raw
   const {
     stepSize = '1',
     minQty = '0',
     maxQty = '0',
-  } = rule(raw.filters, 'LOT_SIZE')
-  const { notional } = rule(raw.filters, 'MIN_NOTIONAL')
+  } = rule(filters, 'LOT_SIZE')
+  const { notional } = rule(filters, 'MIN_NOTIONAL')
   return [
     {
       id: raw.symbol,
@@ -79,7 +81,7 @@ function market(raw: BinanceContract): Array<Market> {
       settle: raw.marginAsset,
       open: raw.status === 'TRADING',
       price: {
-        step: plain(rule(raw.filters, 'PRICE_FILTER').tickSize ?? '1'),
+        step: plain(rule(filters, 'PRICE_FILTER').tickSize ?? '1'),
       },
       size: {
         step: plain(stepSize),
@@ -99,12 +101,10 @@ const bookOf = (symbol: string, levels: number, weight: number) =>
     weight,
     wholeBook(levels),
   )
-const priceOf = (symbol: string) =>
-  get(`/fapi/v1/ticker/24hr?${named(symbol)}`, 1, day)
-const lastTrades = (symbol: string) =>
-  get(`/fapi/v1/aggTrades?${named(symbol)}&limit=100`, 20, (all) =>
-    all.map(trade),
-  )
+const priceOf = ({ id }: Market) =>
+  get(`/fapi/v1/ticker/24hr?${named(id)}`, 1, day)
+const lastTrades = ({ id }: Market) =>
+  get(`/fapi/v1/aggTrades?${named(id)}&limit=100`, 20, (all) => all.map(trade))
 
 const candleWeight = (limit: number): number =>
   limit < 100 ? 1 : limit < 500 ? 2 : limit <= 1_000 ? 5 : 10
@@ -116,22 +116,20 @@ const FUNDING_WEIGHT = 24
 /** Where nothing else is said. */
 const USUAL_HOURS = 8
 
-const isPaper = ({ paper }: Where) => paper
+// Both APIs put the practice network on a separate host.
+const prefix = ({ paper }: Where) => (paper ? 'demo-' : '')
 
 /** Its prices alone, for an app that places no orders. */
 export const binanceFuturesPrices: PriceFile = {
   id: 'binance-futures',
   name: 'Binance Futures',
   kinds: ['perp'],
-  rest: (where) =>
-    isPaper(where)
-      ? 'https://demo-fapi.binance.com'
-      : 'https://fapi.binance.com',
+  rest: (where) => `https://${prefix(where)}fapi.binance.com`,
   budget: { weight: 2_400, perMs: 60_000 },
 
   sockets: {
-    market: priceSocket((where) => `${socketOf(where)}/market/stream`),
-    public: priceSocket((where) => `${socketOf(where)}/public/stream`),
+    market: socketOf('market'),
+    public: socketOf('public'),
   },
 
   refusal,
@@ -152,11 +150,12 @@ export const binanceFuturesPrices: PriceFile = {
   watchCandles: ({ id }, every) =>
     stream(id, `kline_${TIMEFRAMES[every]}`, 'market'),
 
-  ticker: ({ id }) => priceOf(id),
+  ticker: priceOf,
   tickers: () => ({
     asks: [get('/fapi/v1/ticker/24hr', 40, (all) => all), marks],
     read: ([days, now]: [Array<BinanceDay>, Array<BinanceMark>]) => {
-      const byId = new Map(now.map((each) => [each.symbol, each]))
+      const byId = new Map<string, BinanceMark>()
+      for (const mark of now) byId.set(mark.symbol, mark)
       return days.map((raw) => {
         const mark = byId.get(raw.symbol)
         return {
@@ -165,9 +164,9 @@ export const binanceFuturesPrices: PriceFile = {
             ...day(raw),
             ...(mark
               ? {
-                  mark: Number(mark.markPrice),
-                  index: Number(mark.indexPrice),
-                  funding: Number(mark.lastFundingRate),
+                  mark: +mark.markPrice,
+                  index: +mark.indexPrice,
+                  funding: +mark.lastFundingRate,
                 }
               : {}),
           },
@@ -175,15 +174,15 @@ export const binanceFuturesPrices: PriceFile = {
       })
     },
   }),
-  watchTicker: ({ id }) => ({
-    ...stream(id, 'ticker', 'market'),
-    first: priceOf(id),
+  watchTicker: (market) => ({
+    ...stream(market.id, 'ticker', 'market'),
+    first: priceOf(market),
   }),
 
-  trades: ({ id }) => lastTrades(id),
-  watchTrades: ({ id }) => ({
-    ...stream(id, 'aggTrade', 'market'),
-    first: lastTrades(id),
+  trades: lastTrades,
+  watchTrades: (market) => ({
+    ...stream(market.id, 'aggTrade', 'market'),
+    first: lastTrades(market),
   }),
 
   book: ({ id }) => bookOf(id, LEVELS, 20),
@@ -196,18 +195,18 @@ export const binanceFuturesPrices: PriceFile = {
   fundingRates: () => ({
     asks: [marks, get('/fapi/v1/fundingInfo', FUNDING_WEIGHT, (all) => all)],
     read: ([now, rules]: [Array<BinanceMark>, Array<BinanceFundingRule>]) => {
-      const hours = new Map(
-        rules.map((each) => [each.symbol, each.fundingIntervalHours]),
-      )
+      const hours = new Map<string, number>()
+      for (const rule of rules)
+        hours.set(rule.symbol, rule.fundingIntervalHours)
       return now
         .filter(({ nextFundingTime }) => nextFundingTime > 0)
         .map((raw) => ({
           id: raw.symbol,
-          rate: Number(raw.lastFundingRate),
+          rate: +raw.lastFundingRate,
           everyHours: hours.get(raw.symbol) ?? USUAL_HOURS,
           nextAt: raw.nextFundingTime,
-          mark: Number(raw.markPrice),
-          index: Number(raw.indexPrice),
+          mark: +raw.markPrice,
+          index: +raw.indexPrice,
           ts: raw.time,
         }))
     },
@@ -219,7 +218,7 @@ export const binanceFuturesPrices: PriceFile = {
       FUNDING_WEIGHT,
       (all: Array<{ fundingRate: string; fundingTime: number }>) =>
         all.map(({ fundingRate, fundingTime }) => ({
-          rate: Number(fundingRate),
+          rate: +fundingRate,
           ts: fundingTime,
         })),
     ),
@@ -228,7 +227,7 @@ export const binanceFuturesPrices: PriceFile = {
       `/fapi/v1/openInterest?${named(id)}`,
       1,
       (raw: { openInterest: string; time: number }) => ({
-        openInterest: Number(raw.openInterest),
+        openInterest: +raw.openInterest,
         ts: raw.time,
       }),
     ),
@@ -238,20 +237,24 @@ export const binanceFuturesPrices: PriceFile = {
       1,
       (all: Array<{ sumOpenInterest: string; timestamp: number }>) =>
         all.map(({ sumOpenInterest, timestamp }) => ({
-          openInterest: Number(sumOpenInterest),
+          openInterest: +sumOpenInterest,
           ts: timestamp,
         })),
     ),
 }
 
-function socketOf(where: Where): string {
-  return isPaper(where)
-    ? 'wss://demo-fstream.binance.com'
-    : 'wss://fstream.binance.com'
+function socketOf(channel: 'market' | 'public') {
+  return priceSocket(
+    (where) => `wss://${prefix(where)}fstream.binance.com/${channel}/stream`,
+  )
 }
 
 export const binanceFutures: ExchangeFile<ApiKey, 'code'> =
-  /* @__PURE__ */ withAccount(binanceFuturesPrices, () => ({
-    account: binanceFuturesAccount,
-    sockets: { private: futuresAccountSocket },
-  }))
+  /* @__PURE__ */ withLeverage(
+    binanceFuturesPrices,
+    () => ({
+      account: binanceFuturesAccount,
+      sockets: { private: futuresAccountSocket },
+    }),
+    { numbers: orderNumbers },
+  )

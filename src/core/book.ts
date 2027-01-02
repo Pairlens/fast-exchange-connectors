@@ -24,248 +24,315 @@ export type Taken =
   /** Something is missing, or about to be. The book has to be asked for again. */
   | 'gap'
 
+// Both sides sort from the smallest rank to the largest. Flipping the
+// sign for bids is exact. The prices and amounts themselves are untouched.
+type Direction = -1 | 1
+const BIDS = -1
+const ASKS = 1
+
 /** The place of a price, or where it would go, in levels with the best first. */
-function placeOf(levels: Array<Level>, price: number, falling: boolean) {
-  let low = 0
+function placeOf(levels: Array<Level>, rank: number, direction: Direction) {
+  // The caller handles an empty side. Check the best price before
+  // searching the rest, since an improved quote also goes here.
+  const first = direction * levels[0][0]
+  if (first >= rank) return 0
+  let low = 1
   let high = levels.length
   while (low < high) {
     const middle = (low + high) >> 1
-    const there = levels[middle][0]
-    if (falling ? there > price : there < price) low = middle + 1
+    const there = direction * levels[middle][0]
+    if (there === rank) return middle
+    if (there < rank) low = middle + 1
     else high = middle
   }
   return low
 }
 
-/**
- * Coinbase tells a book with tens of thousands of levels, and nearly all that
- * changes is among the first few hundred. Each of these changes would move all
- * of the rest by one place, so in a list this long they are made in a copy of
- * the front, and the rest moves once.
- */
-const FRONT = 512
-const LONG = 4 * FRONT
-
-function change(
-  levels: Array<Level>,
-  changes: Array<Level>,
-  falling: boolean,
-): void {
-  if (changes.length < 4 || levels.length < LONG) {
-    changeEach(levels, changes, falling)
-    return
-  }
-  const end = levels[FRONT - 1][0]
-  const isNear = ([price]: Level) => (falling ? price >= end : price <= end)
-  const front = levels.slice(0, FRONT)
-  changeEach(front, changes.filter(isNear), falling)
-  changeEach(
-    levels,
-    changes.filter((level) => !isNear(level)),
-    falling,
-  )
-  levels.splice(0, FRONT, ...front)
-}
-
-function changeEach(
-  levels: Array<Level>,
-  changes: Array<Level>,
-  falling: boolean,
-): void {
-  for (const level of changes) {
-    const [price, size] = level
-    const last = levels.at(-1)
-    // Most whole books come with the best first.
-    if (!last || (falling ? last[0] > price : last[0] < price)) {
-      if (size > 0) levels.push(level)
-      continue
-    }
-    const at = placeOf(levels, price, falling)
-    const there = levels[at][0] === price
-    if (size > 0) {
-      if (there) levels[at] = level
-      else levels.splice(at, 0, level)
-    } else if (there) levels.splice(at, 1)
-  }
+// A price or size displayed in coins keeps fourteen significant digits.
+// Six whole digits leave at least eight places for the fraction. Below
+// one million, a multiple of 1e-8 therefore fits, including 1e6 itself.
+// Half a rounding step is at least 5e-15 of the amount. Only take this
+// shortcut well inside that step, allowing for the binary division too.
+export function significant(amount: number): number {
+  if (Number.isInteger(amount) && Math.abs(amount) < 1e14) return amount
+  const scaled = amount * 1e8
+  const nearest = Math.round(scaled) / 1e8
+  return Math.abs(scaled) < 1e14 &&
+    Math.abs(amount - nearest) <= Math.abs(amount) * 1e-15
+    ? nearest
+    : Number(amount.toPrecision(14))
 }
 
 /** Contracts in coins, without the dust that floating point leaves behind. */
 export const times = (contracts: number, size: number): number =>
-  Number((contracts * size).toPrecision(14))
+  significant(contracts * size + 0)
 
 /**
- * The last price of a side somebody told us all of. What changes behind it is
- * no use: we never knew what else is there, and a book with holes in it looks
- * like one where nobody wants to trade.
+ * Coinbase tells a book with tens of thousands of levels, and nearly all that
+ * changes is among the first few hundred. Keep the rest apart so that it does
+ * not move a place on every change. Leave room on either side of the cut so a
+ * small change cannot keep making us put the two lists together again.
  */
-type Edge = number | null
+const FRONT = 512
 
-const edgeOf = (side: Array<Level>, upTo: number | undefined): Edge =>
-  upTo !== undefined && side.length >= upTo ? side[side.length - 1][0] : null
+type BookRule = Pick<BookStream, 'keep' | 'checksum' | 'whole'>
 
-const within = (
+type Side = {
+  levels: Array<Level>
+  rest: Array<Level>
+  depth: number
+  shown: Array<Level> | null
+  /** Changes beyond a partial snapshot cannot be trusted. */
+  edge: number | null
+}
+
+const count = (book: Side) => book.levels.length + book.rest.length
+
+function side(
+  order: Direction,
+  changes: Array<Level> = [],
+  units = 1,
+  upTo?: number,
+): Side {
+  const book: Side = {
+    levels: changes,
+    rest: [],
+    depth: 0,
+    shown: null,
+    edge: null,
+  }
+  if (!changes.length) return book
+  // A snapshot usually arrives in order, sometimes worst first. A level
+  // that occurs twice or goes away still has to be read in arrival order.
+  const direction = changes[0][0] > changes[changes.length - 1][0] ? BIDS : ASKS
+  let at = 0
+  if (units === 1) {
+    let last = -Infinity
+    for (; at < changes.length; at++) {
+      const row = changes[at]
+      const current = direction * row[0]
+      if (!(row[1] > 0) || current <= last) break
+      last = current
+    }
+  }
+  if (at !== changes.length || direction !== order) {
+    book.levels = changes.slice(0, at)
+    if (at < changes.length) change(book, changes, units, direction, at)
+    if (direction !== order) book.levels.reverse()
+  }
+  if (upTo !== undefined && book.levels.length >= upTo)
+    book.edge = book.levels[book.levels.length - 1][0]
+  return book
+}
+
+function change(
+  book: Side,
   changes: Array<Level>,
-  edge: Edge,
-  falling: boolean,
-): Array<Level> =>
-  edge === null
-    ? changes
-    : changes.filter(([price]) => (falling ? price >= edge : price <= edge))
+  units: number,
+  direction: Direction,
+  from = 0,
+): void {
+  const { levels, edge, rest } = book
+  // Use one boundary throughout the message, even if its price is removed.
+  const cut = rest[0]?.[0]
+  for (let i = from; i < changes.length; i++) {
+    const row = changes[i]
+    const price = row[0]
+    const rank = direction * price
+    if (edge !== null && rank > direction * edge) continue
+    const side = cut !== undefined && rank >= direction * cut ? rest : levels
+    const last = side[side.length - 1]
+    const at =
+      !last || direction * last[0] < rank
+        ? side.length
+        : placeOf(side, rank, direction)
+    const there = at < side.length && side[at][0] === price
+    const size = units === 1 ? row[1] : times(row[1], units)
+    if (size > 0) {
+      const level: Level = units === 1 ? row : [price, size]
+      if (there) side[at] = level
+      else if (at === side.length) side.push(level)
+      else if (at === 0) side.unshift(level)
+      else side.splice(at, 0, level)
+    } else if (there) {
+      if (at === 0) side.shift()
+      else side.splice(at, 1)
+    } else continue
+    const place = side === levels ? at : levels.length + at
+    if (place < book.depth || book.depth < 0) book.shown = null
+  }
+}
 
-const inCoins = (levels: Array<Level>, units: number): Array<Level> =>
-  units === 1
-    ? levels
-    : levels.map(([price, size]): Level => [price, times(size, units)])
-
-function drop(levels: Array<Level>, places: Array<number>): void {
+function drop(book: Side, places: Array<number>): void {
+  if (!places.length) return
+  const { levels, rest } = book
   // From the back, so that the places before it still count.
-  for (const place of [...places].sort((a, b) => b - a)) levels.splice(place, 1)
+  for (const at of [...places].sort((a, b) => b - a)) {
+    if (at < levels.length) levels.splice(at, 1)
+    else rest.splice(at - levels.length, 1)
+  }
+  book.shown = null
+}
+
+function trim(
+  book: Side,
+  { keep, checksum }: BookRule,
+  source: Array<Level>,
+  spare: Array<Level>,
+): Array<Level> {
+  const { levels, rest } = book
+  // A checksum always gets the whole side, best first.
+  if (
+    keep === undefined &&
+    !checksum &&
+    (levels.length > FRONT * 2 || (rest.length && levels.length < FRONT / 2))
+  ) {
+    const all = rest.length ? levels.concat(rest) : levels
+    book.levels = all.slice(0, FRONT)
+    // A view always has its own array. When the next snapshot has the
+    // same depth, refill the private tail without retaining a larger one.
+    if (spare.length === all.length - FRONT) {
+      for (let i = 0; i < spare.length; i++) spare[i] = all[i + FRONT]
+      book.rest = spare
+    } else book.rest = all.slice(FRONT)
+  } else if (levels === source) book.levels = levels.slice(0, keep)
+  else if (keep !== undefined && levels.length > keep) levels.length = keep
+  return book.levels
+}
+
+function show(book: Side, most: number, units: number): Array<Level> {
+  if (book.shown && book.depth === most) return book.shown
+  book.depth = most
+  const end = most <= -1 ? Math.max(count(book) + Math.trunc(most), 0) : most
+  const { levels, rest } = book
+  const top =
+    rest.length && end > levels.length
+      ? levels.concat(
+          end >= count(book) ? rest : rest.slice(0, end - levels.length),
+        )
+      : levels.slice(0, end)
+  if (units !== 1) {
+    for (let i = 0; i < top.length; i++)
+      top[i] = [top[i][0], times(top[i][1], units)]
+  }
+  book.shown = top
+  return top
+}
+
+/** A one-time read needs no sequence tracking or second copy of either side. */
+export function snapshot(news: BookNews, units: number, levels: number): Book {
+  return {
+    bids: side(BIDS, news.bids, units).levels.slice(0, levels),
+    asks: side(ASKS, news.asks, units).levels.slice(0, levels),
+    ts: news.ts ?? Date.now(),
+  }
 }
 
 export class BookKeeper {
-  private bids: Array<Level> = []
-  private asks: Array<Level> = []
-  /** What was handed out last, for as long as nothing changed on that side. */
-  private shown: { bids: Array<Level> | null; asks: Array<Level> | null } = {
-    bids: null,
-    asks: null,
-  }
-  private loaded = false
-  private ts = 0
-  private seq: number | null = null
+  #bids = side(BIDS)
+  #asks = side(ASKS)
+  #loaded = false
+  #ts = 0
+  #seq: number | null = null
   /** The whole book was asked for, so the first change may overlap with it. */
-  private overlaps = false
-  private crossed = 0
-  private lastBid: Edge = null
-  private lastAsk: Edge = null
+  #overlaps = false
+  #crossed = 0
   /** With fewer levels than this on a side that goes on, we need to look again. */
-  private enough = 0
+  #enough = 0
+
+  readonly #rule: BookRule
+  readonly #units: number
 
   /** Sizes come in contracts of so many coins, and go out in coins. */
-  constructor(
-    private readonly rule: Pick<BookStream, 'keep' | 'checksum' | 'whole'> = {},
-    private readonly units = 1,
-  ) {}
+  constructor(rule: BookRule = {}, units = 1) {
+    this.#rule = rule
+    this.#units = units
+  }
 
   get ready(): boolean {
-    return this.loaded
+    return this.#loaded
   }
 
   reset(): void {
-    this.bids = []
-    this.asks = []
-    this.shown = { bids: null, asks: null }
-    this.loaded = false
-    this.seq = null
-    this.overlaps = false
-    this.crossed = 0
-    this.lastBid = null
-    this.lastAsk = null
-    this.enough = 0
+    this.#bids = side(BIDS)
+    this.#asks = side(ASKS)
+    this.#loaded = false
   }
 
   take(news: BookNews): Taken {
+    const units = this.#rule.checksum ? 1 : this.#units
+    const previousBids = this.#bids
+    const previousAsks = this.#asks
     if (news.whole) {
-      this.reset()
-      change(this.bids, this.read(news.bids), true)
-      change(this.asks, this.read(news.asks), false)
-      this.loaded = true
-      this.seq = news.seq ?? null
-      this.overlaps = this.rule.whole !== undefined
-      this.lastBid = edgeOf(this.bids, news.upTo)
-      this.lastAsk = edgeOf(this.asks, news.upTo)
-      this.enough = (news.upTo ?? 0) / 2
-      return this.settle(news)
-    }
-    if (!this.loaded) return 'early'
-    if (news.seq !== undefined && this.seq !== null) {
-      const next =
-        news.after !== undefined
-          ? news.after === this.seq
-          : news.from !== undefined
-            ? news.from <= this.seq + 1 && news.seq > this.seq
-            : news.seq > this.seq
-      if (!next) {
-        if (news.seq <= this.seq) return 'in'
-        const joins =
-          this.overlaps && news.from !== undefined && news.from <= this.seq + 1
-        if (!joins) return 'gap'
+      this.#bids = side(BIDS, news.bids, units, news.upTo)
+      this.#asks = side(ASKS, news.asks, units, news.upTo)
+      this.#crossed = 0
+      this.#loaded = true
+      this.#seq = news.seq ?? null
+      this.#overlaps = this.#rule.whole !== undefined
+      this.#enough = (news.upTo ?? 0) / 2
+    } else {
+      if (!this.#loaded) return 'early'
+      const { seq, after, from } = news
+      const prev = this.#seq
+      if (seq !== undefined && prev !== null) {
+        // An explicit predecessor can also announce a sequence reset. Only
+        // the first range after a requested snapshot may straddle that reset.
+        if (after !== prev) {
+          if (seq <= prev) return 'in'
+          const joins = from !== undefined && from <= prev + 1
+          const next =
+            after === undefined && seq > prev && (from === undefined || joins)
+          if (!next && !(this.#overlaps && joins)) return 'gap'
+        }
+        this.#overlaps = false
       }
-      this.overlaps = false
-    }
-    if (news.seq !== undefined) this.seq = news.seq
-    if (news.gone) {
-      const [bids, asks] = news.gone
-      if (
-        bids.some((place) => place >= this.bids.length) ||
-        asks.some((place) => place >= this.asks.length)
-      ) {
-        return 'gap'
+      if (seq !== undefined) this.#seq = seq
+      if (news.gone) {
+        const [bidPlaces, askPlaces] = news.gone
+        if (
+          bidPlaces.some((place) => place >= count(previousBids)) ||
+          askPlaces.some((place) => place >= count(previousAsks))
+        ) {
+          return 'gap'
+        }
+        drop(previousBids, bidPlaces)
+        drop(previousAsks, askPlaces)
       }
-      drop(this.bids, bids)
-      drop(this.asks, asks)
-      if (bids.length > 0) this.shown.bids = null
-      if (asks.length > 0) this.shown.asks = null
+      if (news.bids.length) change(previousBids, news.bids, units, BIDS)
+      if (news.asks.length) change(previousAsks, news.asks, units, ASKS)
+      // The price has walked most of the way to where our knowledge ends.
+      const isThin =
+        (previousBids.edge !== null && count(previousBids) < this.#enough) ||
+        (previousAsks.edge !== null && count(previousAsks) < this.#enough)
+      if (isThin) return 'gap'
     }
-    const bids = within(news.bids, this.lastBid, true)
-    const asks = within(news.asks, this.lastAsk, false)
-    if (bids.length > 0) {
-      change(this.bids, this.read(bids), true)
-      this.shown.bids = null
-    }
-    if (asks.length > 0) {
-      change(this.asks, this.read(asks), false)
-      this.shown.asks = null
-    }
-    // The price has walked most of the way to where our knowledge ends.
-    const isThin =
-      (this.lastBid !== null && this.bids.length < this.enough) ||
-      (this.lastAsk !== null && this.asks.length < this.enough)
-    return isThin ? 'gap' : this.settle(news)
-  }
-
-  /**
-   * A copy of the list, and the same copy again for a side nothing happened on.
-   * The levels in it are not copied: a level that changes becomes a new one, so
-   * nothing changes under whoever holds this.
-   */
-  top(levels: number): Book {
-    const { shown } = this
-    shown.bids ??= this.write(this.bids, levels)
-    shown.asks ??= this.write(this.asks, levels)
-    return { bids: shown.bids, asks: shown.asks, ts: this.ts }
-  }
-
-  /**
-   * Counting in coins once, when a level comes in, is a hundred times less work
-   * than for the whole book each time it goes out. A checksum is over the sizes
-   * as they came, so such a book has to wait with it.
-   */
-  private read(levels: Array<Level>): Array<Level> {
-    return this.rule.checksum ? levels : inCoins(levels, this.units)
-  }
-
-  private write(levels: Array<Level>, most: number): Array<Level> {
-    const top = levels.slice(0, most)
-    return this.rule.checksum ? inCoins(top, this.units) : top
-  }
-
-  private settle(news: BookNews): Taken {
-    const { keep, checksum } = this.rule
-    if (keep !== undefined) {
-      this.bids.length = Math.min(this.bids.length, keep)
-      this.asks.length = Math.min(this.asks.length, keep)
-    }
-    this.ts = news.ts ?? Date.now()
+    const { checksum } = this.#rule
+    const bids = trim(this.#bids, this.#rule, news.bids, previousBids.rest)
+    const asks = trim(this.#asks, this.#rule, news.asks, previousAsks.rest)
+    this.#ts = news.ts ?? Date.now()
     if (checksum && news.checksum !== undefined) {
-      const sum = checksum({ bids: this.bids, asks: this.asks })
+      const sum = checksum({ bids, asks })
       if (sum !== null && sum !== news.checksum) return 'gap'
     }
-    const isCrossed =
-      this.bids.length > 0 &&
-      this.asks.length > 0 &&
-      this.bids[0][0] >= this.asks[0][0]
-    this.crossed = isCrossed ? this.crossed + 1 : 0
-    return this.crossed > CROSSED_AT_MOST ? 'gap' : 'in'
+    const isCrossed = bids[0]?.[0] >= asks[0]?.[0]
+    this.#crossed = isCrossed ? this.#crossed + 1 : 0
+    return this.#crossed > CROSSED_AT_MOST ? 'gap' : 'in'
+  }
+
+  /**
+   * The same copy again for as long as nothing changed in the part on view.
+   * A level that changes becomes a new one, so nothing changes under whoever
+   * holds a copy of the list.
+   */
+  top(levels: number): Book {
+    // A checksum is over the sizes as they came. Only then do we have to
+    // count contracts in coins here instead of once when a level comes in.
+    const units = this.#rule.checksum ? this.#units : 1
+    return {
+      bids: show(this.#bids, levels, units),
+      asks: show(this.#asks, levels, units),
+      ts: this.#ts,
+    }
   }
 }

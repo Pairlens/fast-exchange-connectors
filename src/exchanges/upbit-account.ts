@@ -18,8 +18,15 @@
  *   an order on paper is here.
  */
 
-import { compare, decimal, divide, plus, writeDecimal } from '../core/decimal'
-import { bytesOf, digest512, hex, hmacSha512 } from '../core/hmac'
+import {
+  ZERO,
+  decimal,
+  quotient,
+  plain,
+  plus,
+  writeDecimal,
+} from '../core/decimal'
+import { base64url, jwtPart, digest512, hex, signSha512 } from '../core/hmac'
 import { fitId } from '../core/own-id'
 import { MAY_NOT, coinOf, isAbout, isAboutKey, momentOf } from './upbit-shared'
 import type {
@@ -61,14 +68,11 @@ type UpbitMoney = { currency: string; balance: string; locked: string }
 
 // Signatures
 
-const forUrl = (bytes: Uint8Array): string =>
-  btoa(String.fromCharCode(...bytes))
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '')
+const header = /* @__PURE__ */ jwtPart({ alg: 'HS512', typ: 'JWT' })
 
 /** Another one each time. A page on a plain address has no `randomUUID`. */
 function nonce(): string {
+  if (crypto.randomUUID) return crypto.randomUUID()
   const bytes = crypto.getRandomValues(new Uint8Array(16))
   bytes[6] = (bytes[6] & 15) | 64
   bytes[8] = (bytes[8] & 63) | 128
@@ -79,26 +83,29 @@ function nonce(): string {
 }
 
 /** The way an address would say it, also what is sent as JSON. */
-const asQuery = (body: string): string =>
-  Object.entries(JSON.parse(body))
-    .map(([name, value]) => `${name}=${value}`)
-    .join('&')
+function asQuery(text: string): string {
+  const body = JSON.parse(text)
+  let query = ''
+  for (const name of Object.keys(body)) {
+    if (query) query += '&'
+    query += name + '=' + body[name]
+  }
+  return query
+}
 
 function sign({ to, headers, body }: Ask<unknown>, key: Key): Signature {
   const said = body ? asQuery(body) : decodeURIComponent(to.split('?')[1] ?? '')
-  const token = [
-    { alg: 'HS512', typ: 'JWT' },
-    {
+  const token =
+    header +
+    '.' +
+    jwtPart({
       access_key: key.apiKey,
       nonce: nonce(),
       ...(said
         ? { query_hash: hex(digest512(said)), query_hash_alg: 'SHA512' }
         : {}),
-    },
-  ]
-    .map((part) => forUrl(bytesOf(JSON.stringify(part))))
-    .join('.')
-  const seal = forUrl(hmacSha512(bytesOf(key.secret), bytesOf(token)))
+    })
+  const seal = base64url(signSha512(key, token))
   return {
     to,
     body,
@@ -121,20 +128,15 @@ const send = <T>(
   about: Record<string, string | undefined>,
   read: (answer: any) => T,
 ): Ask<T> => ({
-  ...own(to, read),
+  to: `/v1${to}`,
+  read,
+  signed: true,
   method: 'POST',
   body: JSON.stringify(about),
   urgent: true,
 })
 
 // Reading
-
-/** Zeros at the end mean nothing: 2.0 is 2. */
-const plain = (text: string): string => writeDecimal(decimal(text))
-const sum = (all: Array<string>): string =>
-  writeDecimal(all.map(decimal).reduce(plus, decimal(0)))
-const isAbove0 = (text: string): boolean =>
-  compare(decimal(text), decimal(0)) > 0
 
 /** How many places the price of an order that filled in parts gets. */
 const PLACES = 12
@@ -144,50 +146,47 @@ const STATES: Record<string, OrderState> = {
   cancel: 'cancelled',
 }
 
-/** Its size is known once it is over, and what is left of the money is nothing. */
-function forMoney(
-  state: OrderState,
-  filled: string,
-): Pick<OrderNews, 'size' | 'state'> {
-  if (state === 'open') return { size: undefined, state }
-  return { size: filled, state: isAbove0(filled) ? 'filled' : state }
-}
-
 function order(raw: UpbitOrder): OrderNews {
   const { ord_type: kind, trades = [], price, volume } = raw
   // Our own market orders go as these too.
   const isMarket = kind !== 'limit' || raw.time_in_force === 'ioc'
-  const isMoney = kind !== 'limit' && raw.side === 'bid'
-  const filled = plain(raw.executed_volume)
-  const traded = sum(trades.map((each) => each.volume))
+  const buy = raw.side === 'bid'
+  const isMoney = kind !== 'limit' && buy
+  const count = decimal(raw.executed_volume)
+  const filled = writeDecimal(count)
   const state = STATES[raw.state] ?? 'open'
   const createdAt = momentOf(raw.created_at)
+  let updatedAt = createdAt
+  let traded = ZERO
+  for (const trade of trades) {
+    updatedAt = Math.max(updatedAt, momentOf(trade.created_at))
+    traded = plus(traded, decimal(trade.volume))
+  }
+  let averagePrice: string | undefined
+  if (traded.digits > 0n) {
+    let paid = ZERO
+    for (const trade of trades) paid = plus(paid, decimal(trade.funds))
+    averagePrice = quotient(paid, traded, PLACES)
+  }
   return {
     id: raw.uuid,
     marketId: raw.market,
     ownId: raw.identifier ?? undefined,
-    side: raw.side === 'bid' ? 'buy' : 'sell',
+    side: buy ? 'buy' : 'sell',
     type: isMarket ? 'market' : 'limit',
     price: isMarket || !price ? null : plain(price),
     filled,
-    ...(isMoney
-      ? forMoney(state, filled)
-      : { size: plain(volume ?? '0'), state }),
-    averagePrice: isAbove0(traded)
-      ? writeDecimal(
-          divide(
-            decimal(sum(trades.map(({ funds }) => funds))),
-            decimal(traded),
-            PLACES,
-          ),
-        )
-      : undefined,
+    // A buy in money has no size in coins until it is over.
+    size: isMoney
+      ? state === 'open'
+        ? undefined
+        : filled
+      : plain(volume ?? '0'),
+    state: isMoney && state !== 'open' && count.digits > 0n ? 'filled' : state,
+    averagePrice,
     quoteFee: plain(raw.paid_fee),
     createdAt,
-    updatedAt: Math.max(
-      createdAt,
-      ...trades.map((each) => momentOf(each.created_at)),
-    ),
+    updatedAt,
   }
 }
 
@@ -196,7 +195,9 @@ function order(raw: UpbitOrder): OrderNews {
 const ORDER = '/order'
 
 const one = (which: string): Ask<OrderNews | null> => ({
-  ...own(`${ORDER}?${which}`, order),
+  to: `/v1${ORDER}?${which}`,
+  read: order,
+  signed: true,
   orElse: (said) => (isAbout(said, '404') ? { answer: null } : null),
 })
 
@@ -212,9 +213,8 @@ const withTrades = (list: Ask<Array<UpbitOrder>>): Asks<Array<OrderNews>> => ({
       .slice(0, LOOKED_AT)
       .map(({ uuid }) => one(`uuid=${uuid}`)),
   read: ([all, ...traded]: [Array<UpbitOrder>, ...Array<OrderNews | null>]) => {
-    const found = new Map(
-      traded.flatMap((each) => each ?? []).map((each) => [each.id, each]),
-    )
+    const found = new Map<string, OrderNews>()
+    for (const each of traded) if (each) found.set(each.id, each)
     return all.map((each) => found.get(each.uuid) ?? order(each))
   },
 })
@@ -231,25 +231,26 @@ const isMadeUp = ({
 }: Pick<OrderShape, 'side' | 'type' | 'isMoney'>): boolean =>
   type === 'market' && side === 'buy' && !isMoney
 
-const kindOf = (out: OrderOut): Record<string, string> => {
-  if (isMadeUp(out)) return { ord_type: 'limit', time_in_force: 'ioc' }
-  if (out.type === 'limit') {
-    return {
-      ord_type: 'limit',
-      ...(out.postOnly ? { time_in_force: 'post_only' } : {}),
-    }
+function describe(
+  out: OrderOut,
+  identifier?: string,
+): Record<string, string | undefined> {
+  const ioc = isMadeUp(out)
+  const limit = out.type === 'limit'
+  return {
+    market: out.market.id,
+    side: out.side === 'buy' ? 'bid' : 'ask',
+    volume: out.isMoney ? undefined : out.size,
+    price: out.isMoney ? out.size : (out.price ?? undefined),
+    ord_type: ioc || limit ? 'limit' : out.isMoney ? 'price' : 'market',
+    time_in_force: ioc
+      ? 'ioc'
+      : limit && out.postOnly
+        ? 'post_only'
+        : undefined,
+    identifier,
   }
-  return { ord_type: out.isMoney ? 'price' : 'market' }
 }
-
-const describe = (out: OrderOut): Record<string, string | undefined> => ({
-  market: out.market.id,
-  side: out.side === 'buy' ? 'bid' : 'ask',
-  ...(out.isMoney
-    ? { price: out.size }
-    : { volume: out.size, price: out.price ?? undefined }),
-  ...kindOf(out),
-})
 
 const TRY = '/orders/test'
 /** As far as anybody would want. */
@@ -287,21 +288,26 @@ export const upbitAccount: AccountFile<ApiKey, never> = {
   takesMoney: ({ side, type }) => type === 'market' && side === 'buy',
 
   place: (out) =>
-    send(
-      '/orders',
-      { ...describe(out), identifier: out.id },
-      ({ uuid }: UpbitOrder): Placed => ({ id: uuid }),
-    ),
+    send('/orders', describe(out, out.id), ({ uuid }: UpbitOrder): Placed => ({
+      id: uuid,
+    })),
   tryOut: (out) => send(TRY, describe(out), () => {}),
   cancel: (_, id) => [
-    { ...own(`${ORDER}?uuid=${id}`, () => {}), method: 'DELETE', urgent: true },
+    {
+      to: `/v1${ORDER}?uuid=${id}`,
+      read: () => {},
+      signed: true,
+      method: 'DELETE',
+      urgent: true,
+    },
   ],
   order: (_, which) => [
     one('id' in which ? `uuid=${which.id}` : `identifier=${which.ownId}`),
   ],
   openOrders: () =>
     withTrades({
-      ...own('', (pages: Array<Array<UpbitOrder>>) => pages.flat()),
+      signed: true,
+      read: (pages: Array<Array<UpbitOrder>>) => pages.flat(),
       to: openOrders(1),
       next: (all: Array<UpbitOrder>, from) =>
         all.length < PAGE
@@ -316,13 +322,19 @@ export const upbitAccount: AccountFile<ApiKey, never> = {
 
   balances: () => ({
     asks: [own('/accounts', (all) => all)],
-    read: ([all]: [Array<UpbitMoney>]) =>
-      all
-        .map(({ currency, balance, locked }) => ({
-          currency: coinOf(currency),
-          total: sum([balance, locked]),
-          available: plain(balance),
-        }))
-        .filter(({ total }) => isAbove0(total)),
+    read: ([all]: [Array<UpbitMoney>]) => {
+      const amounts = []
+      for (const { currency, balance, locked } of all) {
+        const available = decimal(balance)
+        const total = plus(available, decimal(locked))
+        if (total.digits > 0n)
+          amounts.push({
+            currency: coinOf(currency),
+            total: writeDecimal(total),
+            available: writeDecimal(available),
+          })
+      }
+      return amounts
+    },
   }),
 }

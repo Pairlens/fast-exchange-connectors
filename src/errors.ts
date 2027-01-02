@@ -82,12 +82,21 @@ export const asExchangeError = (
         cause: error ?? undefined,
       })
 
+type FinalError = ExchangeError & {
+  readonly kind: Exclude<ErrorKind, 'busy' | 'network' | 'unreadable'>
+}
+
+/** Whether the same question is sure to fail again. */
+export function isFinal(error: unknown): error is FinalError {
+  return (
+    isExchangeError(error) &&
+    error.kind !== 'busy' &&
+    error.kind !== 'network' &&
+    error.kind !== 'unreadable'
+  )
+}
+
 /** Whether the same question may get an answer later. */
 export function isTemporary(error: unknown): boolean {
-  if (!isExchangeError(error)) return true
-  return (
-    error.kind === 'busy' ||
-    error.kind === 'network' ||
-    error.kind === 'unreadable'
-  )
+  return !isFinal(error)
 }

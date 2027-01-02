@@ -101,6 +101,29 @@ describe('Binance', () => {
     for (const url of net.asked) expect(url).toContain('symbolStatus=')
   })
 
+  it('uses the first matching minimum and keeps defaults for absent filters', async () => {
+    const [listed] = reads.markets.symbols
+    const filters = [
+      { filterType: 'MIN_NOTIONAL', minNotional: '2.2300' },
+      ...listed.filters,
+    ]
+    const { exchange } = start(
+      binance,
+      new FakeNet()
+        .answer('symbolStatus=TRADING', {
+          symbols: [
+            { ...listed, filters },
+            { ...listed, symbol: 'BTCUSDC', quoteAsset: 'USDC', filters: [] },
+          ],
+        })
+        .answer('symbolStatus=HALT', reads.halted),
+    )
+    const [both, neither] = await exchange.markets()
+    expect(both.size.minWorth).toBe('2.23')
+    expect(neither.price).toEqual({ step: '1' })
+    expect(neither.size).toEqual({ step: '1', min: '0', max: '0' })
+  })
+
   it('has every price at once, and one', async () => {
     const { exchange } = spot()
     const btc = (await exchange.tickers()).get('BTCUSDT')
@@ -403,4 +426,19 @@ describe.each([
       expect(net.asked.filter((url) => url.includes('1000'))).toHaveLength(1)
     },
   )
+})
+
+it('keeps both Futures price streams and REST on the chosen network', () => {
+  for (const paper of [true, false]) {
+    const where = { paper, region: null, broker: null }
+    const base = paper ? 'demo-fstream.binance.com' : 'fstream.binance.com'
+    expect(binanceFutures.rest(where)).toBe(
+      paper ? 'https://demo-fapi.binance.com' : 'https://fapi.binance.com',
+    )
+    for (const channel of ['market', 'public']) {
+      expect(binanceFutures.sockets[channel].url(where)).toBe(
+        `wss://${base}/${channel}/stream`,
+      )
+    }
+  }
 })

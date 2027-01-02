@@ -137,6 +137,59 @@ describe('an account of one of two kinds', () => {
     stop()
   })
 
+  it('stops forwarding requests after an opened account was closed', async () => {
+    const { net, connect } = start()
+    net.answer('/kind', { is: true })
+    const account = connect()
+    await account.balances()
+    account.close()
+    const sent = net.asked.length
+    await expect(account.balances()).rejects.toThrow('closed')
+    expect(await account.placeOrder(order())).toMatchObject({
+      state: 'refused',
+      error: { kind: 'closed' },
+    })
+    expect(net.asked).toHaveLength(sent)
+  })
+
+  it('ends pending watches when closed during the first lookup', async () => {
+    const { net, connect, asked } = start()
+    const kind = Promise.withResolvers<{ is: boolean }>()
+    net.answer('/kind', () => kind.promise)
+    const account = connect()
+    const states: Array<StreamState['is']> = []
+    account.watchBalances(
+      () => {},
+      (state) => states.push(state.is),
+    )
+    await until(() => asked('/kind') > 0)
+    account.close()
+    kind.resolve({ is: true })
+    await wait(10)
+    expect(asked('/second')).toBe(0)
+    expect(states).toEqual(['starting'])
+  })
+
+  it('cannot start another watch on an account closed after opening', async () => {
+    const { net, connect, asked } = start()
+    net.answer('/kind', { is: true })
+    const account = connect()
+    await account.balances()
+    account.close()
+    const states: Array<StreamState> = []
+    const stop = account.watchOrders(
+      () => {},
+      (state) => states.push(state),
+    )
+    await wait(10)
+    stop()
+    expect(states.at(-1)).toMatchObject({
+      is: 'refused',
+      error: { kind: 'closed' },
+    })
+    expect(asked('/kind')).toBe(1)
+  })
+
   it('answers nothing after it was closed', async () => {
     const { net, connect } = start()
     net.answer('/kind', { is: true })
@@ -296,6 +349,21 @@ describe('a key that somebody has to be asked for', () => {
     net.answer('/place', { id: '5' })
     return { net, account: open!.connect({ key }) }
   }
+
+  it('can close from the key provider before a watch has started', async () => {
+    const { account, net } = later(async () => {
+      account.close()
+      return { word: 'late' }
+    })
+    const states: Array<StreamState> = []
+    account.watchBalances(
+      () => {},
+      (state) => states.push(state),
+    )
+    await wait(1)
+    expect(states).toEqual([])
+    expect(net.asked).toHaveLength(0)
+  })
 
   it('is asked for once, before the first thing somebody wants', async () => {
     let times = 0

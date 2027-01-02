@@ -57,9 +57,16 @@ function inBrowser(): boolean {
   )
 }
 
+/** The part of the network a page that only makes requests needs. */
+export type RequestNetwork = Pick<Network, 'fetch' | 'isWebPage'>
+const request: Network['fetch'] = (url, init) => globalThis.fetch(url, init)
+const isWebPage = inBrowser()
+export const webRequests: RequestNetwork = { fetch: request, isWebPage }
+
 /** What a browser, Bun, Deno or Node 22 and later have built in. */
 export const webNetwork: Network = {
-  fetch: (url, init) => globalThis.fetch(url, init),
+  fetch: request,
+  isWebPage,
   connect: (url, events) =>
     new Promise((resolve, reject) => {
       const socket = new WebSocket(url)
@@ -96,5 +103,4 @@ export const webNetwork: Network = {
       socket.onerror = (event) => events.onError?.(event)
     }),
   wake: wakeMonitor,
-  isWebPage: inBrowser(),
 }

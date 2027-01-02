@@ -25,8 +25,11 @@
  *   of its own.
  */
 
-import { withAccount } from '../core/connect'
+import { spot, level, candle } from '../core/rows'
+import { orderIndex } from '../core/names'
+import { withLeverage } from '../core/connect'
 import {
+  PERPS,
   accountNews,
   companyOf,
   isAccountTopic,
@@ -44,7 +47,7 @@ import type {
   News,
   SocketRule,
 } from '../format'
-import type { Candle, Level, Market, Ticker, Trade } from '../types'
+import type { Market, Ticker, Trade } from '../types'
 
 type OkxMarket = {
   instId: string
@@ -110,6 +113,8 @@ type OkxFrame = {
 
 const HOUR_MS = 3_600_000
 
+const asIs = <T>(data: T): T => data
+
 const get = <T>(
   path: string,
   weight: number,
@@ -118,17 +123,6 @@ const get = <T>(
   to: `/api/v5${path}`,
   weight,
   read: ({ data }) => read(data),
-})
-
-const level = ([price, size]: OkxLevel): Level => [Number(price), Number(size)]
-
-const candle = (raw: Array<string>): Candle => ({
-  ts: Number(raw[0]),
-  open: Number(raw[1]),
-  high: Number(raw[2]),
-  low: Number(raw[3]),
-  close: Number(raw[4]),
-  volume: Number(raw[5]),
 })
 
 const trade = (raw: OkxTrade): Trade => ({
@@ -161,33 +155,39 @@ function ticker(raw: OkxTicker): Partial<Ticker> {
 /** How the family of an X-Perp ends: BTC-USD_UM_XPERP. */
 const X_PERP = '_UM_XPERP'
 
-function market(raw: OkxMarket): Array<Market> {
-  const isSpot = raw.instType === 'SPOT'
-  // Inverse futures are settled in the coin itself, and sizes are in dollars.
-  if (!isSpot && raw.ctType !== 'linear') return []
-  // The other futures end in weeks or months.
-  if (raw.instType === 'FUTURES' && !raw.instFamily.endsWith(X_PERP)) return []
-  const [base, quote] = isSpot
-    ? [raw.baseCcy, raw.quoteCcy]
-    : raw.instFamily.replace(X_PERP, '').split('-')
-  return [
-    {
+function markets(rows: Array<OkxMarket>): Array<Market> {
+  const found: Array<Market> = []
+  for (const raw of rows) {
+    const isSpot = raw.instType === 'SPOT'
+    // Inverse futures are settled in the coin itself, and sizes are in dollars.
+    if (!isSpot && raw.ctType !== 'linear') continue
+    // The other futures end in weeks or months.
+    if (raw.instType === 'FUTURES' && !raw.instFamily.endsWith(X_PERP)) continue
+    let base = raw.baseCcy
+    let quote = raw.quoteCcy
+    if (!isSpot) [base, quote] = raw.instFamily.replace(X_PERP, '').split('-')
+    const market: Market = {
       id: raw.instId,
       kind: isSpot ? 'spot' : 'perp',
       base,
       quote,
-      ...(isSpot ? {} : { settle: raw.settleCcy }),
       open: raw.state === 'live',
       price: { step: raw.tickSz },
       size: { step: raw.lotSz, min: raw.minSz, max: raw.maxLmtSz },
       contractSize: isSpot ? 1 : Number(raw.ctVal) * Number(raw.ctMult),
-      ...(isSpot ? {} : { maxLeverage: Number(raw.lever) }),
-    },
-  ]
+    }
+    if (!isSpot) {
+      market.settle = raw.settleCcy
+      market.maxLeverage = Number(raw.lever)
+    }
+    found.push(market)
+  }
+  return found
 }
 
-const wholeBook = (raw: OkxBook) => ({
-  whole: true,
+const readBook = (raw: OkxBook, whole = true) => ({
+  whole,
+  after: whole ? undefined : raw.prevSeqId,
   bids: raw.bids.map(level),
   asks: raw.asks.map(level),
   seq: raw.seqId,
@@ -199,7 +199,6 @@ function news({ arg, action, data = [] }: OkxFrame): Array<News> {
   if (!arg) return []
   const { channel, instId } = arg
   const on = `${channel}:${instId}`
-  if (channel.startsWith('candle')) return [{ on, candles: data.map(candle) }]
   switch (channel) {
     case 'tickers':
       return data.map((raw) => ({ on, ticker: ticker(raw) }))
@@ -208,13 +207,12 @@ function news({ arg, action, data = [] }: OkxFrame): Array<News> {
     case 'books':
       return data.map((raw: OkxBook) => ({
         on,
-        book:
-          action === 'snapshot'
-            ? wholeBook(raw)
-            : { ...wholeBook(raw), whole: false, after: raw.prevSeqId },
+        book: readBook(raw, action === 'snapshot'),
       }))
     default:
-      return []
+      return channel.startsWith('candle')
+        ? [{ on, candles: data.map(candle) }]
+        : []
   }
 }
 
@@ -230,7 +228,8 @@ type Mine = {
 
 const socket = (path: string, mine?: Mine): SocketRule => ({
   url: (where) => {
-    const suffix = { eea: 'eea', us: 'us', global: '' }[companyOf(where)]
+    const company = companyOf(where)
+    const suffix = company === 'global' ? '' : company
     return `wss://ws${suffix}${where.paper ? 'pap' : ''}.okx.com/ws/v5/${path}`
   },
   // It hangs up after 30 seconds without a word from either side.
@@ -291,29 +290,32 @@ type Named = { channel: string; instId?: string }
 const nameOf = ({ channel, instId }: Named): string =>
   isAccountTopic(channel) ? channel : `${channel}:${instId}`
 
-const topic = (channel: string, instId: string, on = 'public') => ({
-  topics: [
-    { name: `${channel}:${instId}`, ask: { channel, instId }, socket: on },
-  ],
-})
-
-const PERPS = ['SWAP', 'FUTURES']
-const typesOf = (kinds: Array<string>) => [
-  ...(kinds.includes('spot') ? ['SPOT'] : []),
-  ...(kinds.includes('perp') ? PERPS : []),
+const topics = (channel: string, instId: string, socket = 'public') => [
+  { name: `${channel}:${instId}`, ask: { channel, instId }, socket },
 ]
+
+const typesOf = (kinds: Array<string>) => {
+  const others = kinds.includes('perp') ? PERPS : []
+  return kinds.includes('spot') ? ['SPOT', ...others] : others
+}
 
 /** A list that comes in one part for each type. */
 const lists = (path: string, weight: number, types: Array<string>) =>
-  types.map((type) => get(`${path}?instType=${type}`, weight, (data) => data))
+  types.map((type) => get(`${path}?instType=${type}`, weight, asIs))
 
-/** One thing out of several lists, by the name of the market it is about. */
-const valuesOf = (rows: Array<any>, field: string) =>
-  new Map<string, number | null>(
-    rows
-      .filter((row) => row[field] !== undefined)
-      .map((row) => [row.instId, number(row[field])]),
-  )
+/** Mark prices accompany both lists. Read the other field in the same pass. */
+function valuesOf(lists: Array<Array<any>>, field: 'oi' | 'idxPx') {
+  const mark = new Map<string, number | null>()
+  const other = new Map<string, number | null>()
+  for (const rows of lists) {
+    for (const row of rows) {
+      const { instId, markPx } = row
+      if (markPx !== undefined) mark.set(instId, number(markPx))
+      if (row[field] !== undefined) other.set(instId, number(row[field]))
+    }
+  }
+  return [mark, other]
+}
 
 /** An index is named after the pair, without what kind of future it is for. */
 const indexOf = (instId: string): string => instId.replace(/-SWAP$|_UM.*$/, '')
@@ -337,6 +339,11 @@ const TIMEFRAMES: ExchangeFile['timeframes'] = {
 
 const DEMO = { 'x-simulated-trading': '1' }
 
+const lastPrice = ({ id }: Market) =>
+  get(`/market/ticker?instId=${id}`, 2, ([raw]) => ticker(raw))
+const lastTrades = ({ id }: Market) =>
+  get(`/market/trades?instId=${id}&limit=100`, 1, (data) => data.map(trade))
+
 /** Its prices alone, for an app that places no orders. */
 export const okxPrices: PriceFile = {
   id: 'okx',
@@ -358,45 +365,30 @@ export const okxPrices: PriceFile = {
 
   markets: (kinds) =>
     typesOf(kinds).map((type) =>
-      get(`/public/instruments?instType=${type}`, 2, (data) =>
-        data.flatMap(market),
-      ),
+      get(`/public/instruments?instType=${type}`, 2, markets),
     ),
   // A contract may be any number of coins, so only spot is sure.
   guess: (base, quote, settle) =>
-    settle
-      ? null
-      : {
-          id: `${base}-${quote}`,
-          kind: 'spot',
-          base,
-          quote,
-          open: true,
-          price: {},
-          size: { step: '1' },
-          contractSize: 1,
-        },
+    settle ? null : spot(`${base}-${quote}`, base, quote),
 
   timeframes: TIMEFRAMES,
   candlesPerAsk: 300,
   writesQuiet: true,
-  candles: ({ id }, every, { limit, before }) =>
-    before === null
-      ? get(
-          `/market/candles?instId=${id}&bar=${TIMEFRAMES[every]}&limit=${limit}`,
-          1,
-          (data) => data.map(candle),
-        )
-      : get(
-          `/market/history-candles?instId=${id}&bar=${TIMEFRAMES[every]}&limit=${limit}&after=${before}`,
-          2,
-          (data) => data.map(candle),
-        ),
-  watchCandles: ({ id }, every) =>
-    topic(`candle${TIMEFRAMES[every]}`, id, 'business'),
+  candles: ({ id }, every, { limit, before }) => {
+    const latest = before === null
+    const path = latest ? 'candles' : 'history-candles'
+    const after = latest ? '' : `&after=${before}`
+    return get(
+      `/market/${path}?instId=${id}&bar=${TIMEFRAMES[every]}&limit=${limit}${after}`,
+      latest ? 1 : 2,
+      (data) => data.map(candle),
+    )
+  },
+  watchCandles: ({ id }, every) => ({
+    topics: topics(`candle${TIMEFRAMES[every]}`, id, 'business'),
+  }),
 
-  ticker: ({ id }) =>
-    get(`/market/ticker?instId=${id}`, 2, ([raw]) => ticker(raw)),
+  ticker: lastPrice,
   tickers: (kinds) => ({
     asks: [
       ...lists('/market/tickers', 2, typesOf(kinds)),
@@ -408,50 +400,45 @@ export const okxPrices: PriceFile = {
         : []),
     ],
     read: (answers: Array<Array<any>>) => {
-      const rows = answers.flat()
-      const open = valuesOf(rows, 'oi')
-      const mark = valuesOf(rows, 'markPx')
-      return rows
-        .filter(({ last }) => last !== undefined)
-        .map((raw: OkxTicker) => ({
-          id: raw.instId,
-          ticker: {
-            ...ticker(raw),
-            mark: mark.get(raw.instId) ?? null,
-            openInterest: open.get(raw.instId) ?? null,
-          },
-        }))
+      const [mark, open] = valuesOf(answers, 'oi')
+      const found = []
+      for (const rows of answers) {
+        for (const raw of rows) {
+          if (raw.last === undefined) continue
+          const price = ticker(raw)
+          price.mark = mark.get(raw.instId) ?? null
+          price.openInterest = open.get(raw.instId) ?? null
+          found.push({ id: raw.instId, ticker: price })
+        }
+      }
+      return found
     },
   }),
-  watchTicker: ({ id }) => ({
-    ...topic('tickers', id),
-    first: get(`/market/ticker?instId=${id}`, 2, ([raw]) => ticker(raw)),
+  watchTicker: (market) => ({
+    topics: topics('tickers', market.id),
+    first: lastPrice(market),
   }),
 
-  trades: ({ id }) =>
-    get(`/market/trades?instId=${id}&limit=100`, 1, (data) => data.map(trade)),
-  watchTrades: ({ id }) => ({
-    ...topic('trades', id),
-    first: get(`/market/trades?instId=${id}&limit=100`, 1, (data) =>
-      data.map(trade),
-    ),
+  trades: lastTrades,
+  watchTrades: (market) => ({
+    topics: topics('trades', market.id),
+    first: lastTrades(market),
   }),
 
   book: ({ id }) =>
-    get(`/market/books?instId=${id}&sz=400`, 1, ([raw]) => wholeBook(raw)),
-  watchBook: ({ id }) => ({ ...topic('books', id), keep: 400 }),
+    get(`/market/books?instId=${id}&sz=400`, 1, ([raw]) => readBook(raw)),
+  watchBook: ({ id }) => ({ topics: topics('books', id), keep: 400 }),
 
   fundingRates: () => ({
     asks: [
-      get('/public/funding-rate?instId=ANY', 2, (data) => data),
+      get('/public/funding-rate?instId=ANY', 2, asIs),
       ...lists('/public/mark-price', 4, PERPS),
       ...['USDT', 'USD'].map((quote) =>
-        get(`/market/index-tickers?quoteCcy=${quote}`, 2, (data) => data),
+        get(`/market/index-tickers?quoteCcy=${quote}`, 2, asIs),
       ),
     ],
     read: ([rates, ...others]: Array<Array<any>>) => {
-      const mark = valuesOf(others.flat(), 'markPx')
-      const index = valuesOf(others.flat(), 'idxPx')
+      const [mark, index] = valuesOf(others, 'idxPx')
       return rates.map((raw: OkxFunding) => {
         const { instId, fundingTime, nextFundingTime } = raw
         return {
@@ -507,10 +494,14 @@ export const okxPrices: PriceFile = {
 const mine: Mine = { signIn, hears: accountNews }
 
 export const okx: ExchangeFile<ApiKey | 'passphrase', 'code'> =
-  /* @__PURE__ */ withAccount(okxPrices, () => ({
-    account: okxAccount,
-    sockets: {
-      business: socket('business', mine),
-      private: socket('private', mine),
-    },
-  }))
+  /* @__PURE__ */ withLeverage(
+    okxPrices,
+    () => ({
+      account: okxAccount,
+      sockets: {
+        business: socket('business', mine),
+        private: socket('private', mine),
+      },
+    }),
+    { numbers: orderIndex },
+  )

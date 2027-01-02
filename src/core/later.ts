@@ -9,115 +9,102 @@
  */
 
 import { isExchangeError } from '../errors'
-import { orComplain, starting, turnOf } from './hears'
-import { keepAsking } from './watch'
-import type { ExchangeError } from '../errors'
+import { orComplain, starting } from './hears'
+import { watchWhen } from './watch'
+import type { Host } from './connect'
 import type { Account } from './account'
 import type { Stop } from './exchange'
 import type { Hear, HearState } from './watch'
 
-export type LaterOptions = {
-  mode: Account['mode']
-  /** Asks, and opens it. */
-  open: () => Promise<Account>
-  /** What is said to whoever comes after `close`. */
-  closed: () => ExchangeError
-  /** For something that went wrong and is no answer of the exchange. */
-  odd: (cause: unknown) => ExchangeError
-  onError?: (error: ExchangeError) => void
-  onClose: () => void
-}
-
-export function createLater(options: LaterOptions): Account {
-  let found: Account | null = null
-  let asking: Promise<Account> | null = null
+export function createLater(
+  { file, trouble, onError }: Host,
+  mode: Account['mode'],
+  onClose: () => void,
+  open: () => Promise<Account>,
+): Account {
+  const closedError = () => trouble('closed', 'This account was closed')
+  let found: Account | undefined
+  let asking: Promise<Account> | undefined
   let closed = false
+  let pending: Set<Stop> | undefined
 
   /** Asked once, and again only when nobody could say. */
   const account = (): Promise<Account> => {
-    if (closed) return Promise.reject(options.closed())
+    if (closed) return Promise.reject(closedError())
     if (found) return Promise.resolve(found)
-    asking ??= options
-      .open()
+    return (asking ??= open()
       .then((opened) => {
         if (closed) {
           opened.close()
-          throw options.closed()
+          throw closedError()
         }
         found = opened
         return opened
       })
-      .finally(() => (asking = null))
-    return asking
+      .finally(() => (asking = undefined)))
   }
 
-  const orRefused = async <T>(
-    ask: (of: Account) => Promise<T>,
-  ): Promise<T | { state: 'refused'; error: ExchangeError }> => {
-    let of: Account
-    try {
-      of = await account()
-    } catch (error) {
-      return {
-        state: 'refused',
-        error: isExchangeError(error) ? error : options.odd(error),
-      }
+  /**
+   * Once opened, use the account directly. The initial request still
+   * shares the one promise with anybody else who asks in the meantime.
+   */
+  const call =
+    <A extends unknown[], T>(
+      method: (of: Account) => (...args: A) => Promise<T>,
+      failed?: (error: unknown) => T,
+    ) =>
+    async (...args: A): Promise<T> => {
+      if (found && !closed) return method(found).apply(found, args)
+      return account().then((of) => method(of).apply(of, args), failed)
     }
-    return ask(of)
-  }
 
-  const watch = <T>(
-    listen: (of: Account) => (hear: Hear<T>, onState?: HearState) => Stop,
-    hear: Hear<T>,
-    onState?: HearState,
-  ): Stop => {
-    if (found) return listen(found)(hear, onState)
-    const say = starting(orComplain(onState, options.onError))
-    let isOver = false
-    queueMicrotask(() => {
-      if (!isOver) say({ is: 'starting' })
-    })
-    let stop = keepAsking(account, {
-      got: (of) => {
-        stop = listen(of)(hear, say)
-      },
-      failed: (error, retryInMs) =>
-        say(
-          turnOf(
-            isExchangeError(error) ? error : options.odd(error),
-            retryInMs,
-          ),
-        ),
-    })
-    return () => {
-      isOver = true
-      stop()
+  // An order cannot have left if opening the account failed.
+  const asError = (error: unknown) =>
+    isExchangeError(error)
+      ? error
+      : trouble('refused', file.name + ' was not asked', { cause: error })
+  const refused = (error: unknown) => ({
+    state: 'refused' as const,
+    error: asError(error),
+  })
+
+  const watch =
+    <T>(
+      listen: (of: Account) => (hear: Hear<T>, onState?: HearState) => Stop,
+    ) =>
+    (hear: Hear<T>, onState?: HearState): Stop => {
+      if (found) return listen(found)(hear, onState)
+      const say = starting(orComplain(onState, onError))
+      return watchWhen(
+        account,
+        (of) => listen(of)(hear, say),
+        say,
+        asError,
+        (pending ??= new Set()),
+      )
     }
-  }
 
   return {
-    mode: options.mode,
-    check: async () => (await account()).check(),
-    placeOrder: (order) => orRefused((of) => of.placeOrder(order)),
-    checkOrder: async (order) => (await account()).checkOrder(order),
-    cancelOrder: (market, which) =>
-      orRefused((of) => of.cancelOrder(market, which)),
-    order: async (...args) => (await account()).order(...args),
-    openOrders: async () => (await account()).openOrders(),
-    pastOrders: async (market) => (await account()).pastOrders(market),
-    balances: async () => (await account()).balances(),
-    positions: async () => (await account()).positions(),
-    leverage: async (market) => (await account()).leverage(market),
-    setLeverage: async (...args) => (await account()).setLeverage(...args),
-    watchOrders: (hear, onState) =>
-      watch((of) => of.watchOrders, hear, onState),
-    watchBalances: (hear, onState) =>
-      watch((of) => of.watchBalances, hear, onState),
+    mode,
+    check: call((of) => of.check),
+    placeOrder: call((of) => of.placeOrder, refused),
+    checkOrder: call((of) => of.checkOrder),
+    cancelOrder: call((of) => of.cancelOrder, refused),
+    order: call((of) => of.order),
+    openOrders: call((of) => of.openOrders),
+    pastOrders: call((of) => of.pastOrders),
+    balances: call((of) => of.balances),
+    positions: call((of) => of.positions),
+    leverage: call((of) => of.leverage),
+    setLeverage: call((of) => of.setLeverage),
+    watchOrders: watch((of) => of.watchOrders),
+    watchBalances: watch((of) => of.watchBalances),
     close: () => {
       if (closed) return
       closed = true
+      if (pending) for (const cancel of pending) cancel()
       found?.close()
-      options.onClose()
+      onClose()
     },
   }
 }

@@ -8,6 +8,12 @@
  * hash of a record, under the hash of who it is meant for.
  */
 
+import {
+  bytesToHex as hex,
+  concatBytes as join,
+  hexToBytes,
+} from '@noble/hashes/utils.js'
+import { bytesOf as text } from './hmac'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { keccak_256 } from '@noble/hashes/sha3.js'
 
@@ -29,35 +35,18 @@ export type WalletSignature = { r: string; s: string; v: number }
 
 export const hash = (bytes: Uint8Array): Uint8Array => keccak_256(bytes)
 
-export function toHex(bytes: Uint8Array): string {
-  let text = '0x'
-  for (const byte of bytes) text += byte.toString(16).padStart(2, '0')
-  return text
-}
+export const toHex = (bytes: Uint8Array): string => '0x' + hex(bytes)
 
 export function fromHex(text: string): Uint8Array {
   const digits = text.replace(/^0x/i, '')
-  if (digits.length % 2 !== 0 || /[^0-9a-f]/i.test(digits)) {
+  try {
+    return hexToBytes(digits)
+  } catch {
     throw new Error('Not written in hex')
   }
-  const bytes = new Uint8Array(digits.length / 2)
-  for (let at = 0; at < bytes.length; at++) {
-    bytes[at] = parseInt(digits.slice(at * 2, at * 2 + 2), 16)
-  }
-  return bytes
 }
 
-export function join(...parts: Array<Uint8Array>): Uint8Array {
-  const whole = new Uint8Array(
-    parts.reduce((sum, { length }) => sum + length, 0),
-  )
-  let at = 0
-  for (const part of parts) {
-    whole.set(part, at)
-    at += part.length
-  }
-  return whole
-}
+export { join }
 
 /** A whole number in so many bytes, the big end first. */
 export function numberBytes(value: number | bigint, size: number): Uint8Array {
@@ -68,36 +57,41 @@ export function numberBytes(value: number | bigint, size: number): Uint8Array {
   )
 }
 
-const text = (value: string): Uint8Array => new TextEncoder().encode(value)
-
 /** Each in 32 bytes, whatever it is. */
+const uint = (value: bigint) => numberBytes(value, 32)
+
 const PLAIN: Record<string, (value: any) => Uint8Array> = {
   string: (value: string) => hash(text(value)),
-  uint256: (value: bigint) => numberBytes(value, 32),
-  uint8: (value: bigint) => numberBytes(value, 32),
+  uint256: uint,
+  uint8: uint,
   bytes32: (value: Uint8Array) => value,
   address: (value: string) => join(new Uint8Array(12), fromHex(value)),
 }
 
-const inside = ({ fields, values }: TypedRecord): Array<TypedRecord> =>
-  fields
-    .filter(({ type }) => !(type in PLAIN))
-    .map(({ name }) => values[name] as TypedRecord)
-
 /** What a record looks like, and after it what those inside of it look like. */
 export function typeText(record: TypedRecord): string {
-  const seen = new Map<string, string>()
+  // Only nested records need a table of type declarations.
+  let seen: Map<string, string> | undefined
   const spell = (each: TypedRecord): string => {
-    const fields = each.fields.map(({ type, name }) => `${type} ${name}`)
-    for (const other of inside(each)) seen.set(other.type, spell(other))
-    return `${each.type}(${fields.join(',')})`
+    let out = each.type + '('
+    let sep = ''
+    for (const { type, name } of each.fields) {
+      out += sep + type + ' ' + name
+      sep = ','
+      if (!(type in PLAIN)) {
+        const other = each.values[name] as TypedRecord
+        ;(seen ??= new Map()).set(other.type, spell(other))
+      }
+    }
+    return out + ')'
   }
   const own = spell(record)
+  if (!seen) return own
   return (
     own +
     [...seen.keys()]
       .sort()
-      .map((type) => seen.get(type))
+      .map((type) => seen!.get(type))
       .join('')
   )
 }
@@ -116,20 +110,24 @@ export function recordHash(record: TypedRecord): Uint8Array {
   )
 }
 
+// The names in each of these fixed schemas are in wire order.
+// Construct the field descriptions once and share them between signatures.
+export function fieldsOf(spec: Record<string, string>): Array<TypedField> {
+  return Object.keys(spec).map((name) => ({ name, type: spec[name] }))
+}
+
+const STANDARD = /* @__PURE__ */ fieldsOf({
+  name: 'string',
+  version: 'string',
+  chainId: 'uint256',
+})
+const CONTRACT = [...STANDARD, { name: 'verifyingContract', type: 'address' }]
+
 export function domainHash(domain: TypedDomain): Uint8Array {
-  const { verifyingContract, ...rest } = domain
   return recordHash({
     type: 'EIP712Domain',
-    fields: [
-      { name: 'name', type: 'string' },
-      { name: 'version', type: 'string' },
-      { name: 'chainId', type: 'uint256' },
-      ...(verifyingContract === undefined
-        ? []
-        : [{ name: 'verifyingContract', type: 'address' }]),
-    ],
-    values:
-      verifyingContract === undefined ? rest : { ...rest, verifyingContract },
+    fields: domain.verifyingContract === undefined ? STANDARD : CONTRACT,
+    values: domain,
   })
 }
 

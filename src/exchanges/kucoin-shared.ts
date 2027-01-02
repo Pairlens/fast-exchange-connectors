@@ -15,7 +15,8 @@
  * number is KuCoin's own.
  */
 
-import { decimal, writeDecimal } from '../core/decimal'
+import { above0, level } from '../core/rows'
+import { query } from '../core/query'
 import type {
   Ask,
   BookNews,
@@ -61,12 +62,7 @@ export const HOST = 'https://api.kucoin.com'
 
 export type Fields = Record<string, string | number | boolean | undefined>
 
-export const query = (path: string, about: Fields): string => {
-  const said = Object.entries(about)
-    .filter(([, value]) => value !== undefined)
-    .map(([name, value]) => `${name}=${encodeURIComponent(String(value))}`)
-  return said.length > 0 ? `${path}?${said.join('&')}` : path
-}
+export { query }
 
 export const get = <T>(
   path: string,
@@ -89,12 +85,9 @@ export const getNew = <T>(
 
 // Reading
 
-/** Zeros at the end mean nothing. Futures come as numbers. */
-export const plain = (value: string | number): string =>
-  writeDecimal(decimal(value))
+export { plain } from '../core/decimal'
 
-export const above0 = (value: string | number | null | undefined) =>
-  Number(value) > 0 ? Number(value) : null
+export { above0 }
 
 export const sideOf = (side: string): Side =>
   side.toLowerCase() === 'buy' ? 'buy' : 'sell'
@@ -130,8 +123,7 @@ export const price = (raw: KucoinPrice, ts?: number): Partial<Ticker> => ({
   ...(ts === undefined ? {} : { ts }),
 })
 
-const levels = (raw: Levels | null): Array<Level> =>
-  (raw ?? []).map(([at, size]) => [Number(at), Number(size)])
+const levels = (raw: Levels | null): Array<Level> => raw?.map(level) ?? []
 
 const trade = (raw: KucoinTrade): Trade => ({
   id: String(raw.tradeId),
@@ -277,7 +269,8 @@ function news(frame: KucoinFrame): Array<News> {
       if (dp === WHOLE_BOOK) {
         return [{ on: `book.${d.s}`, book: bookNews(frame) }]
       }
-      const [bid, ask] = [d.b, d.a].map((side) => above0(side[0]?.[0]))
+      const bid = above0(d.b[0]?.[0])
+      const ask = above0(d.a[0]?.[0])
       return [{ on: `best.${d.s}`, ticker: { bid, ask, ts: momentOf(d.M) } }]
     }
     case 'mark-price':
@@ -372,12 +365,13 @@ export const handedOut = (path: string): Ask<SocketAddress> => ({
 
 /** Several of one kind go into one frame, with commas between them. */
 function together(names: Array<string>): Array<string> {
-  const kinds = new Map<string, Array<string>>()
+  const kinds = new Map<string, string>()
   for (const name of names) {
-    const [kind, about] = name.split(':')
-    kinds.set(kind, [...(kinds.get(kind) ?? []), about])
+    const [kind, about = ''] = name.split(':', 2)
+    const group = kinds.get(kind)
+    kinds.set(kind, group ? `${group},${about}` : `${kind}:${about}`)
   }
-  return [...kinds].map(([kind, about]) => `${kind}:${about.join(',')}`)
+  return [...kinds.values()]
 }
 
 const spellOlder = (type: 'subscribe' | 'unsubscribe') => (all: Array<any>) =>
@@ -434,32 +428,20 @@ export const olderCandle = (raw: OlderCandle): Candle => ({
 
 // No
 
-const KINDS: Array<[kind: ErrorKind, codes: Array<number>]> = [
-  ['key', [400001, 400002, 400003, 400004, 400005, 400006, 400007, 400008]],
+const KIND_OF = new Map<string, ErrorKind>()
+for (const [kind, codes] of [
+  ['key', '400001 400002 400003 400004 400005 400006 400007 400008'],
   [
     'region',
-    [
-      40010, 126021, 126037, 126045, 126046, 130100, 130101, 130117, 130133,
-      140106, 140136, 400301, 400302, 400500,
-    ],
+    '40010 126021 126037 126045 126046 130100 130101 130117 130133 140106 140136 400301 400302 400500',
   ],
-  [
-    'unlisted',
-    [116054, 116190, 126004, 138004, 140100, 148000, 333003, 900001],
-  ],
-  ['gone', [100004, 110179, 116052, 116101, 116102, 126043]],
-  ['busy', [1015, 110188, 111209, 111235, 429000, 429001, 429002]],
+  ['unlisted', '116054 116190 126004 138004 140100 148000 333003 900001'],
+  ['gone', '100004 110179 116052 116101 116102 126043'],
+  ['busy', '1015 110188 111209 111235 429000 429001 429002'],
   // Of its own: it may have done it all the same.
-  [
-    'network',
-    [109990, 111201, 111202, 116204, 230005, 408000, 500000, 503000, 504000],
-  ],
-]
-const KIND_OF = new Map<string, ErrorKind>(
-  KINDS.flatMap(([kind, codes]) =>
-    codes.map((code) => [String(code), kind] as const),
-  ),
-)
+  ['network', '109990 111201 111202 116204 230005 408000 500000 503000 504000'],
+] as const)
+  for (const code of codes.split(' ')) KIND_OF.set(code, kind)
 const CLOCK = '400002'
 /** Said of anything that is wrong with a request, so its words count. */
 const WRONG = '400100'
@@ -475,16 +457,25 @@ const BREAK_MS = 5_000
 export const HEDGE_MODE =
   'This account is in hedge mode, and only one-way mode works here. It is a setting on KuCoin'
 
+function errorCode(reply: any): string | undefined {
+  if (!reply?.code) return
+  const code = String(reply.code)
+  if (code !== '200000') return code
+}
+
 /** `more` is what its codes mean in one of the two only. */
 export const refusal =
   (more: Partial<Record<string, ErrorKind>> = {}) =>
   (status: number, answer: any): Refusal | null => {
     // Of several things it can do at once it says how each went, and we only
     // ever ask for one.
-    const all = [answer, answer?.data?.items?.[0]]
-    const no = all.find((each) => each?.code && `${each.code}` !== '200000')
-    if (!no) return null
-    const code = String(no.code)
+    let no = answer
+    let code = errorCode(no)
+    if (code === undefined) {
+      no = answer?.data?.items?.[0]
+      code = errorCode(no)
+      if (code === undefined) return null
+    }
     const said: string | undefined = no.msg || undefined
     const kind = more[code] ?? KIND_OF.get(code)
     if (kind === 'busy') return { kind, said, retryAfterMs: BREAK_MS }

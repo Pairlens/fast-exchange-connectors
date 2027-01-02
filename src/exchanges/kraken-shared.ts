@@ -8,7 +8,6 @@
  */
 
 import { crc32 } from '../core/crc32'
-import { decimal, writeDecimal } from '../core/decimal'
 import { troubleWith } from './kraken-refusal'
 import type { BookStream, News, SocketRule, Stream, Topic } from '../format'
 import type {
@@ -95,8 +94,7 @@ export type KrakenFrame = {
   req_id?: number
 }
 
-export const plain = (value: number | string): string =>
-  writeDecimal(decimal(value))
+export { plain } from '../core/decimal'
 
 /** Zero is how it says that there is none. */
 export const above0 = (value: number | undefined): number | null =>
@@ -158,12 +156,19 @@ const ticker = (raw: KrakenTicker): Partial<Ticker> => ({
 
 const level = ({ price, qty }: KrakenLevel): Level => [price, qty]
 
-/** All that one frame says of each market, in one piece. */
+/** Group a frame by topic, in order of first appearance. */
 function byTopic<TRaw, T>(
   raws: Array<TRaw>,
   topicOf: (raw: TRaw) => string,
   read: (raw: TRaw) => T,
 ): Array<[on: string, all: Array<T>]> {
+  // Most frames have one topic. Only a mixed frame needs the map.
+  if (raws.length) {
+    const on = topicOf(raws[0])
+    let i = 1
+    while (i < raws.length && topicOf(raws[i]) === on) i++
+    if (i === raws.length) return [[on, raws.map(read)]]
+  }
   const found = new Map<string, Array<T>>()
   for (const raw of raws) {
     const on = topicOf(raw)
@@ -231,54 +236,30 @@ export const checksumOf = (
         // hundreds of times a second, and this is most of the work of each.
         const prices = 10 ** places.price
         const sizes = 10 ** places.size
-        let text = ''
+        let sum = 0
         for (const side of [asks, bids]) {
           for (let at = 0; at < ADDED_UP && at < side.length; at++) {
             const price = Math.round(side[at][0] * prices)
             const size = Math.round(side[at][1] * sizes)
             if (price >= EXACT || size >= EXACT) return null
-            text += `${price}${size}`
+            sum = crc32(String(price), sum)
+            sum = crc32(String(size), sum)
           }
         }
-        return crc32(text)
+        return sum
       }
 
 // Asking for it
 
 export const LEVELS = 100
 
-type Channel = {
-  /** Its number: a refusal repeats that and may not say what it is about. */
-  number: number
-  about: Record<string, unknown>
-  /** Only of coins. */
-  ofCoins?: Record<string, unknown>
-  /** Only said when it is asked for. */
-  first?: Record<string, unknown>
-}
-
-const CHANNELS: Record<string, Channel> = {
-  ticker: {
-    number: 1,
-    about: { channel: 'ticker' },
-    // Otherwise the best bid and ask only move when somebody trades.
-    ofCoins: { event_trigger: 'bbo' },
-  },
-  trade: { number: 2, about: { channel: 'trade' }, first: { snapshot: true } },
-  book: { number: 3, about: { channel: 'book', depth: LEVELS } },
-  ...Object.fromEntries(
-    Object.values(TIMEFRAMES).map((minutes, at) => [
-      `ohlc.${minutes}`,
-      {
-        number: 4 + at,
-        about: { channel: 'ohlc', interval: Number(minutes) },
-      },
-    ]),
-  ),
-}
-const NAMES = new Map(
-  Object.entries(CHANNELS).map(([name, { number }]) => [number, name]),
-)
+// A refusal may repeat only the request number. Numbers start at one.
+const NAMES = [
+  'ticker',
+  'trade',
+  'book',
+  ...Object.values(TIMEFRAMES).map((minutes) => `ohlc.${minutes}`),
+]
 
 type PriceAsk = { name: string; symbol: string }
 
@@ -291,18 +272,26 @@ const topicOf = (name: string, { id }: Market, socket: string): Topic => ({
 const spell =
   (kind: AssetClass, method: 'subscribe' | 'unsubscribe') =>
   (asks: Array<PriceAsk>): Array<string> => {
-    const together = new Map<string, Array<string>>()
-    for (const { name, symbol } of asks) {
-      together.set(name, [...(together.get(name) ?? []), symbol])
-    }
-    return [...together].map(([name, symbol]) => {
-      const { number, about, ofCoins, first } = CHANNELS[name]
+    return byTopic(
+      asks,
+      (each) => each.name,
+      (each) => each.symbol,
+    ).map(([name, symbol]) => {
+      const index = NAMES.indexOf(name)
+      const [channel, interval] = NAMES[index].split('.')
+      const number = index + 1
       return JSON.stringify({
         method,
         params: {
-          ...about,
-          ...(method === 'subscribe' ? first : {}),
-          ...(kind === 'spot' ? ofCoins : { asset_class: kind }),
+          channel,
+          depth: channel === 'book' ? LEVELS : undefined,
+          interval: interval ? Number(interval) : undefined,
+          snapshot:
+            method === 'subscribe' && channel === 'trade' ? true : undefined,
+          // By default the best bid and ask move only when somebody trades.
+          event_trigger:
+            kind === 'spot' && channel === 'ticker' ? 'bbo' : undefined,
+          asset_class: kind === 'spot' ? undefined : kind,
           symbol,
         },
         req_id: number,
@@ -331,7 +320,7 @@ export const priceSocket = (url: string, kind: AssetClass): SocketRule => ({
     const symbol = frame.symbol ?? result?.symbol
     if (method !== 'subscribe' || success || !symbol) return []
     if (ASKED_TWICE.test(said)) return []
-    const on = `${NAMES.get(req_id)}:${symbol}`
+    const on = `${typeof req_id === 'number' ? NAMES[req_id - 1] : undefined}:${symbol}`
     return [{ on, refused: said, kind: troubleWith(said) }]
   },
 })

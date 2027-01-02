@@ -155,6 +155,23 @@ describe('Kraken', () => {
     expect(since * 1_000).toBe(before - 3 * 3_600_000)
   })
 
+  it('leaves the cursor and the empty first candle out of a short page', async () => {
+    const [first, second, third] = reads.candles.result['BTC/USD']
+    const net = new FakeNet()
+      .answer('/AssetPairs', reads.markets)
+      .answer('/OHLC', {
+        result: {
+          last: reads.candles.result.last,
+          'BTC/USD': [[0, ...first.slice(1)], first, second, third],
+        },
+      })
+    const { exchange } = start(kraken, net)
+    const page = await exchange.candles(BTC, '1h', { limit: 4 })
+    expect(page.map(({ ts }) => ts)).toEqual([
+      1_798_567_200_000, 1_798_570_800_000, 1_798_574_400_000,
+    ])
+  })
+
   it('makes candles of two hours out of two of one', async () => {
     const { net, exchange } = spot()
     const candles = await exchange.candles(BTC, '2h', { limit: 2 })
@@ -177,6 +194,39 @@ describe('Kraken', () => {
         volume: expect.closeTo(133.97279775, 8),
       },
     ])
+  })
+
+  it('keeps every symbol in a full frame and groups interleaved channels in order', () => {
+    const { join, leave } = kraken.sockets.prices
+    const symbols = Array.from({ length: 200 }, (_, i) => `COIN${i}/USD`)
+    const book = symbols.map((symbol) => ({ name: 'book', symbol }))
+    const ticker = { name: 'ticker', symbol: 'BTC/USD' }
+    const mixed = [book[0], ticker, book[1], { ...ticker, symbol: 'ETH/USD' }]
+    const badge = { token: '' }
+    const line = { notes: new Map(), answer: () => {} }
+    for (const method of ['subscribe', 'unsubscribe']) {
+      const send = method === 'subscribe' ? join : leave
+      const books = (symbol: string[]) =>
+        JSON.stringify({
+          method,
+          params: { channel: 'book', depth: 100, symbol },
+          req_id: 3,
+        })
+      expect(send(book, badge, line)).toEqual([books(symbols)])
+      expect(send(mixed, badge, line)).toEqual([
+        books(symbols.slice(0, 2)),
+        JSON.stringify({
+          method,
+          params: {
+            channel: 'ticker',
+            event_trigger: 'bbo',
+            symbol: ['BTC/USD', 'ETH/USD'],
+          },
+          req_id: 1,
+        }),
+      ])
+      expect(send([], badge, line)).toEqual([])
+    }
   })
 
   it('hears of trades, prices and candles', async () => {

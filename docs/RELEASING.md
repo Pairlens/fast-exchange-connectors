@@ -2,11 +2,27 @@
 
 1. Write the version into `package.json` and the release into `CHANGELOG.md`. Merge that as a pull request.
 2. Look at what the last version on npm had and this one does not: `npm pack` for both, and compare the `.d.ts` files.
-3. Push the tag `v0.2.0`, or start the Publish workflow by hand on `main`. It runs every check, then publishes the version if npm does not have it yet. So it can be started again after a failure.
+3. Push a tag matching the version on `main`, such as `v0.3.0`, or start the Publish workflow by hand on `main`. It runs every check, then publishes the version if npm does not have it yet. So it can be started again after a failure.
 
-A version with a suffix, `0.2.0-beta.1`, goes to the `next` channel and nobody gets it who did not ask for it.
+A version with a suffix, such as `0.3.0-beta.1`, goes to the `next` channel and nobody gets it who did not ask for it.
 
 A version on npm cannot be taken back or replaced. What went wrong is put right with the next one.
+
+## Check both signing implementations
+
+Keep the root `package.json` with the compiled `dist` directory. Public exports select the split modules in `dist/node` on Node and the individual modules in `dist` for browsers, Bun and Deno. Node uses its native signer. Browsers use Web Crypto for ordinary Binance requests and the portable noble signer for urgent orders. Bun and Deno use the portable signer. The smoke test compares both implementations in the installed package and checks that the price pages omit signing code. Run `bun run smoke --test-built` to include the full suite against the installed JavaScript.
+
+A website that serves raw modules and uses a handwritten import map also needs a mapping for `#hmac` alongside its existing noble mappings. For example, when the package is served under `/vendor/connectors/`, merge this scope into the map.
+
+```json
+{
+  "scopes": {
+    "/vendor/connectors/dist/": {
+      "#hmac": "/vendor/connectors/dist/core/browser-hmac.js"
+    }
+  }
+}
+```
 
 ## The very first version
 

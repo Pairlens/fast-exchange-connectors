@@ -391,6 +391,30 @@ describe('an account at Upbit', () => {
     expect(await account.order(btc, { id: 'o-8' })).toBeNull()
   })
 
+  it('keeps the last decimal of a market buy with fills in reverse order', async () => {
+    const { net, account } = start()
+    net.answer('uuid=small', {
+      ...HALF,
+      uuid: 'small',
+      ord_type: 'price',
+      state: 'cancel',
+      volume: null,
+      executed_volume: '0.00000003',
+      trades: [
+        traded('0.00000002', '0.00100000000000000006', '2026-12-30T02:00:04Z'),
+        traded('0.00000001', '0.00049999999999999997', '2026-12-30T02:00:03Z'),
+      ],
+    })
+    expect(await account.order(btc, { id: 'small' })).toMatchObject({
+      type: 'market',
+      state: 'filled',
+      filled: '0.00000003',
+      size: '0.00000003',
+      averagePrice: '50000.000000000001',
+      updatedAt: Date.UTC(2026, 11, 30, 2, 0, 4),
+    })
+  })
+
   it('takes an order back, and says when there is none', async () => {
     const { net, account, requests } = start()
     net

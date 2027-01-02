@@ -66,6 +66,30 @@ describe('createRequestLimiter', () => {
     expect(clock.waits).toEqual([601])
   })
 
+  it('counts orders at the same moment and retires only what has expired', async () => {
+    const clock = virtualClock()
+    const limiter = limiterOn(clock, 6)
+    limiter.spend(2)
+    limiter.spend(3)
+    clock.advance(100)
+    limiter.spend(1)
+    await limiter.acquire(5)
+    expect(clock.waits).toEqual([901])
+    await limiter.acquire()
+    expect(clock.waits).toEqual([901, 100])
+  })
+
+  it('leaves no fraction behind after the entire window has expired', async () => {
+    const clock = virtualClock()
+    const limiter = limiterOn(clock, 1)
+    limiter.spend(0.41)
+    limiter.spend(0.57)
+    limiter.spend(0.02)
+    clock.advance(1_000)
+    await limiter.acquire()
+    expect(clock.waits).toEqual([])
+  })
+
   it('queues a burst instead of dropping or overrunning it', async () => {
     const clock = virtualClock()
     const limiter = limiterOn(clock)
@@ -176,6 +200,38 @@ describe('createRequestLimiter', () => {
     expect(limiter.waiting()).toBe(0)
   })
 
+  it('rechecks the budget and the queue when an order goes out during a wait', async () => {
+    const clock = virtualClock(0)
+    const order: Array<[string, number]> = []
+    let book: Promise<void> | undefined
+    const limiter = createRequestLimiter({
+      capacity: 1,
+      windowMs: 1_000,
+      now: clock.now,
+      delay(ms) {
+        if (book) return clock.delay(ms)
+        // A book request arrives and an order spends the next slot while
+        // the limiter waits for the first one to leave the window.
+        clock.advance(400)
+        limiter.spend()
+        book = limiter.acquire().then(() => {
+          order.push(['book', clock.time])
+        })
+        expect(limiter.waiting()).toBe(2)
+        return clock.delay(ms - 400)
+      },
+    })
+    limiter.spend()
+    await limiter.acquire(1, true)
+    order.push(['history', clock.time])
+    await book
+    expect(order).toEqual([
+      ['book', 1_401],
+      ['history', 2_402],
+    ])
+    expect(limiter.waiting()).toBe(0)
+  })
+
   it('one caller s rejection does not poison the queue behind it', async () => {
     // Admission is serialized through a promise chain. If that chain kept a
     // rejection, one failed acquire would fail every later one for the life of
@@ -188,6 +244,26 @@ describe('createRequestLimiter', () => {
     await expect(first).rejects.toThrow('caller blew up')
     await limiter.acquire()
     expect(limiter.waiting()).toBe(0)
+  })
+
+  it('keeps the surviving weights and their deadlines as the window advances', async () => {
+    const clock = virtualClock(0)
+    const limiter = limiterOn(clock, 10)
+    // Each timestamp spends one more than the previous one.
+    for (let weight = 1; weight <= 4; weight++) {
+      for (let i = 0; i < weight; i++) limiter.spend()
+      clock.advance(100)
+    }
+    await limiter.acquire(3)
+    expect(clock.time).toBe(1101)
+    // The spends at 200 and 300 are still in the budget.
+    await limiter.acquire(4)
+    expect(clock.time).toBe(1301)
+    expect(clock.waits).toEqual([601, 100, 100, 100])
+    await limiter.acquire(3)
+    expect(clock.time).toBe(1301)
+    await limiter.acquire()
+    expect(clock.time).toBe(2102)
   })
 
   it('forgets the window and the cool-off on reset', async () => {

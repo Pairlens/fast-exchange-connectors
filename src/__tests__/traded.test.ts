@@ -60,7 +60,7 @@ function start(more: Partial<ExchangeFile> = {}) {
   return {
     net,
     exchange,
-    watch: (timeframe: '1m' | '5m' = '1m', of = market('A')) => {
+    watch: (timeframe: '1m' | '5m' | '1h' = '1m', of = market('A')) => {
       const heard: Array<CandleNews> = []
       const states: Array<string> = []
       const stop = exchange.watchCandles(
@@ -221,6 +221,58 @@ describe('candles made of trades', () => {
     ])
   })
 
+  it('keeps the last copy of a repeated minute when correcting history', async () => {
+    const { net, watch, trades } = start()
+    const repeated = bar(-2, { volume: 3 })
+    const corrected = bar(-1, { volume: 4 })
+    net.answer('/candles', [bar(-2), repeated, bar(-1)], [corrected, bar(0)])
+    const { heard } = watch()
+    await pass(100)
+    trades(trade(0.1, 15, 2))
+    await pass(SETTLE_MS + 1)
+    const live = bar(0, { open: 15, high: 15, low: 15, close: 15, volume: 2 })
+    expect(heard.at(-1)).toEqual({ whole: false, candles: [corrected, live] })
+    const next = watch()
+    await settle()
+    expect(next.heard[0]).toEqual({
+      whole: true,
+      candles: [repeated, corrected, live],
+    })
+  })
+
+  it('folds a correction with the whole hour and repeats the live hour', async () => {
+    const { net, watch, trades } = start({
+      folds: { '1h': '1m' },
+      candlesPerAsk: 18_000,
+    })
+    net.answer(
+      '/candles',
+      [bar(-120), bar(-60, { open: 8, low: 7 }), bar(-2), bar(-1)],
+      [bar(-1, { high: 14, close: 13, volume: 3 }), bar(0)],
+    )
+    const { heard } = watch('1h')
+    await pass(100)
+    const first = structuredClone(heard[0])
+    trades(trade(0.1, 15, 2))
+    const live = bar(0, { open: 15, high: 15, low: 15, close: 15, volume: 2 })
+    expect(heard[1]).toEqual({ whole: false, candles: [live] })
+    await pass(SETTLE_MS + 1)
+    expect(heard[2]).toEqual({
+      whole: false,
+      candles: [
+        bar(-60, { open: 8, high: 14, low: 7, close: 13, volume: 5 }),
+        live,
+      ],
+    })
+    expect(heard[0]).toEqual(first)
+    const next = watch('1h')
+    await settle()
+    expect(next.heard[0]).toEqual({
+      whole: true,
+      candles: [bar(-120), ...heard[2].candles],
+    })
+  })
+
   it('count coins, not contracts', async () => {
     const { net, watch, trades } = start()
     net.answer('/candles', [bar(0, { volume: 100 })])
@@ -302,6 +354,17 @@ describe('candles made of prices', () => {
     await pass(100)
     prices(at(2.5, 13))
     expect(heard[1].candles).toEqual([flat(1, 11), ours(2, [11, 13, 11, 13])])
+  })
+
+  it('do not count volume even if the price came with a size', async () => {
+    const { watch, prices } = quoted()
+    const { heard } = watch()
+    await pass(100)
+    prices(trade(0.6, 12, 4), trade(1.2, 13, 5))
+    expect(heard[1].candles).toEqual([
+      ours(0, [11, 12, 11, 12]),
+      ours(1, [12, 13, 12, 13]),
+    ])
   })
 
   it('get what history knew later, and keep how far they went', async () => {

@@ -19,6 +19,7 @@
  *   whole question for a currency that this one of its exchanges does not have.
  */
 
+import { worstFromBook } from '../core/order'
 import { withAccount } from '../core/connect'
 import { upbitAccount } from './upbit-account'
 import { upbitHost } from './upbit-hosts'
@@ -30,7 +31,7 @@ import type {
   ExchangeFile,
   PriceFile,
   News,
-  Stream,
+  Topic,
 } from '../format'
 import type {
   Candle,
@@ -94,46 +95,46 @@ type UpbitFrame = { type: Kind; code: string } & UpbitTicker &
 // Markets
 
 /** From each of these prices on, highest first, the step after it. */
-const steps = (
-  ...all: Array<[from: string, step: string]>
-): NonNullable<PriceRule['ladder']> =>
-  all.map(([from, step]) => ({ from, step }))
+type Step = `${number} ${number}`
+const steps = (...all: Array<Step>): NonNullable<PriceRule['ladder']> =>
+  all.map((row) => {
+    const [from, step] = row.split(' ')
+    return { from, step }
+  })
 
-const BELOW_10: Array<[string, string]> = [
-  ['1', '0.001'],
-  ['0.1', '0.0001'],
-  ['0.01', '0.00001'],
-  ['0.001', '0.000001'],
-  ['0.0001', '0.0000001'],
-  ['0', '0.00000001'],
+const BELOW_10: Array<Step> = [
+  '1 0.001',
+  '0.1 0.0001',
+  '0.01 0.00001',
+  '0.001 0.000001',
+  '0.0001 0.0000001',
+  '0 0.00000001',
 ]
 
 /** Held against what it says of each of its pairs on 30 December 2026. */
 const LADDERS: Partial<Record<string, PriceRule['ladder']>> = {
-  USDT: steps(['10', '0.01'], ...BELOW_10),
-  SGD: steps(['1000', '1'], ['100', '0.1'], ['10', '0.01'], ...BELOW_10),
+  USDT: steps('10 0.01', ...BELOW_10),
+  SGD: steps('1000 1', '100 0.1', '10 0.01', ...BELOW_10),
   IDR: steps(
-    ['20000000', '10000'],
-    ['10000000', '5000'],
-    ['5000000', '1000'],
-    ['1000000', '500'],
-    ['100000', '100'],
-    ['10000', '50'],
-    ['1000', '10'],
-    ['100', '1'],
-    ['0', '0.1'],
+    '20000000 10000',
+    '10000000 5000',
+    '5000000 1000',
+    '1000000 500',
+    '100000 100',
+    '10000 50',
+    '1000 10',
+    '100 1',
+    '0 0.1',
   ),
   THB: steps(
-    ['50000', '20'],
-    ['25000', '10'],
-    ['10000', '5'],
-    ['1000', '1'],
-    ['100', '0.1'],
-    ['10', '0.01'],
-    ['1', '0.001'],
-    ['0.1', '0.0001'],
-    ['0.01', '0.00001'],
-    ['0', '0.000001'],
+    '50000 20',
+    '25000 10',
+    '10000 5',
+    '1000 1',
+    '100 0.1',
+    '10 0.01',
+    ...BELOW_10.slice(0, 3),
+    '0 0.000001',
   ),
 }
 /** The ones it has written down. */
@@ -188,18 +189,17 @@ const candle = (raw: UpbitCandle): Candle => ({
 })
 
 /** A side with fewer orders than the other one goes on with zeros. */
-const isThere = ([price, size]: Level): boolean => price > 0 && size > 0
-
-const book = ({ orderbook_units: units, timestamp }: UpbitBook): BookNews => ({
-  bids: units
-    .map((each): Level => [each.bid_price, each.bid_size])
-    .filter(isThere),
-  asks: units
-    .map((each): Level => [each.ask_price, each.ask_size])
-    .filter(isThere),
-  whole: true,
-  ts: timestamp,
-})
+function book({ orderbook_units, timestamp }: UpbitBook): BookNews {
+  const bids: Array<Level> = []
+  const asks: Array<Level> = []
+  for (const row of orderbook_units) {
+    if (row.bid_price > 0 && row.bid_size > 0)
+      bids.push([row.bid_price, row.bid_size])
+    if (row.ask_price > 0 && row.ask_size > 0)
+      asks.push([row.ask_price, row.ask_size])
+  }
+  return { bids, asks, whole: true, ts: timestamp }
+}
 
 // Its socket
 
@@ -207,29 +207,26 @@ type Wanted = { kind: Kind; code: string }
 
 const LEVELS = 30
 
-const hear = (kind: Kind, code: string): Pick<Stream<any>, 'topics'> => ({
-  topics: [{ name: `${kind}:${code}`, ask: { kind, code } satisfies Wanted }],
-})
+const topics = (kind: Kind, code: string): Array<Topic> => [
+  { name: kind + ':' + code, ask: { kind, code } satisfies Wanted },
+]
 
 function join(all: Array<Wanted>): Array<string> {
-  const of = (type: Kind, more = {}) => {
-    const codes = all.filter(({ kind }) => kind === type)
-    return codes.length === 0
-      ? []
-      : [{ type, codes: codes.map(({ code }) => code), ...more }]
+  const topics: Array<object> = [{ ticket: 'prices' }]
+  for (const type of ['ticker', 'trade', 'orderbook'] as const) {
+    const codes = []
+    for (const item of all) {
+      if (item.kind === type)
+        codes.push(type === 'orderbook' ? `${item.code}.${LEVELS}` : item.code)
+    }
+    if (codes.length)
+      topics.push({
+        type,
+        codes,
+        is_only_realtime: type === 'trade' ? true : undefined,
+      })
   }
-  return [
-    JSON.stringify([
-      { ticket: 'prices' },
-      ...of('ticker'),
-      // The last one comes again with every frame we send, and counts once.
-      ...of('trade', { is_only_realtime: true }),
-      ...of('orderbook').map((each) => ({
-        ...each,
-        codes: each.codes.map((code) => `${code}.${LEVELS}`),
-      })),
-    ]),
-  ]
+  return [JSON.stringify(topics)]
 }
 
 type Other = {
@@ -339,20 +336,24 @@ export const upbitPrices: PriceFile = {
     read: ([, raws]: [unknown, Array<UpbitTicker>]) =>
       raws.map((raw) => ({ id: raw.market ?? '', ticker: ticker(raw) })),
   }),
-  watchTicker: ({ id }) => hear('ticker', id),
+  watchTicker: ({ id }) => ({ topics: topics('ticker', id) }),
 
   trades: ({ id }) => askTrades(id),
   // A quiet pair says nothing for hours.
-  watchTrades: ({ id }) => ({ ...hear('trade', id), first: askTrades(id) }),
+  watchTrades: ({ id }) => ({
+    topics: topics('trade', id),
+    first: askTrades(id),
+  }),
 
   book: ({ id }) =>
     get(`/orderbook?markets=${id}&count=${LEVELS}`, ([raw]: [UpbitBook]) =>
       book(raw),
     ),
-  watchBook: ({ id }) => ({ ...hear('orderbook', id), keep: LEVELS }),
+  watchBook: ({ id }) => ({ topics: topics('orderbook', id), keep: LEVELS }),
 }
 
 export const upbit: ExchangeFile<ApiKey, never> = /* @__PURE__ */ withAccount(
   upbitPrices,
   () => ({ account: upbitAccount }),
+  { worstFromBook },
 )

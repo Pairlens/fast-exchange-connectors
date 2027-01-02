@@ -389,6 +389,49 @@ describe('what Polymarket tells by itself', () => {
     ])
   })
 
+  it('keeps interleaved updates in arrival order with a sequence per outcome', () => {
+    const read = polymarket.sockets.market.read
+    const line = { notes: new Map(), answer: () => {} }
+    const change = {
+      asset_id: UP_ID,
+      price: '0.3',
+      size: '2',
+      side: 'BUY',
+      best_bid: '0.3',
+      best_ask: '0.4',
+    }
+    const update = {
+      event_type: 'price_change',
+      timestamp: '20',
+      price_changes: [
+        { ...change, seq: 22 },
+        { ...change, asset_id: DOWN_ID },
+        { ...change, seq: 20, size: '3' },
+        { ...change, seq: 21, price: '0.5', side: 'SELL', best_ask: '0.5' },
+      ],
+    }
+    const news = read(update, line)
+    expect(
+      news.filter((item) => typeof item === 'object' && 'book' in item),
+    ).toEqual([
+      {
+        on: `book:${UP_ID}`,
+        book: {
+          ts: 20,
+          bids: [
+            [0.3, 2],
+            [0.3, 3],
+          ],
+          asks: [[0.5, 2]],
+          from: 20,
+          seq: 22,
+        },
+      },
+      { on: `book:${DOWN_ID}`, book: { ts: 20, bids: [[0.3, 2]], asks: [] } },
+    ])
+    expect(news[1]).toMatchObject({ ticker: { bid: 0.3, ask: 0.5, last: 0.4 } })
+  })
+
   it('keeps a book as the exchange does', async () => {
     const { net, exchange } = start()
     let last: Book | null = null

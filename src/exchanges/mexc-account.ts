@@ -23,7 +23,7 @@
  */
 
 import { oneCode } from '../core/broker'
-import { compare, decimal, divide, plus, writeDecimal } from '../core/decimal'
+import { compare, decimal, quotient, plus, writeDecimal } from '../core/decimal'
 import { TIMEFRAME_MS } from '../format'
 import {
   ENVELOPE,
@@ -125,7 +125,7 @@ function listed(raw: MexcOrder): OrderNews {
     ),
     averagePrice:
       above0(filled) && above0(worth)
-        ? writeDecimal(divide(decimal(worth ?? '0'), decimal(filled), PLACES))
+        ? quotient(decimal(worth ?? '0'), decimal(filled), PLACES)
         : null,
     createdAt: raw.time,
     updatedAt: raw.updateTime ?? raw.time,

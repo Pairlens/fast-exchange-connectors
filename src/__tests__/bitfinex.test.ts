@@ -329,6 +329,35 @@ describe('Bitfinex', () => {
     }
   })
 
+  it('uses the sign for the side even when removing a price', async () => {
+    const { exchange, greet, topics } = start()
+    const heard: Array<Book> = []
+    exchange.watchBook(BTC, (book) => heard.push(book))
+    const socket = await greet()
+    await topics(1)
+    const { chanId } = books.frames[0] as { chanId: number }
+    socket.says(
+      books.frames[0],
+      [
+        chanId,
+        [
+          [10, 2, 3],
+          [11, 1, -4],
+          [12, 1, 0],
+        ],
+        1,
+        100,
+      ],
+      [chanId, [11, 0, -1], 2, 101],
+      [chanId, [10, 0, 1], 3, 102],
+    )
+    expect(heard).toEqual([
+      { bids: [[10, 3]], asks: [[11, 4]], ts: 100 },
+      { bids: [[10, 3]], asks: [], ts: 101 },
+      { bids: [], asks: [], ts: 102 },
+    ])
+  })
+
   it('begins a book anew that does not add up', async () => {
     const { exchange, greet, topics } = start()
     exchange.watchBook(BTC, () => {})

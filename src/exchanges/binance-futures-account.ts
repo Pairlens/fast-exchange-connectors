@@ -324,10 +324,26 @@ export const futuresAccountSocket: SocketRule = {
 const ORDER = '/fapi/v1/order'
 const WAITING = '/fapi/v1/algoOrder'
 
-const TYPES = {
-  stop: { market: 'STOP_MARKET', limit: 'STOP' },
-  target: { market: 'TAKE_PROFIT_MARKET', limit: 'TAKE_PROFIT' },
-} as const
+// Lists of ordinary orders and orders waiting for a trigger use the same
+// fields and budget. Keep both requests in the original order.
+function orders(
+  group: 'open' | 'all',
+  fields: { symbol?: string; limit?: number },
+  weight: number,
+) {
+  const path = '/fapi/v1/' + group
+  return {
+    asks: [
+      own(path + 'Orders', fields, weight, (all: BinanceOrder[]) =>
+        all.map(listed),
+      ),
+      own(path + 'AlgoOrders', fields, weight, (all: BinanceWaiting[]) =>
+        all.map(waiting),
+      ),
+    ],
+    read: (all: Array<Array<OrderNews>>) => all.flat(),
+  }
+}
 
 function position(raw: BinancePosition): Array<PositionNews> {
   const size = Number(raw.positionAmt)
@@ -386,7 +402,9 @@ export const binanceFuturesAccount: AccountFile<ApiKey, 'code'> = {
         {
           ...both,
           algoType: 'CONDITIONAL',
-          type: TYPES[trigger.kind][type],
+          type:
+            (trigger.kind === 'stop' ? 'STOP' : 'TAKE_PROFIT') +
+            (isLimit ? '' : '_MARKET'),
           triggerPrice: trigger.price,
           clientAlgoId: out.id,
         },
@@ -414,36 +432,38 @@ export const binanceFuturesAccount: AccountFile<ApiKey, 'code'> = {
   },
   cancel: ({ id: symbol }, id) => [
     act('DELETE', ORDER, { symbol, orderId: id }, () => {}),
-    act('DELETE', WAITING, { symbol, algoId: id }, () => {}),
   ],
+  // The algo endpoint has no symbol parameter. Verify the market before
+  // acting on a customer-supplied identifier, then use its exact number.
+  cancelWaiting: (_, algoId) => act('DELETE', WAITING, { algoId }, () => {}),
+  cancelOwn: ({ id: symbol }, origClientOrderId) =>
+    act('DELETE', ORDER, { symbol, origClientOrderId }, () => {}),
   order: ({ id: symbol }, which) => {
-    const [plainly, waits] =
-      'id' in which
-        ? [{ orderId: which.id }, { algoId: which.id }]
-        : [{ origClientOrderId: which.ownId }, { clientAlgoId: which.ownId }]
     return [
-      own(ORDER, { symbol, ...plainly }, 1, listed),
-      own(WAITING, { symbol, ...waits }, 1, waiting),
+      own(
+        ORDER,
+        'id' in which
+          ? { symbol, orderId: which.id }
+          : { symbol, origClientOrderId: which.ownId },
+        1,
+        listed,
+      ),
+      own(
+        WAITING,
+        'id' in which ? { algoId: which.id } : { clientAlgoId: which.ownId },
+        1,
+        (raw: BinanceWaiting) =>
+          raw.symbol === symbol &&
+          ('id' in which
+            ? String(raw.algoId) === which.id
+            : raw.clientAlgoId === which.ownId)
+            ? waiting(raw)
+            : null,
+      ),
     ]
   },
-  openOrders: () => ({
-    asks: [
-      own('/fapi/v1/openOrders', {}, 40, (all) => all.map(listed)),
-      own('/fapi/v1/openAlgoOrders', {}, 40, (all) => all.map(waiting)),
-    ],
-    read: (all: Array<Array<OrderNews>>) => all.flat(),
-  }),
-  pastOrdersOf: ({ id: symbol }) => ({
-    asks: [
-      own('/fapi/v1/allOrders', { symbol, limit: 100 }, 5, (all) =>
-        all.map(listed),
-      ),
-      own('/fapi/v1/allAlgoOrders', { symbol, limit: 100 }, 5, (all) =>
-        all.map(waiting),
-      ),
-    ],
-    read: (all: Array<Array<OrderNews>>) => all.flat(),
-  }),
+  openOrders: () => orders('open', {}, 40),
+  pastOrdersOf: ({ id: symbol }) => orders('all', { symbol, limit: 100 }, 5),
   watch: () => [{ name: ACCOUNT, ask: null, socket: 'private' }],
 
   balances: () => ({

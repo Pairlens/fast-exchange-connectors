@@ -15,10 +15,9 @@ import {
   writeDecimal,
 } from './core/decimal'
 import { coins } from './core/order-keeper'
-import type { Rounding } from './core/decimal'
 import type { Market, OrderSize } from './types'
 
-export type { Rounding }
+export type Rounding = 'near' | 'down' | 'up'
 
 /** The price next to this one that the market takes. */
 export function fitPrice(

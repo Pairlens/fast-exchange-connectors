@@ -10,11 +10,13 @@
  */
 
 import { readDecimal } from '../core/decimal'
-import { digest } from '../core/hmac'
+import { bytesOf, digest } from '../core/hmac'
+import { bytesToHex as hex } from '@noble/hashes/utils.js'
 import {
   addressOf,
   checksummed,
   domainHash,
+  fieldsOf,
   fromHex,
   hash,
   join,
@@ -110,6 +112,13 @@ export function walletsOf(signer: string): Array<Wallet> {
 
 // Signing in
 
+const CLOB_AUTH = /* @__PURE__ */ fieldsOf({
+  address: 'address',
+  timestamp: 'string',
+  nonce: 'uint256',
+  message: 'string',
+})
+
 const HELLO = 'This message attests that I control the given wallet'
 
 /** What gets somebody the key for everything that is not an order. */
@@ -123,12 +132,7 @@ export function helloHeaders(
     { name: 'ClobAuthDomain', version: '1', chainId: CHAIN },
     {
       type: 'ClobAuth',
-      fields: [
-        { name: 'address', type: 'address' },
-        { name: 'timestamp', type: 'string' },
-        { name: 'nonce', type: 'uint256' },
-        { name: 'message', type: 'string' },
-      ],
+      fields: CLOB_AUTH,
       values: { address, timestamp, nonce: 0n, message: HELLO },
     },
   )
@@ -142,7 +146,8 @@ export function helloHeaders(
 
 function signatureOf(message: Uint8Array, privateKey: string): string {
   const { r, s, v } = signHash(message, privateKey)
-  return toHex(join(fromHex(r), fromHex(s), numberBytes(v, 1)))
+  // The two fixed-width fields already have their hex digits. Keep a single prefix.
+  return r + s.slice(2) + v.toString(16).padStart(2, '0')
 }
 
 // Orders
@@ -186,21 +191,32 @@ export function domainOf({ own }: Pick<Market, 'own'>): TypedDomain {
 /** There is nothing to say about our orders. */
 const NOTHING = new Uint8Array(32)
 
+const ORDER = /* @__PURE__ */ fieldsOf({
+  salt: 'uint256',
+  maker: 'address',
+  signer: 'address',
+  tokenId: 'uint256',
+  makerAmount: 'uint256',
+  takerAmount: 'uint256',
+  side: 'uint8',
+  signatureType: 'uint8',
+  timestamp: 'uint256',
+  metadata: 'bytes32',
+  builder: 'bytes32',
+})
+
+const DEPOSIT_SIGN = /* @__PURE__ */ fieldsOf({
+  contents: 'Order',
+  name: 'string',
+  version: 'string',
+  chainId: 'uint256',
+  verifyingContract: 'address',
+  salt: 'bytes32',
+})
+
 const recordOf = (order: SignedOrder): TypedRecord => ({
   type: 'Order',
-  fields: [
-    { name: 'salt', type: 'uint256' },
-    { name: 'maker', type: 'address' },
-    { name: 'signer', type: 'address' },
-    { name: 'tokenId', type: 'uint256' },
-    { name: 'makerAmount', type: 'uint256' },
-    { name: 'takerAmount', type: 'uint256' },
-    { name: 'side', type: 'uint8' },
-    { name: 'signatureType', type: 'uint8' },
-    { name: 'timestamp', type: 'uint256' },
-    { name: 'metadata', type: 'bytes32' },
-    { name: 'builder', type: 'bytes32' },
-  ],
+  fields: ORDER,
   values: {
     salt: order.salt,
     maker: order.maker,
@@ -230,14 +246,7 @@ export function messageOf(order: SignedOrder, domain: TypedDomain): Uint8Array {
   if (order.kind !== DEPOSIT) return typedHash(domain, contents)
   return typedHash(domain, {
     type: 'TypedDataSign',
-    fields: [
-      { name: 'contents', type: 'Order' },
-      { name: 'name', type: 'string' },
-      { name: 'version', type: 'string' },
-      { name: 'chainId', type: 'uint256' },
-      { name: 'verifyingContract', type: 'address' },
-      { name: 'salt', type: 'bytes32' },
-    ],
+    fields: DEPOSIT_SIGN,
     values: {
       contents,
       name: 'DepositWallet',
@@ -256,7 +265,7 @@ export function afterSignature(
 ): Uint8Array {
   if (order.kind !== DEPOSIT) return new Uint8Array()
   const contents = recordOf(order)
-  const text = new TextEncoder().encode(typeText(contents))
+  const text = bytesOf(typeText(contents))
   return join(
     domainHash(domain),
     recordHash(contents),
@@ -271,7 +280,7 @@ export const signOrder = (
   privateKey: string,
 ): string =>
   signatureOf(messageOf(order, domain), privateKey) +
-  toHex(afterSignature(order, domain)).slice(2)
+  hex(afterSignature(order, domain))
 
 /**
  * A number that no other order has. It travels as a number in JSON, so it has

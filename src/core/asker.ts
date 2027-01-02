@@ -5,15 +5,91 @@
  * and with one kind of answer when it says no.
  */
 
-import { ExchangeError, isExchangeError, isTemporary } from '../errors'
+import { wait } from './time'
+import { ExchangeError, isExchangeError, isFinal } from '../errors'
 import { readJson } from './json'
 import { createRequestLimiter } from './limiter'
 import type { RequestLimiter } from './limiter'
 import type { Ask, Asks, ExchangeFile, Signature, Where } from '../format'
-import type { Network } from '../network'
-import type { ErrorKind } from '../errors'
+import { webRequests, type RequestNetwork } from '../network'
+import type { ErrorKind, Trouble } from '../errors'
 
 const TIMEOUT_MS = 15_000
+// Requests with the default timeout already arrive in deadline order. Only
+// the earliest needs a timer. Completion unlinks its own signal in O(1).
+type Deadline = {
+  stop: AbortController
+  at: number
+  prev?: Deadline
+  next?: Deadline
+  timer?: ReturnType<typeof setTimeout>
+}
+let first: Deadline | undefined
+let last: Deadline | undefined
+let alarm: ReturnType<typeof setTimeout> | undefined
+let checking = false
+
+function unlink(d: Deadline) {
+  if (d.prev) d.prev.next = d.next
+  else first = d.next
+  if (d.next) d.next.prev = d.prev
+  else last = d.prev
+  d.prev = d.next = undefined
+}
+function expire() {
+  while (first) {
+    const left = first.at - performance.now()
+    if (left > 0) {
+      alarm = setTimeout(expire, Math.ceil(left))
+      return
+    }
+    const expired = first
+    unlink(expired)
+    expired.stop.abort()
+  }
+  alarm = undefined
+}
+
+function clearIdle() {
+  checking = false
+  if (!first && alarm !== undefined) {
+    clearTimeout(alarm)
+    alarm = undefined
+  }
+}
+
+function watch(stop: AbortController, ms = TIMEOUT_MS): Deadline {
+  if (ms !== TIMEOUT_MS)
+    return { stop, at: 0, timer: setTimeout(() => stop.abort(), ms) }
+  const entry: Deadline = {
+    stop,
+    at: performance.now() + ms,
+    prev: last,
+    next: undefined,
+  }
+  if (last) last.next = entry
+  else first = entry
+  last = entry
+  if (alarm === undefined) {
+    alarm = setTimeout(expire, ms)
+    // Share an alarm across a burst but don't keep a server running after
+    // all requests finish. A browser page can leave the idle alarm alone.
+    if (!webRequests.isWebPage && !checking) {
+      checking = true
+      setTimeout(clearIdle, 0)
+    }
+  }
+  return entry
+}
+
+function finished(d: Deadline) {
+  if (d.timer !== undefined) clearTimeout(d.timer)
+  else if (!d.stop.signal.aborted) {
+    unlink(d)
+    if (!first && !checking && !webRequests.isWebPage) clearIdle()
+  }
+}
+
 /** How long to stay away after a "too many requests" that did not say. */
 const COOL_OFF_MS = 10_000
 /** A list this long is an exchange that sends the same page again and again. */
@@ -25,17 +101,16 @@ const WAITS = 3
 /** How long before what was sent back unread is sent again, each time. */
 const SEND_AGAIN_MS = [20, 100, 400]
 
-const wait = (ms: number) =>
-  new Promise<void>((resolve) => setTimeout(resolve, ms))
-
 /** With `leaves` it says where to only when its turn has come. */
 type Leaving = Ask<unknown> & { leaves?: () => string }
 
-export type Signer = (ask: Ask<unknown>) => Promise<Signature>
+export type Signer = (ask: Ask<unknown>) => Signature | Promise<Signature>
 
 export type Asker = <T>(ask: Ask<T>, sign?: Signer) => Promise<T>
 
-/** Several requests that make one answer. */
+/** Several requests that make one answer.
+ * @internal
+ */
 export async function askAll<T, TAsk>(
   ask: (one: TAsk) => Promise<unknown>,
   { asks, more, evenSome, read }: Asks<T, TAsk>,
@@ -59,25 +134,30 @@ async function those(
   answers: Array<Promise<unknown>>,
 ): Promise<Array<unknown>> {
   const all = await Promise.allSettled(answers)
-  const failed = all.find((each) => each.status === 'rejected')
-  if (failed && all.every((each) => each.status === 'rejected')) {
-    throw failed.reason
-  }
+  if (
+    all[0]?.status === 'rejected' &&
+    all.every((each) => each.status === 'rejected')
+  )
+    throw all[0].reason
   return all.map((each) => (each.status === 'fulfilled' ? each.value : null))
 }
 
 /** What nobody can send in a header, `fetch` refuses before anything leaves. */
-const FITS_HEADER = /^[\t\x20-\x7e\x80-\xff]*$/
+const BAD_HEADER = /[^\t\x20-\x7e\x80-\xff]/
 
+/** @internal */
 export type AskerOptions = {
   file: ExchangeFile
-  network: Network
-  where: () => Where
+  network: RequestNetwork
+  where: Where
+  trouble: (kind: ErrorKind, message: string, more?: Trouble) => ExchangeError
+  unreadable: (cause?: unknown) => ExchangeError
   timeoutMs?: number
 }
 
+/** @internal */
 export function createAsker(options: AskerOptions): Asker {
-  const { file, network, where } = options
+  const { file, network, where, trouble, unreadable } = options
   const budgets = new Map<string, RequestLimiter>()
   const budgetOf = (to: string): RequestLimiter => {
     const { weight, perMs, eachPath, refills } = file.budget
@@ -95,50 +175,86 @@ export function createAsker(options: AskerOptions): Asker {
   /** What is on its way, so the same question asked twice goes out once. */
   const underway = new Map<string, Promise<unknown>>()
 
-  const trouble = (
-    kind: ErrorKind,
-    message: string,
-    more?: ConstructorParameters<typeof ExchangeError>[3],
-  ) => new ExchangeError(kind, file.id, message, more)
-
   const home = (): string => {
-    const found = file.rest(where())
+    const found = file.rest(where)
     if (found !== null) return found
     throw trouble('refused', `${file.name} has no test network`)
   }
 
-  const fetchAnswer = async (
+  function fetchAnswer<T>(
+    ask: Ask<T>,
+    from: string,
+    sign: Signer,
+    direct: true,
+  ): Promise<T>
+  function fetchAnswer(
     ask: Leaving,
     from: string,
     sign?: Signer,
+    direct?: boolean,
+    sentBack?: number,
+  ): Promise<unknown>
+  function fetchAnswer(
+    ask: Leaving,
+    from: string,
+    sign?: Signer,
+    direct = false,
     sentBack = 0,
-  ): Promise<unknown> => {
+  ): Promise<unknown> {
     if ((ask.needsApp || file.needsApp) && network.isWebPage) {
-      if (typeof ask.needsApp === 'object') return ask.needsApp.answers
+      if (typeof ask.needsApp === 'object') {
+        const answer = Promise.resolve(ask.needsApp.answers)
+        return direct ? answer.then((said) => read(ask, said)) : answer
+      }
       throw trouble('needs-app', `${file.name} lets no web page read this`)
     }
     const budget = budgetOf(ask.to)
-    if (ask.urgent) budget.spend(ask.weight)
-    else await budget.acquire(ask.weight, ask.canWait)
-    // Signed now and not before the wait: a signature has a moment in it.
-    const { to, headers, body } = sign
-      ? { ...ask, ...(await sign(ask)) }
-      : { ...ask, ...(ask.leaves && { to: ask.leaves() }) }
+    if (!ask.urgent)
+      return budget
+        .acquire(ask.weight, ask.canWait)
+        .then(() => send(ask, from, sign, direct, sentBack, budget))
+    budget.spend(ask.weight)
+    return send(ask, from, sign, direct, sentBack, budget)
+  }
+
+  async function send(
+    ask: Leaving,
+    from: string,
+    sign: Signer | undefined,
+    direct: boolean,
+    sentBack: number,
+    budget: RequestLimiter,
+  ): Promise<unknown> {
+    // Sign after admission. Urgent requests can reach fetch without yielding.
+    let { to, headers, body } = ask
+    if (sign) {
+      const result = sign(ask)
+      const signed = 'then' in result ? await result : result
+      to = signed.to
+      // An omitted field keeps its original value. Explicit undefined clears it.
+      if (Object.hasOwn(signed, 'headers')) headers = signed.headers
+      if (Object.hasOwn(signed, 'body')) body = signed.body
+    } else if (ask.leaves) to = ask.leaves()
     const url = to.startsWith('/') ? from + to : to
-    const all = { ...file.headers?.(where()), ...headers }
-    if (sign && !Object.values(all).every((value) => FITS_HEADER.test(value))) {
-      // Such as "…", or a quote that a chat has made a nicer one of.
-      throw trouble(
-        'key',
-        `This key for ${file.name} has a character in it that no key has`,
-        { unsent: true },
-      )
+    const defaults = file.headers?.(where)
+    const all =
+      defaults && Object.keys(defaults).length
+        ? { ...defaults, ...headers }
+        : { ...headers }
+    if (sign) {
+      for (const header in all) {
+        if (!Object.hasOwn(all, header) || !BAD_HEADER.test(all[header]))
+          continue
+        // Such as "…", or a quote that a chat has made a nicer one of.
+        throw trouble(
+          'key',
+          `This key for ${file.name} has a character in it that no key has`,
+          { unsent: true },
+        )
+      }
     }
     const stop = new AbortController()
-    const timer = setTimeout(
-      () => stop.abort(),
-      options.timeoutMs ?? TIMEOUT_MS,
-    )
+    const timer = watch(stop, options.timeoutMs)
     let response: Response
     let text: string
     try {
@@ -150,18 +266,9 @@ export function createAsker(options: AskerOptions): Asker {
       })
       text = await response.text()
     } catch (cause) {
-      const mayBeNo = sign && network.isWebPage && file.account?.hidesNo
-      throw trouble(
-        'network',
-        stop.signal.aborted
-          ? `${file.name} did not answer in time`
-          : mayBeNo
-            ? `${file.name} could not be reached, or it did not accept the key. A web page cannot tell which`
-            : `${file.name} could not be reached`,
-        { cause },
-      )
+      throw failed(stop, sign, cause)
     } finally {
-      clearTimeout(timer)
+      finished(timer)
     }
 
     let answer: unknown = text
@@ -179,10 +286,10 @@ export function createAsker(options: AskerOptions): Asker {
     }
 
     const no = file.refusal?.(response.status, answer) ?? null
-    if (!no && response.ok) return answer
+    if (!no && response.ok) return direct ? read(ask, answer) : answer
     if (no?.again && sign && sentBack < SEND_AGAIN_MS.length) {
       await wait(SEND_AGAIN_MS[sentBack])
-      return fetchAnswer(ask, from, sign, sentBack + 1)
+      return fetchAnswer(ask, from, sign, direct, sentBack + 1)
     }
     const kind = no?.kind ?? kindOf(response.status)
     const retryAfterMs =
@@ -195,7 +302,7 @@ export function createAsker(options: AskerOptions): Asker {
       // Only where its file knows how long that is. Anything else is a guess.
       const isSoon = (no?.retryAfterMs ?? Infinity) <= SOON_MS
       if (isQuestion && isSoon && sentBack < WAITS) {
-        return fetchAnswer(ask, from, sign, sentBack + 1)
+        return fetchAnswer(ask, from, sign, direct, sentBack + 1)
       }
     }
     throw trouble(kind, sentence(file.name, kind), {
@@ -205,13 +312,22 @@ export function createAsker(options: AskerOptions): Asker {
     })
   }
 
-  const unreadable = (cause?: unknown) =>
-    trouble(
-      'unreadable',
-      `${file.name} answered in a way this version does not know`,
+  function failed(
+    stop: AbortController,
+    sign: Signer | undefined,
+    cause: unknown,
+  ) {
+    const mayBeNo = sign && network.isWebPage && file.account?.hidesNo
+    return trouble(
+      'network',
+      stop.signal.aborted
+        ? `${file.name} did not answer in time`
+        : mayBeNo
+          ? `${file.name} could not be reached, or it did not accept the key. A web page cannot tell which`
+          : `${file.name} could not be reached`,
       { cause },
     )
-
+  }
   /** All of a list, or nothing: half of it would look like all of it. */
   const fetchPages = async (
     ask: Ask<unknown>,
@@ -238,28 +354,25 @@ export function createAsker(options: AskerOptions): Asker {
   /** Those that have not left yet, and whom others can still join. */
   const gathering = new Map<string, Group>()
 
-  const gather = (ask: Ask<unknown>, key: string, from: string): Group => {
-    const names = new Set<string>()
-    const leaves = (): string => {
-      if (gathering.get(key) === group) gathering.delete(key)
-      return ask.together!.to([...names])
-    }
-    // Everybody who asks in this moment is in it, whoever was the first.
-    const answer = wait(0).then(() => fetchAnswer({ ...ask, leaves }, from))
-    const group = { names, answer }
-    gathering.set(key, group)
-    return group
-  }
-
   const fetchTogether = async (
     ask: Ask<unknown>,
     { name, most, to }: NonNullable<Ask<unknown>['together']>,
     from: string,
   ): Promise<unknown> => {
     const key = from + to([])
-    const there = gathering.get(key)
-    const { names, answer } =
-      there && there.names.size < most ? there : gather(ask, key, from)
+    let group = gathering.get(key)
+    if (!group || group.names.size >= most) {
+      const names = new Set<string>()
+      const leaves = () => {
+        if (gathering.get(key) === group) gathering.delete(key)
+        return to([...names])
+      }
+      // Requests can still join this group while it waits for its budget.
+      const answer = wait(0).then(() => fetchAnswer({ ...ask, leaves }, from))
+      group = { names, answer }
+      gathering.set(key, group)
+    }
+    const { names, answer } = group
     names.add(name)
     try {
       return await answer
@@ -271,24 +384,24 @@ export function createAsker(options: AskerOptions): Asker {
     }
   }
 
-  const askOnce = async <T>(ask: Ask<T>, sign?: Signer): Promise<T> => {
-    // The answer depends on where somebody is, so a new country asks anew.
-    const from = ask.to.startsWith('/') ? home() : ''
+  async function shared<T>(ask: Ask<T>, from: string) {
     const key = `${ask.method} ${from}${ask.to} ${ask.body ?? ''}`
-    // What is signed is never shared: two orders alike are two orders.
-    let answer = sign ? undefined : underway.get(key)
+    let answer = underway.get(key)
     if (!answer) {
       answer = ask.next
-        ? fetchPages(ask, ask.next, from, sign)
-        : ask.together && !sign
+        ? fetchPages(ask, ask.next, from)
+        : ask.together
           ? fetchTogether(ask, ask.together, from)
-          : fetchAnswer(ask, from, sign)
-      if (!sign) {
-        answer = answer.finally(() => underway.delete(key))
-        underway.set(key, answer)
-      }
+          : fetchAnswer(ask, from)
+      underway.set(key, answer)
     }
-    const said = await answer
+    try {
+      return await answer
+    } finally {
+      if (underway.get(key) === answer) underway.delete(key)
+    }
+  }
+  function read<T>(ask: Ask<T>, said: unknown) {
     try {
       return ask.read(said)
     } catch (cause) {
@@ -297,21 +410,30 @@ export function createAsker(options: AskerOptions): Asker {
     }
   }
 
-  return async <T>(first: Ask<T>, sign?: Signer): Promise<T> => {
-    let ask = first
-    for (;;) {
-      try {
-        return await askOnce(ask, sign)
-      } catch (error) {
-        const other =
-          isExchangeError(error) && error.said !== null && !isTemporary(error)
-            ? ask.orElse?.(error.said)
-            : null
-        if (!other) throw error
-        if ('answer' in other) return other.answer
-        ask = other
+  return function ask<T>(question: Ask<T>, sign?: Signer): Promise<T> {
+    let answer: Promise<T>
+    try {
+      const from = question.to.startsWith('/') ? home() : ''
+      // Only a signed, single-page request has a single reader. Read its
+      // reply at the transport boundary without an extra promise per order.
+      const next = sign && question.next
+      if (sign && !next) answer = fetchAnswer(question, from, sign, true)
+      else {
+        const one = next
+          ? fetchPages(question, next, from, sign)
+          : shared(question, from)
+        answer = one.then((said) => read(question, said))
       }
+    } catch (error) {
+      answer = Promise.reject(error)
     }
+    if (!question.orElse) return answer
+    return answer.catch((error: unknown) => {
+      if (!isFinal(error) || error.said === null) throw error
+      const other = question.orElse?.(error.said)
+      if (!other) throw error
+      return 'answer' in other ? other.answer : ask(other, sign)
+    })
   }
 }
 
@@ -333,23 +455,18 @@ function kindOf(status: number): ErrorKind {
   return 'refused'
 }
 
+const reasons: Partial<Record<ErrorKind, string>> = {
+  busy: 'was asked too often and wants a break',
+  region: 'does not serve this region',
+  key: 'did not accept the key',
+  network: 'has trouble of its own right now',
+  unlisted: 'does not have this market',
+  gone: 'has no such open order',
+}
+
+/** @internal */
 export function sentence(name: string, kind: ErrorKind): string {
-  switch (kind) {
-    case 'busy':
-      return `${name} was asked too often and wants a break`
-    case 'region':
-      return `${name} does not serve this region`
-    case 'key':
-      return `${name} did not accept the key`
-    case 'network':
-      return `${name} has trouble of its own right now`
-    case 'unlisted':
-      return `${name} does not have this market`
-    case 'gone':
-      return `${name} has no such open order`
-    default:
-      return `${name} said no`
-  }
+  return `${name} ${reasons[kind] ?? 'said no'}`
 }
 
 /** A `Retry-After` header: seconds, or a moment. */
@@ -361,26 +478,32 @@ function waitOf(header: string | null): number | undefined {
   return Number.isNaN(moment) ? undefined : Math.max(0, moment - Date.now())
 }
 
+function done() {}
+
 /**
  * Lets what only reads go out one after the other, for an exchange whose
  * signatures count up: of two that leave together the second may arrive first,
  * and then the other one is refused. An order waits for none of that.
+ * @internal
  */
 export function inTurn(ask: Asker): Asker {
   const orders = new Set<Promise<unknown>>()
-  let reads: Promise<unknown> = Promise.resolve()
+  let reads: Promise<void> = Promise.resolve()
   return <T>(question: Ask<T>, sign?: Signer): Promise<T> => {
     if (!sign) return ask(question)
     if (question.urgent) {
       const order = ask(question, sign)
-      const over = order.catch(() => {}).finally(() => orders.delete(over))
+      const finish = () => {
+        orders.delete(over)
+      }
+      const over = order.then(finish, finish)
       orders.add(over)
       return order
     }
     const read = reads
-      .then(() => Promise.all(orders))
+      .then(() => (orders.size ? Promise.all(orders) : undefined))
       .then(() => ask(question, sign))
-    reads = read.catch(() => {})
+    reads = read.then(done, done)
     return read
   }
 }

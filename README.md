@@ -8,21 +8,19 @@
 [A live order book](#a-live-order-book) · [An order](#an-order) · [Exchanges](#exchanges) · [Everything it does](#everything-it-does) · [Adding an exchange](docs/adding-an-exchange.md) · [Changelog](CHANGELOG.md) · [Fast Financial Charts](https://github.com/Pairlens/fast-financial-charts) · [Pairlens terminal](https://github.com/Pairlens/trading-terminal)
 
 <a href="#installation"><img src="docs/assets/badge-runs-in.svg" alt="Runs in browsers, Node, Bun and Deno" height="20" /></a>
-<a href="https://www.npmjs.com/package/@pairlens/fast-exchange-connectors?activeTab=dependencies"><img src="docs/assets/badge-dependencies.svg" alt="Its only dependency is noble, for signatures" height="20" /></a>
+<a href="https://www.npmjs.com/package/@pairlens/fast-exchange-connectors?activeTab=dependencies"><img src="docs/assets/badge-dependencies.svg" alt="Both runtime dependencies are noble packages for signatures" height="20" /></a>
 <a href="LICENSE"><img src="docs/assets/badge-license.svg" alt="MIT license" height="20" /></a>
 <a href="https://github.com/Pairlens/fast-exchange-connectors/actions/workflows/nightly.yml"><img src="https://github.com/Pairlens/fast-exchange-connectors/actions/workflows/nightly.yml/badge.svg?branch=main" alt="How last night's look at the real exchanges went" height="20" /></a>
 
 <a href="https://pairlens.finance/connectors#play"><img src="docs/assets/hero.png" alt="Do I have to learn 17 APIs? One API for 17 exchanges: Binance, OKX, Coinbase, Kraken, ByBit, Hyperliquid, KuCoin, Gate, Bitget, MEXC, HTX, Crypto.com, Bitfinex, Bitvavo, Upbit, Kalshi and Polymarket. And yours" width="100%" /></a>
 
-Every exchange in the [Pairlens](https://pairlens.finance) trading terminal runs on this package. We wrote it so that nobody stands between an order and the exchange, and we give it away for the same reason.
+[Pairlens](https://pairlens.finance) uses this package for every exchange in its trading terminal.
 
-You will like it if:
-
-- **You want to learn one thing, not seventeen.** A book, a candle, an order and an error look the same at Kraken as they do at Hyperliquid. Change the exchange and keep your code.
-- **You are tired of looking after connections.** A lost update, a dead line, a laptop that slept: the library notices, repairs the book, fetches the missing candles and carries on.
-- **You want to know what leaves.** Your order goes from your program straight to the exchange, the way you wrote it. No server of ours, no broker code, no fee.
-- **You count kilobytes.** Your page carries the exchanges you import and no others. The prices of OKX are 18 KB, and 34 KB with accounts and orders (minified, brotli).
-- **You read what you run.** An exchange is one file for its prices and one for its accounts. Neither opens a connection, starts a timer or remembers anything.
+- **One API across exchanges.** Books, candles, orders and errors have the same shape on Kraken and Hyperliquid.
+- **Automatic recovery.** After a missed update or disconnect, the library repairs books and fetches missing candles.
+- **Direct orders.** Requests go straight from your app to the exchange. We add no broker code or fee.
+- **Small browser builds.** Import only the exchanges you use. For OKX, minified builds with Brotli take about 11 KiB for requests, 19 KiB for live prices and 35 KiB for trading.
+- **Readable adapters.** Each exchange has separate files for prices and accounts. The shared core manages connections, timers and state.
 
 ## Installation
 
@@ -30,7 +28,7 @@ You will like it if:
 npm i @pairlens/fast-exchange-connectors
 ```
 
-`bun add`, `pnpm add` and `yarn add` work the same way. It is made of ES modules with type declarations and runs in browsers, Node 22 and later, Bun and Deno. Its one dependency is [noble](https://paulmillr.com/noble/), for signatures.
+`bun add`, `pnpm add` and `yarn add` work the same way. It is made of ES modules with type declarations and runs in browsers, Node 22 and later, Bun and Deno. It uses `@noble/hashes` and `@noble/curves` for signatures, with built-in HMAC on Node. A bundler can leave both packages out of a page that uses only prices. If you serve raw modules with a handwritten import map, map `#hmac` to the package's `dist/core/browser-hmac.js`. See the [import map example](docs/RELEASING.md#check-both-signing-implementations).
 
 ## A live order book
 
@@ -57,6 +55,28 @@ exchange.close()
 You get a whole book, sorted, every time it changes. Behind that one call the library finds the market, opens a connection, asks for the book, puts the changes into it and checks that none went missing.
 
 Does your app only show prices? Import `okxPrices` in place of `okx`. The code for accounts and orders stays out of your page then, which is about half of it. Every exchange has one, such as `binancePrices` and `krakenFuturesPrices`.
+
+## Prices without a live connection
+
+For a page that asks for a price, a book or some history, use `createMarketReader` with the prices import. This leaves the code for connections and accounts out of the page.
+
+```ts
+import { createMarketReader } from '@pairlens/fast-exchange-connectors'
+import { okxPrices } from '@pairlens/fast-exchange-connectors/okx'
+
+const reader = createMarketReader(okxPrices)
+try {
+  const book = await reader.book({ base: 'BTC', quote: 'USDT' })
+  console.log(book.bids[0], book.asks[0])
+} finally {
+  reader.close()
+}
+```
+
+The reader has the same public requests as `createExchange`. Check `reader.has` to see which ones the exchange can answer. For subscriptions, accounts or prices that only come over a socket, such as Kraken spot tickers, use `createExchange`.
+
+See [speed, memory and download sizes](docs/performance.md) and [signed order latency](docs/order-latency.md).
+[Run the comparison](docs/benchmark.md) against the latest clients or replay a weekly result.
 
 ## Candles without holes
 

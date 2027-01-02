@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 /** A book in each of the ways exchanges tell one. */
 import { describe, expect, it } from 'bun:test'
-import { BookKeeper } from '../core/book'
+import { BookKeeper, significant } from '../core/book'
 import type { BookNews } from '../format'
 import type { Book, Level } from '../types'
 
@@ -37,6 +37,62 @@ describe('a book', () => {
     expect(prices(keeper)).toEqual([
       [100, 99, 98],
       [101, 102],
+    ])
+  })
+
+  it('takes repeated prices in arrival order, even when the worst came first', () => {
+    const keeper = new BookKeeper()
+    const bids: Array<Level> = [
+      [90, 1],
+      [91, 2],
+      [91, 4],
+      [92, 0],
+      [93, 1],
+    ]
+    const asks: Array<Level> = [
+      [100, 1],
+      [99, 2],
+      [99, 0],
+      [98, 3],
+    ]
+    keeper.take({ whole: true, bids, asks })
+    expect(keeper.top(10).bids).toEqual([
+      [93, 1],
+      [91, 4],
+      [90, 1],
+    ])
+    expect(keeper.top(10).asks).toEqual([
+      [98, 3],
+      [100, 1],
+    ])
+  })
+
+  it('keeps neighbouring prices distinct when both best prices change', () => {
+    const keeper = new BookKeeper()
+    const next = 1 + Number.EPSILON
+    const above = next + Number.EPSILON
+    const last = above + Number.EPSILON
+    keeper.take({ whole: true, bids: [[1, 2]], asks: [[last, 3]] })
+    keeper.take({
+      bids: [
+        [next, 4],
+        [next, 5],
+      ],
+      asks: [
+        [above, 6],
+        [above, 7],
+      ],
+    })
+    const before = keeper.top(2)
+    keeper.take({ bids: [[next, 0]], asks: [[above, 0]] })
+    expect(prices(keeper)).toEqual([[1], [last]])
+    expect(before.bids).toEqual([
+      [next, 5],
+      [1, 2],
+    ])
+    expect(before.asks).toEqual([
+      [above, 7],
+      [last, 3],
     ])
   })
 
@@ -89,6 +145,134 @@ describe('a book', () => {
     const book = keeper.top(Infinity)
     expect(book.bids).toEqual([...bids].sort(([a], [b]) => b - a))
     expect(book.asks).toEqual([...asks].sort(([a], [b]) => a - b))
+  })
+
+  it('can replace a deep book without changing its earlier views', () => {
+    const keeper = new BookKeeper()
+    const rows = (depth: number, step: number, size: number) =>
+      Array.from({ length: depth }, (_, i): Level => [
+        5_000 + step * (i + 1),
+        size,
+      ])
+    const history: Array<Book> = []
+    const depths = [2_000, 2_000, 1_999, 1_500, 2_500, 0, 100, 1_200]
+    for (const [ts, depth] of depths.entries()) {
+      const bids = rows(depth, -1, ts + 1)
+      const asks = rows(depth, 1, ts + 2)
+      expect(keeper.take({ whole: true, bids, asks, ts })).toBe('in')
+      // The decoder can reuse its lists once the keeper has read them.
+      bids.reverse()
+      asks.length = 0
+      history.push(keeper.top(Infinity))
+      if (depth > 1_000) {
+        expect(keeper.take({ bids: [[4_000, 0]], asks: [[6_000, 44]] })).toBe(
+          'in',
+        )
+        const edited = keeper.top(Infinity)
+        expect(edited.bids).toHaveLength(depth - 1)
+        expect(edited.bids[999][0]).toBe(3_999)
+        expect(edited.asks[999]).toEqual([6_000, 44])
+      }
+    }
+    for (const [ts, depth] of depths.entries()) {
+      expect(history[ts]).toEqual({
+        bids: rows(depth, -1, ts + 1),
+        asks: rows(depth, 1, ts + 2),
+        ts,
+      })
+    }
+  })
+
+  it('counts fractional contracts to fourteen significant digits', () => {
+    for (const [contracts, unit] of [
+      [3, 0.1],
+      [7, 0.01],
+      [1, 1e-12],
+      [5, 0.00000001],
+      [1, 999_999.99999999],
+      [1, 1_000_000.00000001],
+      [1, 1_234_567.12345678],
+      [1, 99_999_999_999_999],
+      [1, 100_000_000_000_001],
+    ]) {
+      const keeper = new BookKeeper({}, unit)
+      keeper.take({ whole: true, bids: [[99, contracts]], asks: [] })
+      const expected = Number((contracts * unit).toPrecision(14))
+      expect(keeper.top(1).bids).toEqual([[99, expected]])
+    }
+  })
+
+  it('keeps the same rounding on both sides of a decimal boundary', () => {
+    // Include the neighbours of a power of ten, where a decimal place changes.
+    const values = [
+      Number.MIN_VALUE,
+      1e-12,
+      1e-8,
+      0.1,
+      0.3,
+      10,
+      999_999.99999999,
+      1e6,
+      1e14,
+    ]
+    for (const value of values) {
+      for (const sign of [-1, 1]) {
+        const amounts = [-32, -5, -1, 0, 1, 5, 32].map(
+          (steps) => sign * value * (1 + steps * Number.EPSILON),
+        )
+        expect(amounts.map(significant)).toEqual(
+          amounts.map((amount) => Number(amount.toPrecision(14))),
+        )
+      }
+    }
+    expect(significant(-0)).toBe(-0)
+  })
+
+  it('brings up deeper prices as hundreds of the best go away', () => {
+    const keeper = new BookKeeper()
+    const bids = Array.from({ length: 2500 }, (_, i): Level => [3000 - i, 1])
+    Object.freeze(bids)
+    keeper.take({ whole: true, bids, asks: [], upTo: bids.length })
+    const before = keeper.top(600)
+    expect(before.bids).toEqual(bids.slice(0, 600))
+    const gone = Array.from({ length: 900 }, (_, i) => i)
+    expect(
+      keeper.take({
+        bids: [
+          [100, 2],
+          [2100, 5],
+        ],
+        asks: [],
+        gone: [[...gone, 2000], []],
+      }),
+    ).toBe('in')
+    expect(keeper.top(Infinity).bids).toEqual([
+      [2100, 5],
+      ...bids.slice(901, 2000),
+      ...bids.slice(2001),
+    ])
+    expect(before.bids).toEqual(bids.slice(0, 600))
+  })
+
+  it('keeps only the same view at the same depth', () => {
+    const keeper = new BookKeeper()
+    keeper.take(whole())
+    const before = keeper.top(1)
+    keeper.take(bid(99, 7, { ts: 2 }))
+    const after = keeper.top(1)
+    expect(after.ts).toBe(2)
+    expect(after.bids).toBe(before.bids)
+    expect(keeper.top(2).bids).toEqual([
+      [100, 2],
+      [99, 7],
+    ])
+    expect(keeper.top(2).asks).toHaveLength(2)
+    keeper.take(bid(99, 0))
+    expect(keeper.top(2).bids).toEqual([
+      [100, 2],
+      [98, 3],
+    ])
+    expect(keeper.top(1).bids).toEqual(before.bids)
   })
 
   it('hands out the same list again for a side nothing happened on', () => {
@@ -154,6 +338,14 @@ describe('a book', () => {
     expect(keeper.take({ bids: [], asks: [], after: 15, seq: 15 })).toBe('in')
     expect(keeper.take(bid(96, 1, { after: 15, seq: 3 }))).toBe('in')
     expect(keeper.take(bid(95, 1, { after: 4, seq: 5 }))).toBe('gap')
+  })
+
+  it('does not apply an update with an unreadable sequence or range start', () => {
+    const keeper = new BookKeeper()
+    keeper.take(whole(10))
+    expect(keeper.take(bid(100, 3, { seq: Number.NaN }))).toBe('gap')
+    expect(keeper.take(bid(100, 4, { seq: 11, from: Number.NaN }))).toBe('gap')
+    expect(keeper.top(1).bids).toEqual([[100, 2]])
   })
 
   it('joins a stream to a book by request (Binance, KuCoin, MEXC)', () => {

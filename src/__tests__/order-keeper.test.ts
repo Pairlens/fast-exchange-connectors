@@ -2,10 +2,16 @@
 // SPDX-License-Identifier: MIT
 /** One order out of the pieces an exchange tells it in. */
 import { afterEach, describe, expect, it } from 'bun:test'
-import { OrderKeeper } from '../core/order-keeper'
+import {
+  addNews,
+  fillsOf,
+  joinNews,
+  createOrderKeeper,
+  wholeOrder,
+} from '../core/order-keeper'
 import { market, until, wait } from './pretend'
 import type { Fill, OrderNews, OrderOut } from '../format'
-import type { OrderKeeperOptions } from '../core/order-keeper'
+import type { OrderKeeper, OrderKeeperOptions } from '../core/order-keeper'
 import type { AccountOrder } from '../types'
 
 const A = market('A')
@@ -70,7 +76,7 @@ function start(
   const heard: Array<AccountOrder> = []
   const lookedUp: Array<string> = []
   let fillsAsked = 0
-  const made = new OrderKeeper({
+  const made = createOrderKeeper({
     market: (id) => (id === 'AUSD' ? A : null),
     order: async (_, id) => {
       lookedUp.push(id)
@@ -89,6 +95,67 @@ function start(
 }
 
 describe('an order', () => {
+  it('distinguishes a complete fill from a fraction still open', () => {
+    const contract = { ...A, contractSize: 0.01 }
+    const size = '1000000000000.0000000000000001'
+    const filled = '10000000000.000000000000000001'
+    for (const amount of [size, size + '0']) {
+      expect(
+        wholeOrder(news({ size, filled: amount }), contract, null),
+      ).toMatchObject({
+        size: filled,
+        filled,
+        state: 'filled',
+      })
+    }
+    expect(
+      wholeOrder(news({ size, filled: '1000000000000' }), contract, null),
+    ).toMatchObject({
+      size: filled,
+      filled: '10000000000',
+      state: 'open',
+    })
+    expect(
+      wholeOrder(news({ size: '0', filled: size }), contract, null),
+    ).toMatchObject({
+      size: filled,
+      filled,
+      state: 'open',
+    })
+  })
+
+  it('links numbers only on the same market without changing the source orders', () => {
+    const original = Object.freeze(news({ id: 'a', nowId: 'b', ownId: 'mine' }))
+    const next = Object.freeze(news({ id: 'b', filled: '1', updatedAt: 200 }))
+    const other = Object.freeze(news({ id: 'b', marketId: 'BUSD' }))
+    const orders = joinNews([original, other, next])
+    expect(orders).toHaveLength(2)
+    expect(orders[0]).toMatchObject({
+      id: 'a',
+      ownId: 'mine',
+      nowId: 'b',
+      filled: '1',
+    })
+    expect(orders[1]).toEqual(other)
+    expect(next.id).toBe('b')
+    expect(next.nowId).toBeUndefined()
+    expect(original.filled).toBe('0')
+  })
+
+  it('owns its first update even when there was no earlier order to merge', () => {
+    const { keeper: at, heard } = start()
+    const first = Object.freeze(news({ ownId: 'client', updatedAt: undefined }))
+    at.takeOrders([first])
+    at.takeFills([fill('a')])
+    expect(first.updatedAt).toBeUndefined()
+    expect(heard).toHaveLength(2)
+    expect(heard[1]).toMatchObject({
+      clientOrderId: 'client',
+      updatedAt: 200,
+      filled: '1',
+    })
+  })
+
   it('is told once for each thing that happens to it', () => {
     const { keeper: at, states, heard } = start()
     at.takeOrders([news()])
@@ -130,10 +197,68 @@ describe('an order', () => {
     expect(heard[0]).toMatchObject({ state: 'filled', averagePrice: '10' })
   })
 
+  it('ignores a fill request that outlives its order in the history', async () => {
+    let finish: ((all: Array<Fill>) => void) | undefined
+    const { keeper: at, heard } = start(
+      {},
+      {
+        fills: () =>
+          new Promise((resolve) => {
+            finish = resolve
+          }),
+      },
+    )
+    at.takeOrders([news({ filled: '1' })])
+    await until(() => finish !== undefined, 3000)
+    // The old order falls out while the exchange is answering. Another
+    // order then arrives under the same number on the same market.
+    at.takeOrders(
+      Array.from({ length: 1_000 }, (_, i) => news({ id: 'later' + i })),
+    )
+    at.takeOrders([news({ createdAt: 555, updatedAt: 555 })])
+    finish!([fill('old')])
+    await wait(0)
+    expect(heard).toHaveLength(1001)
+    expect(heard.at(-1)).toMatchObject({ id: '1', createdAt: 555, filled: '0' })
+  })
+
   it('stays over when an older word comes late', () => {
     const { keeper: at, states } = start()
     at.takeOrders([news({ state: 'cancelled' }), news()])
     expect(states()).toEqual(['cancelled 0'])
+  })
+
+  it('leaves out missing fields without losing a price or a size already known', () => {
+    const { keeper: at, heard } = start()
+    at.takeOrders([news()])
+    const change = Object.freeze(
+      news({ price: undefined, size: undefined, state: 'cancelled' }),
+    )
+    at.takeOrders([change])
+    expect(heard.at(-1)).toMatchObject({
+      price: '10',
+      size: '2',
+      state: 'cancelled',
+    })
+  })
+
+  it('keeps absent fields distinct from explicit null and false', () => {
+    const known = Object.freeze(
+      news({ ownId: 'original', reduceOnly: true, why: 'reason' }),
+    )
+    const partial = Object.freeze(
+      news({
+        ownId: undefined,
+        paired: undefined,
+        reduceOnly: false,
+        why: null,
+      }),
+    )
+    const merged = addNews(known, partial)
+    expect(merged.ownId).toBe('original')
+    expect(Object.hasOwn(merged, 'paired')).toBe(false)
+    expect(merged.reduceOnly).toBe(false)
+    expect(merged.why).toBeNull()
   })
 
   it('that never waited may be over with a part of it', () => {
@@ -189,6 +314,81 @@ describe('an order that goes on under another number', () => {
     nowId: '9',
   }
   const later = { linksLater: true, holdMs: 30, fills: undefined }
+
+  it('keeps later trades and their fees on the original stop', () => {
+    const { keeper: at, heard, lookedUp } = start()
+    at.takeOrders([waits(), linked])
+    const first = fill('a', { orderId: '9', price: '8' })
+    at.takeFills([{ ...first, fee: null }])
+    at.takeFills([first, fill('b', { orderId: '9', price: '9' })], true)
+    expect(lookedUp).toEqual([])
+    expect(heard.at(-1)).toMatchObject({
+      id: '1',
+      trigger: { stop: '9' },
+      state: 'filled',
+      filled: '2',
+      averagePrice: '8.5',
+      fee: { amount: '0.02', currency: 'USD' },
+    })
+  })
+
+  it('recognizes the new number from the first list of open orders', () => {
+    const { keeper: at, heard } = start()
+    at.takeList([waits({ nowId: '9' })])
+    expect(heard).toHaveLength(0)
+    at.takeFills([fill('a', { orderId: '9' })])
+    expect(heard).toMatchObject([{ id: '1', filled: '1', averagePrice: '10' }])
+  })
+
+  it('finds the execution in a list of trades, scoped to the market', () => {
+    const first = fill('a', { orderId: '9' })
+    const trades = fillsOf([first, { ...first, marketId: 'other' }])
+    expect(trades(linked)).toEqual([first])
+    const original = fill('b')
+    expect(fillsOf([original])(linked)).toEqual([original])
+  })
+
+  it('asks for missing trades under the new number only once', async () => {
+    const {
+      keeper: at,
+      heard,
+      asked,
+    } = start({
+      fills: [
+        fill('a', { orderId: '9', size: '2' }),
+        fill('b', { orderId: '9', marketId: 'other', price: '11' }),
+      ],
+    })
+    at.takeOrders([waits(), linked, became({ state: 'filled', filled: '2' })])
+    await until(() => heard.length > 1, 3000)
+    expect(asked()).toBe(1)
+    expect(heard.at(-1)).toMatchObject({
+      id: '1',
+      filled: '2',
+      averagePrice: '10',
+      fee: { amount: '0.01', currency: 'USD' },
+    })
+  })
+
+  it('carries over one or several trades already heard under the new number', () => {
+    const { keeper: at, heard } = start({}, { fills: undefined })
+    for (const count of [1, 2]) {
+      const id = 'first-' + count
+      const nowId = 'next-' + count
+      at.takeOrders([waits({ id }), became({ id: nowId })])
+      const trades = Array.from({ length: count }, (_, index) =>
+        fill(String(index), { orderId: nowId }),
+      )
+      at.takeFills(trades)
+      at.takeOrders([{ ...linked, id, nowId }])
+      expect(heard.at(-1)).toMatchObject({
+        id,
+        filled: String(count),
+        averagePrice: '10',
+        trigger: { stop: '9' },
+      })
+    }
+  })
 
   it('stays the one it was, however late that is said (Binance)', () => {
     const { keeper: at, heard, states } = start({}, later)
@@ -318,6 +518,25 @@ describe('what an order cost, where no message says it', () => {
     })
   })
 
+  it('does not replace two fills with one returned twice', async () => {
+    const { keeper: at, heard, of } = asks([fill('x'), fill('x')])
+    at.takeOrders([news()], [free('a'), free('b', { price: '11' })])
+    await until(() => of.length === 1, 4_000)
+    await wait(0)
+    expect(heard).toHaveLength(1)
+    expect(heard.at(-1)).toMatchObject({
+      state: 'filled',
+      filled: '2',
+      averagePrice: '10.5',
+      fee: null,
+    })
+    at.takeFills([fill('a')])
+    expect(heard.at(-1)).toMatchObject({
+      filled: '2',
+      fee: { amount: '0.01', currency: 'USD' },
+    })
+  })
+
   it('may be said by a second word about the same trade', () => {
     const { keeper: at, heard } = start()
     at.takeOrders(
@@ -332,6 +551,32 @@ describe('what an order cost, where no message says it', () => {
     at.takeFills([free('a', { size: '2' })])
     expect(heard).toHaveLength(2)
     expect(heard.at(-1)?.fee).toEqual(cost)
+  })
+
+  it('updates the exact total after each partial fill, even when a trade is replaced', () => {
+    const { keeper: at, heard } = start()
+    at.takeOrders([news()])
+    at.takeFills([free('a', { size: '0.1', price: '8' })])
+    at.takeFills([fill('b', { size: '0.2', price: '10' })])
+    expect(heard.at(-1)).toMatchObject({
+      filled: '0.3',
+      averagePrice: '9.333333333333',
+    })
+    const withFee = fill('a', { size: '0.3', price: '9' })
+    at.takeFills([withFee, withFee])
+    expect(heard.at(-1)).toMatchObject({
+      filled: '0.5',
+      averagePrice: '9.4',
+      fee: { amount: '0.02', currency: 'USD' },
+    })
+    at.takeFills([fill('c', { fee: { amount: '0.1', currency: 'A' } })])
+    at.takeFills([fill('d', { size: '0.5' })])
+    expect(heard.at(-1)).toMatchObject({
+      filled: '2',
+      averagePrice: '9.85',
+      state: 'filled',
+      fee: null,
+    })
   })
 
   it('is not asked for an order that bought nothing', async () => {
@@ -382,6 +627,66 @@ describe('an order that comes back under the same id of ours', () => {
       news({ id: '9', ownId: 'own-1' }),
     ])
     expect(heard.map(({ id }) => id)).toEqual(['1', '9'])
+  })
+
+  it('uses the earliest matching order even when its trigger came later', () => {
+    const { keeper: at, heard } = start({}, { fills: undefined })
+    const ownId = 'same'
+    at.takeOrders([
+      news({ id: 'first', ownId }),
+      news({ id: 'second', ownId, trigger: stop }),
+      news({ id: 'first', ownId, trigger: stop }),
+      news({ id: 'third', ownId, state: 'filled', filled: '2' }),
+    ])
+    expect(heard.at(-1)).toMatchObject({ id: 'first', state: 'filled' })
+  })
+
+  it('forgets the trigger with the order when the history is full', () => {
+    const { keeper: at, heard } = start({}, { fills: undefined })
+    at.takeOrders([news({ id: 'old', ownId: 'again', trigger: stop })])
+    at.takeOrders(
+      Array.from({ length: 1_000 }, (_, i) => news({ id: String(i) })),
+    )
+    at.takeOrders([news({ id: 'new', ownId: 'again' })])
+    expect(heard.at(-1)).toMatchObject({ id: 'new', trigger: null })
+  })
+
+  it('still tells of a cancellation when every remembered order is open', () => {
+    const { keeper: at, heard } = start({}, { fills: undefined })
+    at.takeList(
+      Array.from({ length: 1_000 }, (_, i) => news({ id: String(i) })),
+    )
+    at.takeOrders([news({ id: 'new', state: 'cancelled' })])
+    expect(heard).toMatchObject([{ id: 'new', state: 'cancelled' }])
+  })
+
+  it('keeps an older trigger when a more recent order has finished', () => {
+    const { keeper: at, heard } = start({}, { fills: undefined })
+    at.takeList([
+      news({ id: 'first', ownId: 'mine', trigger: stop }),
+      ...Array.from({ length: 999 }, (_, i) => news({ id: String(i) })),
+    ])
+    at.takeOrders([
+      news({ id: '7', state: 'cancelled' }),
+      news({ id: 'new' }),
+      news({ id: 'later', ownId: 'mine', state: 'filled', filled: '2' }),
+    ])
+    expect(heard.at(-1)).toMatchObject({ id: 'first', state: 'filled' })
+  })
+
+  it('joins a trigger to the oldest open order before making room', () => {
+    const { keeper: at, heard } = start({}, { fills: undefined })
+    at.takeList(
+      Array.from({ length: 1_000 }, (_, i) =>
+        news({ id: String(i), filled: i === 0 ? '1' : '0' }),
+      ),
+    )
+    at.takeOrders([
+      news({ id: 'first', nowId: '0', trigger: stop, state: 'cancelled' }),
+    ])
+    expect(heard).toMatchObject([
+      { id: 'first', state: 'cancelled', filled: '1' },
+    ])
   })
 })
 

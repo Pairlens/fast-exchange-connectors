@@ -58,67 +58,57 @@ const DEFAULT_TICK_MS = 1_000
 const DEFAULT_THRESHOLD_MS = 20_000
 
 export class WakeMonitor {
-  private listeners = new Set<WakeListener>()
-  private timer: ReturnType<typeof setInterval> | null = null
-  private stopOnline: (() => void) | null = null
-  private lastTickAt = 0
+  #listeners = new Set<WakeListener>()
+  #stop?: () => void
+  readonly #opts: WakeMonitorOptions
 
-  constructor(private readonly opts: WakeMonitorOptions = {}) {}
+  constructor(opts: WakeMonitorOptions = {}) {
+    this.#opts = opts
+  }
 
   /**
    * Register a listener. The clock probe runs only while at least one listener
    * is registered, so a process that holds no sockets holds no timer either.
    */
   subscribe(listener: WakeListener): () => void {
-    this.listeners.add(listener)
-    this.start()
+    this.#listeners.add(listener)
+    if (!this.#stop) {
+      const {
+        now = Date.now,
+        tickMs = DEFAULT_TICK_MS,
+        thresholdMs = DEFAULT_THRESHOLD_MS,
+        subscribeOnline = subscribeGlobalOnline,
+      } = this.#opts
+      let last = now()
+      const timer = setInterval(() => {
+        const at = now()
+        const gapMs = at - last
+        last = at
+        if (gapMs >= thresholdMs) this.#notify({ reason: 'resume', gapMs })
+      }, tickMs)
+      // Let a CLI exit when only this timer remains.
+      const clock = timer as unknown as { unref?: () => void }
+      clock.unref?.()
+      // An online hook may run immediately and add another listener.
+      let offline: (() => void) | null
+      this.#stop = () => {
+        this.#stop = undefined
+        clearInterval(timer)
+        offline?.()
+      }
+      offline = subscribeOnline.call(this.#opts, () =>
+        this.#notify({ reason: 'online', gapMs: 0 }),
+      )
+    }
     return () => {
-      this.listeners.delete(listener)
-      if (this.listeners.size === 0) this.stop()
+      this.#listeners.delete(listener)
+      if (!this.#listeners.size) this.#stop?.()
     }
   }
 
-  private start(): void {
-    if (this.timer) return
-    const now = this.opts.now ?? Date.now
-    this.lastTickAt = now()
-
-    const timer = setInterval(
-      () => this.tick(),
-      this.opts.tickMs ?? DEFAULT_TICK_MS,
-    )
-    // Never be the reason a CLI process stays alive. No-op in browsers.
-    const unrefable = timer as unknown as { unref?: () => void }
-    unrefable.unref?.()
-    this.timer = timer
-
-    const handler = () => this.notify({ reason: 'online', gapMs: 0 })
-    this.stopOnline = this.opts.subscribeOnline
-      ? this.opts.subscribeOnline(handler)
-      : subscribeGlobalOnline(handler)
-  }
-
-  private stop(): void {
-    if (this.timer) {
-      clearInterval(this.timer)
-      this.timer = null
-    }
-    this.stopOnline?.()
-    this.stopOnline = null
-  }
-
-  private tick(): void {
-    const now = (this.opts.now ?? Date.now)()
-    const gapMs = now - this.lastTickAt
-    this.lastTickAt = now
-    if (gapMs >= (this.opts.thresholdMs ?? DEFAULT_THRESHOLD_MS)) {
-      this.notify({ reason: 'resume', gapMs })
-    }
-  }
-
-  private notify(event: WakeEvent): void {
+  #notify(event: WakeEvent): void {
     // Snapshot: a listener may unsubscribe itself while handling the event.
-    for (const listener of [...this.listeners]) listener(event)
+    for (const listener of [...this.#listeners]) listener(event)
   }
 }
 
@@ -129,4 +119,4 @@ function subscribeGlobalOnline(handler: () => void): (() => void) | null {
 }
 
 /** Shared monitor — one clock probe for every session in the process. */
-export const wakeMonitor = new WakeMonitor()
+export const wakeMonitor = /* @__PURE__ */ new WakeMonitor()

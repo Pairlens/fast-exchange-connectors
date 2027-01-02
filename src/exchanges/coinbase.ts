@@ -24,6 +24,7 @@
  *   does not.
  */
 
+import { spot, level } from '../core/rows'
 import { withAccount } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import {
@@ -125,9 +126,11 @@ const market = (raw: Product): Market => ({
  * too, unless USDC has one of its own for that coin.
  */
 export function marketsInPage(raws: Array<ExchangeProduct>): Array<Market> {
-  const online = raws.filter(({ status }) => status === 'online')
-  const ids = new Set(online.map(({ id }) => id))
-  return online.flatMap((raw) => {
+  const ids = new Set<string>()
+  for (const raw of raws) if (raw.status === 'online') ids.add(raw.id)
+  const all: Array<Market> = []
+  for (const raw of raws) {
+    if (raw.status !== 'online') continue
     const { id, base_currency: base, quote_currency: quote } = raw
     const own: Market = {
       id,
@@ -140,11 +143,13 @@ export function marketsInPage(raws: Array<ExchangeProduct>): Array<Market> {
       contractSize: 1,
       own: { book: id },
     }
-    const twin = `${base}-USDC`
-    return quote === 'USD' && base !== 'USDC' && !ids.has(twin)
-      ? [own, { ...own, id: twin, quote: 'USDC' }]
-      : [own]
-  })
+    all.push(own)
+    if (quote === 'USD' && base !== 'USDC') {
+      const twin = `${base}-USDC`
+      if (!ids.has(twin)) all.push({ ...own, id: twin, quote: 'USDC' })
+    }
+  }
+  return all
 }
 
 const TIMEFRAMES: Partial<Record<Timeframe, string>> = {
@@ -168,13 +173,11 @@ const candle = ([at, low, high, open, close, volume]: RawCandle): Candle => ({
 
 const trade = (raw: RawTrade): Trade => ({
   id: String(raw.trade_id),
-  price: Number(raw.price),
-  size: Number(raw.size),
+  price: +raw.price,
+  size: +raw.size,
   side: raw.side === 'buy' ? 'sell' : 'buy',
   ts: Date.parse(raw.time),
 })
-
-const level = ([price, size]: RawLevel): Level => [Number(price), Number(size)]
 
 const change = (last: number, open: number): number | null =>
   open > 0 ? ((last - open) / open) * 100 : null
@@ -182,11 +185,11 @@ const change = (last: number, open: number): number | null =>
 /** A day of a book, with no word of what waits in it. */
 type Day = Record<'open' | 'high' | 'low' | 'last' | 'volume', string>
 const day = (raw: Day): Partial<Ticker> => ({
-  last: Number(raw.last),
-  high24h: Number(raw.high),
-  low24h: Number(raw.low),
-  volume24h: Number(raw.volume),
-  change24h: change(Number(raw.last), Number(raw.open)),
+  last: +raw.last,
+  high24h: +raw.high,
+  low24h: +raw.low,
+  volume24h: +raw.volume,
+  change24h: change(+raw.last, +raw.open),
 })
 
 /** Its channels by what we call them. */
@@ -198,11 +201,14 @@ const CHANNELS = {
 type Channel = keyof typeof CHANNELS
 type Wish = { channel: Channel; id: string }
 
-const topic = (channel: Channel, of: Market, socket: string): Topic => ({
-  name: `${channel}:${bookOf(of)}`,
-  ask: { channel, id: bookOf(of) } satisfies Wish,
-  socket,
-})
+const topic = (channel: Channel, of: Market, socket: string): Topic => {
+  const id = bookOf(of)
+  return {
+    name: `${channel}:${id}`,
+    ask: { channel, id } satisfies Wish,
+    socket,
+  }
+}
 
 const frame = (type: 'subscribe' | 'unsubscribe', wishes: Array<Wish>) => {
   const ids = (of: string) =>
@@ -221,18 +227,18 @@ function read(said: any): Array<News> {
   const id: string = said.product_id
   switch (said.type) {
     case 'ticker': {
-      const last = Number(said.price)
+      const last = +said.price
       return [
         {
           on: `ticker:${id}`,
           ticker: {
             last,
-            bid: Number(said.best_bid),
-            ask: Number(said.best_ask),
-            high24h: Number(said.high_24h),
-            low24h: Number(said.low_24h),
-            volume24h: Number(said.volume_24h),
-            change24h: change(last, Number(said.open_24h)),
+            bid: +said.best_bid,
+            ask: +said.best_ask,
+            high24h: +said.high_24h,
+            low24h: +said.low_24h,
+            volume24h: +said.volume_24h,
+            change24h: change(last, +said.open_24h),
             ts: Date.parse(said.time),
           },
         },
@@ -252,21 +258,14 @@ function read(said: any): Array<News> {
         },
       ]
     case 'l2update': {
-      const side = (name: string): Array<Level> =>
-        said.changes
-          .filter(([which]: [string]) => which === name)
-          .map(([, price, size]: [string, string, string]) =>
-            level([price, size]),
-          )
+      const bids: Array<Level> = []
+      const asks: Array<Level> = []
+      for (const [which, price, size] of said.changes) {
+        const side = which === 'buy' ? bids : which === 'sell' ? asks : null
+        side?.push([+price, +size])
+      }
       return [
-        {
-          on: `book:${id}`,
-          book: {
-            bids: side('buy'),
-            asks: side('sell'),
-            ts: Date.parse(said.time),
-          },
-        },
+        { on: `book:${id}`, book: { bids, asks, ts: Date.parse(said.time) } },
       ]
     }
     // What it says to every question, ours to keep the connection open too.
@@ -332,18 +331,7 @@ export const coinbasePrices: PriceFile = {
   ],
   // A pair in USDC may be a book in dollars or its own, and only the list knows.
   guess: (base, quote, settle) =>
-    settle || quote === 'USDC'
-      ? null
-      : {
-          id: `${base}-${quote}`,
-          kind: 'spot',
-          base,
-          quote,
-          open: true,
-          price: {},
-          size: { step: '1' },
-          contractSize: 1,
-        },
+    settle || quote === 'USDC' ? null : spot(`${base}-${quote}`, base, quote),
 
   timeframes: TIMEFRAMES,
   folds: { '30m': '15m', '2h': '1h', '4h': '1h', '12h': '6h', '1w': '1d' },
@@ -383,11 +371,14 @@ export const coinbasePrices: PriceFile = {
   watchTrades: (of) => ({ topics: [topic('trades', of, 'prices')] }),
 
   book: (of) =>
-    get(`/${bookOf(of)}/book?level=2`, ({ bids, asks }) => ({
-      bids: bids.map(level),
-      asks: asks.map(level),
-      whole: true,
-    })),
+    get(
+      `/${bookOf(of)}/book?level=2`,
+      ({ bids, asks }: { bids: Array<RawLevel>; asks: Array<RawLevel> }) => ({
+        bids: bids.map(level),
+        asks: asks.map(level),
+        whole: true,
+      }),
+    ),
   watchBook: (of) => ({ topics: [topic('book', of, 'books')] }),
 }
 

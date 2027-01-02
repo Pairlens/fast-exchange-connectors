@@ -4,6 +4,7 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { createAccount } from '../core/account'
 import { createExchange } from '../core/exchange'
+import { marketsById } from '../core/markets'
 import { ExchangeError, asExchangeError } from '../errors'
 import {
   FakeNet,
@@ -65,6 +66,78 @@ const why = async (account: Account, order: Order): Promise<string> => {
 }
 
 describe('an order', () => {
+  it('only checks fields that belong to the order itself', async () => {
+    const { account, net } = start()
+    net.answer('/place', { id: '77' })
+    const order = Object.assign(Object.create({ extra: true }), limit())
+    expect(await why(account, order)).toBe('accepted')
+    order.extra = true
+    expect(await why(account, order)).toContain('no field called extra')
+    expect(net.sent).toHaveLength(1)
+  })
+
+  it('remembers a rewritten id until the wire spelling is reused', async () => {
+    const { account, net } = start({
+      ownId: (id) => (id === 'needs changing' ? 'short' : id),
+    })
+    let next = 0
+    net.answer('/place', () => ({ id: String(++next) }))
+    const place = async (clientOrderId: string) => {
+      expect(await why(account, limit({ clientOrderId }))).toBe('accepted')
+      const id = String(next)
+      // Here the exchange only gives its own order number back.
+      const order = { id, marketId: A.id, state: 'open', size: '5' }
+      net.answer('/order?', { order })
+      expect((await account.order(A, { id }))?.clientOrderId).toBe(
+        clientOrderId,
+      )
+    }
+    await place('plain')
+    await place('needs changing')
+    await place('short')
+  })
+
+  it('keeps the right order numbers when a full history reuses a client id', async () => {
+    let next = 0
+    const net = new FakeNet()
+      .answer('/markets', [A])
+      .answer('/place', () => ({ id: 'n' + next++ }))
+      .answer('/order?', { order: null })
+    const file = pretend({
+      account: pretendAccount({
+        ownId: (id) => (Number(id) < 3 ? 'own-' + id : id),
+      }),
+      budget: { weight: 10_000, perMs: 1000 },
+    })
+    open = createExchange(file, { network: net.network })
+    const account = open.connect({ key: { word: 'secret' } })
+    const place = (id: number) =>
+      account.placeOrder(limit({ clientOrderId: String(id) }))
+    const lookup = async (clientOrderId: string) => {
+      await account.order(A, { clientOrderId })
+      return net.asked.at(-1)?.split('&').at(-1)
+    }
+
+    for (let id = 0; id <= 5000; id++) await place(id)
+    // The following unchanged ids still evict the oldest rewritten one.
+    const remembered = async (ownId: string) => {
+      const order = { id: 'n', ownId, marketId: A.id, state: 'open', size: '5' }
+      net.answer('/open', [order])
+      return (await account.openOrders())[0].clientOrderId
+    }
+    expect(await remembered('own-0')).toBe('own-0')
+    expect(await remembered('own-1')).toBe('1')
+    expect(await lookup('0')).toBe('own-0')
+    expect(await lookup('1')).toBe('n1')
+    await place(1)
+    await place(5001)
+    // The new number for 1 stays. The oldest one is now the number for 2.
+    expect(await lookup('1')).toBe('n5001')
+    expect(await lookup('2')).toBe('own-2')
+    expect(await lookup('3')).toBe('n3')
+    expect(await lookup('5001')).toBe('n5002')
+  })
+
   it('leaves as it was asked for, signed, in what the exchange counts', async () => {
     const { net, account, placed } = start()
     net.answer('/place', { id: '77' })
@@ -106,6 +179,87 @@ describe('an order', () => {
       .filter(({ url }) => url.includes('/place'))
       .map(({ headers }) => headers.Signed)
     expect(new Set(signed).size).toBe(3)
+  })
+
+  it('keeps exact decimal ticks and normalizes other spellings before sending', async () => {
+    const { account, net, placed } = start()
+    const spot = market('X', { price: { step: '0.01' } })
+    net.answer('/place', { id: '77' })
+    for (const [coins, price] of [
+      ['0.001', '13'],
+      ['000.00100', '1300e-2'],
+      [' 1e-3 ', '13.00'],
+      ['9007199254740993.123', '9007199254740993.01'],
+    ]) {
+      const order = limit({ market: spot, size: { coins }, price })
+      expect(await account.checkOrder(order)).toBeNull()
+      expect(await why(account, order)).toBe('accepted')
+    }
+    const normalized = { size: '0.001', price: '13' }
+    expect(placed().map(({ size, price }) => ({ size, price }))).toEqual([
+      normalized,
+      normalized,
+      normalized,
+      { size: '9007199254740993.123', price: '9007199254740993.01' },
+    ])
+  })
+
+  it('still checks every size and price rule before dispatch', async () => {
+    const { account, placed } = start()
+    const spot = market('X', { price: { step: '0.01' } })
+    for (const coins of [
+      '0',
+      '0.000',
+      '1.0001',
+      '1.1.1',
+      '-0.1',
+      '0.1e-3',
+      '+1',
+      '1x',
+      1,
+    ]) {
+      const order = limit({ market: spot, size: { coins } })
+      expect(await account.checkOrder(order)).not.toBeNull()
+      expect(await account.placeOrder(order)).toMatchObject({
+        state: 'refused',
+      })
+    }
+    for (const rule of [
+      { decimals: 1 },
+      { figures: 2 },
+      { below: '10.01' },
+      { ladder: [{ from: '10', step: '0.5' }] },
+      { step: '0.05' },
+    ]) {
+      const order = limit({
+        market: { ...spot, price: { ...spot.price, ...rule } },
+        price: '10.01',
+      })
+      expect(await account.checkOrder(order)).not.toBeNull()
+      expect(await account.placeOrder(order)).toMatchObject({
+        state: 'refused',
+      })
+    }
+    expect(placed()).toEqual([])
+  })
+
+  it('keeps every place of a step finer than eighteen decimals', async () => {
+    const { net, account, placed } = start()
+    net.answer('/place', { id: '77' })
+    const size = { step: '1e-20' }
+    for (const contractSize of [1, 0.01]) {
+      const market = { ...A, contractSize, size }
+      const coins = contractSize === 1 ? '123e-20' : '123e-22'
+      expect(await why(account, atMarket({ market, size: { coins } }))).toBe(
+        'accepted',
+      )
+      const smaller = atMarket({ market, size: { coins: '1e-23' } })
+      expect(await why(account, smaller)).toContain('steps of')
+    }
+    expect(placed().map(({ size }) => size)).toEqual([
+      '0.00000000000000000123',
+      '0.00000000000000000123',
+    ])
   })
 
   it('takes a stop and a target along', async () => {
@@ -287,6 +441,12 @@ describe('a market order that says how far it goes and what it comes to', () => 
       ],
     }
     expect(await sent({}, book)).toEqual(['10', '0.99', '9.85', '10'])
+    expect(await sent({ size: { money: '4.9' } }, book)).toEqual([
+      '4.9',
+      '0.98',
+      '4.9',
+      '5',
+    ])
     const tight = { bids: [[0.01, 50]], asks: [] }
     expect(await sent({ side: 'sell' }, tight)).toEqual([
       '10',
@@ -427,12 +587,10 @@ describe('an answer that got lost', () => {
   ) {
     const net = new FakeNet().answer('/order', ...order)
     const deps: AccountDeps = {
-      name: 'Pretend',
       file: pretendAccount(more),
       key: { word: 'secret' },
       where: { region: null, paper: false, broker: null },
       mode: 'live',
-      kinds: ['spot', 'perp'],
       sign: async ({ to }) => ({ to }),
       ask: async (ask) => {
         if (ask.to === '/place') {
@@ -444,12 +602,17 @@ describe('an answer that got lost', () => {
         const answer = await net.network.fetch(ask.to, {})
         return ask.read(await answer.json())
       },
-      trouble: (kind, message, more) =>
-        new ExchangeError(kind, 'pretend', message, more),
-      broken: (error) => asExchangeError(error, 'pretend', 'Gone'),
-      refusal: () => null,
-      named: async () => [A],
-      find: async () => A,
+      host: {
+        kinds: ['spot', 'perp'],
+        trouble: (kind, message, more) =>
+          new ExchangeError(kind, 'pretend', message, more),
+        broken: (error) => asExchangeError(error, 'pretend', 'Gone'),
+        unreadable: (cause) =>
+          new ExchangeError('unreadable', 'pretend', 'What is this', { cause }),
+        named: async () => [A],
+        find: async () => A,
+        file: pretend(),
+      },
       book: async () => ({ bids: [], asks: [], ts: 0 }),
       pool: () => {
         throw new Error('Nobody listens')
@@ -550,6 +713,152 @@ describe('an answer that got lost', () => {
 })
 
 describe('a cancel', () => {
+  it('signs again after a returned request and reads only the final reply', async () => {
+    const seen: Array<string> = []
+    const net = new FakeNet().answer('/cancel', { again: true }, { id: '77' })
+    const file = pretend({
+      refusal: (_, reply) =>
+        reply.again ? { kind: 'key', again: true } : null,
+      account: pretendAccount({
+        cancel: () => [
+          {
+            to: '/cancel',
+            method: 'DELETE',
+            urgent: true,
+            signed: true,
+            read: ({ id }) => {
+              seen.push(id)
+            },
+          },
+        ],
+      }),
+    })
+    open = createExchange(file, { network: net.network })
+    const account = open.connect({ key: { word: 'secret' } })
+    expect(await account.cancelOrder(A, { id: '77' })).toEqual({
+      state: 'cancelled',
+    })
+    expect(seen).toEqual(['77'])
+    expect(net.sent).toHaveLength(2)
+    expect(net.sent[0].headers.Signed).not.toBe(net.sent[1].headers.Signed)
+  })
+
+  it('gives the reader of a signed request the complete list of pages', async () => {
+    const reads: unknown[] = []
+    const { account, net } = start({
+      cancel: () => [
+        {
+          to: '/cancel',
+          signed: true,
+          next: (answer) => answer.next ?? null,
+          read: (pages) => {
+            reads.push(pages)
+          },
+        },
+      ],
+    })
+    net.answer('/cancel', { next: '/end' }).answer('/end', { id: '77' })
+    expect(await account.cancelOrder(A, { id: '77' })).toEqual({
+      state: 'cancelled',
+    })
+    expect(reads).toEqual([[{ next: '/end' }, { id: '77' }]])
+    expect(net.sent).toHaveLength(2)
+    expect(net.sent[0].headers.Signed).not.toBe(net.sent[1].headers.Signed)
+  })
+
+  it('tries another destination only when the first one cannot find the order', async () => {
+    const { net, account } = start({
+      cancel: () =>
+        ['/cancel', '/stop'].map((to) => ({
+          to,
+          signed: true,
+          method: 'POST',
+          read: ({ found }) => (found ? undefined : null) as never,
+        })),
+    })
+    net
+      .answer('/cancel', { found: false }, { found: true })
+      .answer('/stop', { found: true })
+    for (const id of ['10', '20']) {
+      expect(await account.cancelOrder(A, { id })).toEqual({
+        state: 'cancelled',
+      })
+    }
+    expect(net.sent.map(({ url }) => new URL(url).pathname)).toEqual([
+      '/cancel',
+      '/stop',
+      '/cancel',
+    ])
+  })
+
+  it('still finds the number first when only that can cancel an order', async () => {
+    const { net, account } = start()
+    net
+      .answer(
+        '/order?',
+        { order: { id: '77', state: 'open' } },
+        { order: null },
+      )
+      .answer('/cancel?', {})
+    expect(
+      (await account.cancelOrder(A, { clientOrderId: 'first' })).state,
+    ).toBe('cancelled')
+    expect(
+      (await account.cancelOrder(A, { clientOrderId: 'second' })).state,
+    ).toBe('refused')
+    expect(net.sent.map(({ url }) => new URL(url).search)).toEqual([
+      `?${A.id}&own-first`,
+      `?${A.id}&77`,
+      `?${A.id}&own-second`,
+    ])
+  })
+
+  it('does not cancel the same live order twice when a lookup gives its parent id', async () => {
+    const { net, account } = start({
+      cancel: (_, id) => [
+        {
+          to: '/cancel?' + id,
+          signed: true,
+          method: 'POST',
+          read: () => null as never,
+        },
+      ],
+    })
+    net.answer('/cancel?', {}).answer('/order?', {
+      order: { id: '88', nowId: '99', state: 'open', marketId: A.id },
+    })
+    expect(await account.cancelOrder(A, { id: '99' })).toMatchObject({
+      state: 'refused',
+      error: { kind: 'gone' },
+    })
+    expect(net.sent.map(({ url }) => new URL(url).pathname)).toEqual([
+      '/cancel',
+      '/order',
+    ])
+  })
+
+  it('keeps a null reply distinct from a successful empty cancellation', async () => {
+    const { net, account } = start({
+      cancel: () => [
+        {
+          to: '/cancel',
+          signed: true,
+          method: 'POST',
+          read: () => null as never,
+        },
+      ],
+    })
+    net.answer('/cancel', {}).answer('/order?', { order: null })
+    expect(await account.cancelOrder(A, { id: '77' })).toMatchObject({
+      state: 'refused',
+      error: { kind: 'gone' },
+    })
+    expect(net.sent.map(({ url }) => new URL(url).pathname)).toEqual([
+      '/cancel',
+      '/order',
+    ])
+  })
+
   it('says what became of it', async () => {
     const { net, account } = start()
     net.answer('/cancel', {})
@@ -627,6 +936,159 @@ describe('a key', () => {
       'Not that word',
     )
     expect(net.asked).toEqual([])
+  })
+
+  it('keeps the wait requested by a rejected key on later orders', async () => {
+    const { account, net } = start()
+    net.answer(
+      '/place',
+      new Response('{}', {
+        status: 401,
+        headers: { 'Retry-After': '60' },
+      }),
+    )
+    for (const clientOrderId of ['first', 'second']) {
+      expect(await account.placeOrder(limit({ clientOrderId }))).toMatchObject({
+        state: 'refused',
+        error: { kind: 'key', retryAfterMs: 60_000 },
+      })
+    }
+    expect(net.sent).toHaveLength(1)
+  })
+
+  it('checks every signed header before a request can leave', async () => {
+    const { account, net } = start({
+      sign: ({ to }) => ({
+        to,
+        headers: { First: 'fine', Second: 'bad\nvalue' },
+      }),
+    })
+    expect(await account.placeOrder(limit())).toMatchObject({
+      state: 'refused',
+      error: { kind: 'key', unsent: true },
+    })
+    expect(net.sent).toEqual([])
+  })
+
+  it('signs and sends identical concurrent requests separately', async () => {
+    const { account, net } = start({
+      place: () => ({
+        to: '/place',
+        signed: true,
+        urgent: true,
+        method: 'POST',
+        body: 'identical',
+        read: (answer) => ({ id: answer.id }),
+      }),
+    })
+    net.answer('/place', { id: '1' }, { id: '2' })
+    const answers = await Promise.all([
+      account.placeOrder(limit({ clientOrderId: 'first' })),
+      account.placeOrder(limit({ clientOrderId: 'second' })),
+    ])
+    expect(answers).toMatchObject([
+      { state: 'accepted', id: '1' },
+      { state: 'accepted', id: '2' },
+    ])
+    expect(net.sent).toHaveLength(2)
+    expect(net.sent[0].headers.Signed).not.toBe(net.sent[1].headers.Signed)
+  })
+
+  it('reads a signed web substitute once without sending the request', async () => {
+    const net = new FakeNet()
+    const seen: unknown[] = []
+    const file = pretend({
+      account: pretendAccount({
+        balances: () => ({
+          asks: [
+            {
+              to: '/private',
+              signed: true,
+              needsApp: { answers: Promise.resolve({ free: 3 }) },
+              read: (reply) => {
+                seen.push(reply)
+                return []
+              },
+            },
+          ],
+          read: ([reply]: Array<Balance[]>) => reply,
+        }),
+      }),
+    })
+    open = createExchange(file, {
+      network: { ...net.network, isWebPage: true },
+    })
+    const account = open.connect({ key: { word: 'secret' } })
+    expect(await account.balances()).toEqual([])
+    expect(seen).toEqual([{ free: 3 }])
+    expect(net.sent).toHaveLength(0)
+  })
+
+  it('takes one snapshot of the exchange headers for each request', async () => {
+    const net = new FakeNet()
+      .answer('/markets', [A])
+      .answer('/place', { id: '77' })
+    const file = pretend({ account: pretendAccount() })
+    let reads = 0
+    Object.defineProperty(file, 'headers', {
+      get() {
+        const sequence = String(++reads)
+        return () => ({ Sequence: sequence })
+      },
+    })
+    open = createExchange(file, { network: net.network })
+    const account = open.connect({ key: { word: 'secret' } })
+    expect(await why(account, limit())).toBe('accepted')
+    expect(net.sent[0].headers.Sequence).toBe('1')
+    expect(reads).toBe(1)
+  })
+
+  it('retains omitted signing fields and clears explicit undefined fields', async () => {
+    const { account, net } = start({
+      place: () => ({
+        to: '/place',
+        signed: true,
+        urgent: true,
+        method: 'POST',
+        body: 'original',
+        headers: { Seen: 'before' },
+        read: () => ({ id: '77' }),
+      }),
+      sign: async (request) => {
+        await Promise.resolve()
+        request.headers = { Seen: 'after' }
+        request.body = 'changed'
+        return net.sent.length
+          ? { to: request.to, headers: undefined, body: undefined }
+          : { to: request.to }
+      },
+    })
+    net.answer('/place', {})
+    expect(await why(account, limit())).toBe('accepted')
+    expect(await why(account, limit())).toBe('accepted')
+    expect(net.sent[0]).toMatchObject({
+      body: 'original',
+      headers: { Seen: 'before' },
+    })
+    expect(net.sent[1].body).toBe('')
+    expect(net.sent[1].headers).toEqual({})
+  })
+
+  it('also hides the reason when signing fails asynchronously', async () => {
+    const { account, net } = start({
+      sign: async (_, { word }) => {
+        await Promise.resolve()
+        throw new Error('Rejected ' + word)
+      },
+    })
+    const answer = await account.placeOrder(limit())
+    expect(answer).toMatchObject({
+      state: 'refused',
+      error: { kind: 'key', unsent: true },
+    })
+    const error = answer.state === 'refused' ? answer.error : null
+    expect(String(error?.stack) + error?.cause).not.toContain('secret')
+    expect(net.sent).toEqual([])
   })
 
   it('is in no error', async () => {
@@ -952,6 +1414,22 @@ describe('an order that went on under a number nobody said', () => {
 })
 
 describe('listening to an account', () => {
+  it('refuses new watches after close without starting a feed', async () => {
+    const { account, net } = start()
+    account.close()
+    const states: Array<unknown> = []
+    const say = (state: unknown) => states.push(state)
+    const stop = account.watchBalances(() => {}, say)
+    const other = account.watchOrders(() => {}, say)
+    other()
+    expect(states).toEqual([])
+    await Promise.resolve()
+    stop()
+    expect(states).toMatchObject([{ is: 'refused', error: { kind: 'closed' } }])
+    expect(net.asked).toHaveLength(0)
+    expect(net.sockets).toHaveLength(0)
+  })
+
   const order = {
     id: '77',
     marketId: 'AUSD',
@@ -987,6 +1465,75 @@ describe('listening to an account', () => {
     net.socket.says({ on: 'orders', orders: [order] })
     expect(heard).toHaveLength(1)
     expect(heard[0]).toMatchObject({ size: '0.05', market: { id: 'AUSD' } })
+  })
+
+  it('keeps a market learned from an order separate from the shared list', async () => {
+    const { net, account, joined, heard } = listen()
+    await until(() => net.sockets.length > 0 && net.socket.sent.length > 0)
+    joined()
+    net.answer('/place', { id: '77' }).answer('/open', [order])
+    const market = { ...A, contractSize: 0.001 }
+    await account.placeOrder(limit({ market }))
+    net.socket.says({ on: 'orders', orders: [order] })
+    expect(heard[0].size).toBe('0.005')
+    expect((await account.openOrders())[0].size).toBe('0.05')
+  })
+
+  it('uses the listed name ahead of any other name for a market', async () => {
+    const { net, account } = start(
+      { marketNames: (each) => (each.id === A.id ? ['alternate'] : [A.id]) },
+      [A, market('B')],
+    )
+    net.answer('/open', [order, { ...order, marketId: 'alternate' }])
+    expect((await account.openOrders()).map(({ market }) => market.id)).toEqual(
+      [A.id, A.id],
+    )
+  })
+
+  it('looks up alternate names once for accounts using the same list', async () => {
+    let reads = 0
+    const { net, account, exchange } = start({
+      marketNames: () => {
+        reads++
+        return ['alternate']
+      },
+    })
+    net.answer('/open', [{ ...order, marketId: 'alternate' }])
+    const other = exchange.connect({ key: { word: 'other' } })
+    for (const who of [account, other, account]) {
+      expect((await who.openOrders())[0].market.id).toBe(A.id)
+    }
+    expect(reads).toBe(1)
+  })
+
+  it('keeps alternate names apart from prices, other rules and replacement lists', () => {
+    const B = market('B')
+    const list = [A, B]
+    const first = (each: Market) => (each === A ? ['alternate'] : [])
+    const second = (each: Market) => (each === B ? ['alternate'] : [])
+    expect(marketsById(list, first).get('alternate')).toBe(A)
+    expect(marketsById(list).has('alternate')).toBe(false)
+    expect(marketsById(list, second).get('alternate')).toBe(B)
+    expect(marketsById([B], first).has('alternate')).toBe(false)
+  })
+
+  it('reports a failed market lookup before starting the order stream', async () => {
+    const { net, account } = start()
+    net.answer('/markets', () => {
+      throw new TypeError('fetch failed')
+    })
+    const states: Array<unknown> = []
+    const stop = account.watchOrders(
+      () => {},
+      (state) => states.push(state),
+    )
+    await until(() => states.length > 1)
+    stop()
+    expect(states).toMatchObject([
+      { is: 'starting' },
+      { is: 'waiting', since: 0, error: { kind: 'network' } },
+    ])
+    expect(net.sockets).toHaveLength(0)
   })
 
   it('asks for the list where the exchange does not send one', async () => {
@@ -1062,6 +1609,21 @@ describe('listening to an account', () => {
     stopOther()
     await until(() => net.socket.sent.length > 1)
     expect(net.socket.asked.slice(2)).toEqual(['-orders', '-list'])
+  })
+
+  it('keeps a fresh feed when an old listener stops twice', async () => {
+    const { net, account } = start()
+    const money = [{ currency: 'USD', total: '10', available: '9' }]
+    net.answer('/money', money)
+    const heard: Array<Array<Balance>> = []
+    const hear = (all: Array<Balance>) => heard.push(all)
+    const first = account.watchBalances(hear)
+    first()
+    const next = account.watchBalances(hear)
+    first()
+    await until(() => heard.length > 0)
+    expect(heard).toEqual([money])
+    next()
   })
 
   it('asks for the money when it begins and after something happened', async () => {
@@ -1197,6 +1759,18 @@ describe('asking for orders', () => {
     filled: '0',
     state: 'open',
     ...more,
+  })
+
+  it('asks for markets only when there are orders to show', async () => {
+    const { net, account } = start()
+    net.answer('/open', [], [row('1')]).answer('/past', [row('2')])
+    expect(await account.openOrders()).toEqual([])
+    // Nothing closed in this answer, so there is no history to look up.
+    expect(await account.pastOrders()).toEqual([])
+    expect(net.asked.some((url) => url.includes('/markets'))).toBe(false)
+
+    expect((await account.openOrders())[0].market.id).toBe(A.id)
+    expect(net.asked.filter((url) => url.includes('/markets'))).toHaveLength(1)
   })
 
   it('puts the rows of one order together', async () => {

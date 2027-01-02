@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 /** The past, page by page, held next to an exchange that knows all of it. */
 import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test'
-import { pagesBack } from '../core/pages'
+import { chronological, pagesBack } from '../core/pages'
 import type { PagesBack } from '../core/pages'
 import type { Page } from '../format'
 
@@ -55,6 +55,24 @@ beforeEach(() => {
 afterEach(() => void jest.useRealTimers())
 
 describe('pages of the past', () => {
+  it('keep ties in arrival order when the newest rows come first', () => {
+    for (const times of [
+      [7, 6, 5, 4, 3],
+      [7, 6, 5, 5, 4, 3],
+      [5, 4, 4, 6, 3],
+      [5, 3, 4, 3],
+      [3, 4, 5, 6],
+      [6, 7],
+      [],
+    ]) {
+      const rows = times.map((ts, at) => ({ ts, at }))
+      const expected = rows
+        .filter(({ ts }) => ts < 6)
+        .sort((a, b) => a.ts - b.ts)
+      expect(chronological(rows, 6)).toEqual(expected)
+    }
+  })
+
   it('are asked for at the same time', async () => {
     for (const until of [undefined, MIDDAY - 7 * MINUTE]) {
       const { pages, rounds, asked } = exchange(all(5_000))
@@ -63,6 +81,31 @@ describe('pages of the past', () => {
       expect(asked).toHaveLength(3)
       expect(rounds()).toBe(1)
     }
+  })
+
+  it('trims excess rows once and never sorts the network response in place', async () => {
+    const recent = [ago(1), ago(0), ago(2)]
+    const older = [ago(3), ago(5), ago(4), ago(2)]
+    const found = await pagesBack({
+      limit: 5,
+      perAsk: () => 3,
+      ask: async ({ before }) => (before === null ? recent : older),
+    })
+    expect(found).toEqual(all(4))
+    expect(recent).toEqual([ago(1), ago(0), ago(2)])
+    expect(older).toEqual([ago(3), ago(5), ago(4), ago(2)])
+  })
+
+  it('drops overlaps in the middle and preserves the order of tied rows', async () => {
+    const rows = [4, 6, 2, 5, 2, 1].map((ts, i) => ({ ts, i }))
+    const received = await pagesBack({
+      limit: 6,
+      until: 5,
+      perAsk: () => 6,
+      ask: async () => rows,
+    })
+    expect(received.map(({ i }) => i)).toEqual([5, 2, 4, 0])
+    expect(rows.map(({ i }) => i)).toEqual([0, 1, 2, 3, 4, 5])
   })
 
   it('are three at once and no more', async () => {

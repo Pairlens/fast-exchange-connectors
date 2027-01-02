@@ -12,10 +12,13 @@
  * It opens no connection. It is handed what came in, and two ways to ask.
  */
 
+import { keep, type Recent } from './names'
 import {
+  ZERO,
   compare,
   decimal,
   divide,
+  minus,
   multiply,
   plus,
   writeDecimal,
@@ -46,7 +49,9 @@ export type OrderKeeperOptions = {
 
 type Kept = {
   news: OrderNews
-  fills: Map<string, Fill>
+  /** One trade needs no map until a second one arrives. */
+  fills: Fill | Map<string, Fill> | null
+  total: Total | null
   /** What was told about it last, to tell only what is new. */
   told: string
   /** In how many lists of open orders in a row it was missing. */
@@ -55,16 +60,15 @@ type Kept = {
   asked: number
   /** Counts the times the exchange did not know it. */
   unknown: number
-  timer: ReturnType<typeof setTimeout> | null
+  timer: ReturnType<typeof setTimeout> | undefined
 }
 
 /** An order nobody knows, until it is clear where it came from. */
 type Held = {
-  news: Array<[OrderNews, Array<Fill>]>
+  news: Array<[OrderNews, Array<Fill> | undefined]>
   timer: ReturnType<typeof setTimeout>
 }
 
-const ZERO = decimal(0)
 /** Trades come a moment after the word that an order is over. */
 const FILLS_AFTER_MS = [1_500, 4_000, 10_000]
 /** Orders somebody placed elsewhere are looked up no faster than this. */
@@ -83,33 +87,56 @@ export const isOver = (state: AccountOrder['state'] | undefined): boolean =>
 
 type Sum = { filled: Decimal; averagePrice: string; fee: AccountOrder['fee'] }
 
-export function sumOf(fills: Iterable<Fill>): Sum | null {
-  let filled = ZERO
-  let worth = ZERO
-  let paid = ZERO
-  let currency: string | null = null
-  let isMixed = false
-  for (const fill of fills) {
+/** Keep the exact worth of every fill. Only the displayed average is shortened. */
+class Total {
+  filled = ZERO
+  #worth = ZERO
+  #paid = ZERO
+  /** Undefined before the first fee, null once there is more than one currency. */
+  #currency?: string | null
+
+  constructor(fills?: Iterable<Fill>) {
+    if (fills) for (const fill of fills) this.add(fill)
+  }
+
+  add(fill: Fill, previous?: Fill): void {
     const size = decimal(fill.size)
-    filled = plus(filled, size)
-    worth = plus(worth, multiply(size, decimal(fill.price)))
+    const worth = multiply(size, decimal(fill.price))
     if (fill.fee) {
-      paid = plus(paid, decimal(fill.fee.amount))
-      isMixed ||= currency !== null && currency !== fill.fee.currency
-      currency = fill.fee.currency
+      const { amount, currency } = fill.fee
+      this.#paid = plus(this.#paid, decimal(amount))
+      this.#currency =
+        this.#currency === undefined || this.#currency === currency
+          ? currency
+          : null
+    }
+    // A later trade with its fee replaces one without it.
+    if (previous) {
+      const old = decimal(previous.size)
+      this.filled = minus(this.filled, old)
+      this.#worth = minus(this.#worth, multiply(old, decimal(previous.price)))
+    }
+    this.filled = plus(this.filled, size)
+    this.#worth = plus(this.#worth, worth)
+  }
+
+  sum(): Sum | null {
+    const { filled } = this
+    if (filled.digits === 0n) return null
+    return {
+      filled,
+      averagePrice: writeDecimal(divide(this.#worth, filled, PRICE_PLACES)),
+      // Some of one coin and some of another are no amount of either.
+      fee:
+        this.#currency == null
+          ? null
+          : { amount: writeDecimal(this.#paid), currency: this.#currency },
     }
   }
-  if (compare(filled, ZERO) === 0) return null
-  return {
-    filled,
-    averagePrice: writeDecimal(divide(worth, filled, PRICE_PLACES)),
-    // Some of one coin and some of another are no amount of either.
-    fee:
-      currency === null || isMixed
-        ? null
-        : { amount: writeDecimal(paid), currency },
-  }
 }
+
+export const sumOf = (fills: Iterable<Fill>): Sum | null =>
+  new Total(fills).sum()
 
 /** A stop and a target, the way somebody gave them. */
 function pricesOf({
@@ -132,15 +159,15 @@ export function wholeOrder(
   sum: Sum | null,
   clientOrderId: string | null = news.ownId ?? null,
 ): AccountOrder {
-  const size = coins(news.size ?? '0', market)
-  const said = decimal(coins(news.filled ?? '0', market))
-  const added = sum ? decimal(coins(writeDecimal(sum.filled), market)) : ZERO
-  const filled = compare(added, said) > 0 ? added : said
-  // One that closes a whole position may have no size at all.
-  const isFull =
-    compare(decimal(size), ZERO) > 0 && compare(filled, decimal(size)) >= 0
-  // Trades that are only part of it do not beat an order that says it all.
+  const per = decimal(market.contractSize)
+  const size = multiply(decimal(news.size ?? 0), per)
+  const said = multiply(decimal(news.filled ?? 0), per)
+  const added = sum ? multiply(sum.filled, per) : ZERO
   const isAll = compare(added, said) >= 0
+  const filled = isAll ? added : said
+  // One that closes a whole position may have no size at all.
+  const hasSize = size.digits > 0n
+  // Trades that are only part of it do not beat an order that says it all.
   const trades = isAll || !news.averagePrice ? sum : null
   const createdAt = news.createdAt ?? news.updatedAt ?? 0
   const { state = 'open', type = 'limit' } = news
@@ -156,7 +183,7 @@ export function wholeOrder(
     reduceOnly: news.reduceOnly ?? false,
     wholePosition: news.wholePosition ?? false,
     // One for so much money is as big as what it bought.
-    size: compare(decimal(size), ZERO) > 0 ? size : writeDecimal(filled),
+    size: writeDecimal(hasSize ? size : filled),
     filled: writeDecimal(filled),
     averagePrice: trades?.averagePrice ?? news.averagePrice ?? null,
     fee:
@@ -166,7 +193,10 @@ export function wholeOrder(
         ? { amount: news.quoteFee, currency: market.quote }
         : null),
     // Its trades say so a moment before the exchange does.
-    state: state === 'open' && isFull ? 'filled' : state,
+    state:
+      state === 'open' && hasSize && filled.digits && compare(filled, size) >= 0
+        ? 'filled'
+        : state,
     why: news.why ?? null,
     createdAt,
     updatedAt: news.updatedAt ?? createdAt,
@@ -175,26 +205,35 @@ export function wholeOrder(
 
 /** What is known about an order, with this added to it. */
 export function addNews(known: OrderNews, news: OrderNews): OrderNews {
-  const said = Object.entries(news).filter(([, value]) => value !== undefined)
-  const added = { ...known, ...Object.fromEntries(said) } as OrderNews
-  return {
-    ...added,
-    // Over is over, whatever arrives late.
-    ...(isOver(known.state) ? { state: known.state, why: known.why } : {}),
-    // An exchange forgets the trigger of an order once it went off, and may
-    // call that the moment the order began.
-    trigger: news.trigger ?? known.trigger,
-    createdAt:
-      known.createdAt === undefined
-        ? news.createdAt
-        : Math.min(known.createdAt, news.createdAt ?? Infinity),
-    updatedAt: Math.max(known.updatedAt ?? 0, news.updatedAt ?? 0),
-    // A list may be from the moment before a trade.
-    filled:
-      known.filled && news.filled && isMore(known.filled, news.filled)
-        ? known.filled
-        : added.filled,
+  // Most missing fields are already known. Restore those in the result
+  // instead of making a second copy of the message and deleting them.
+  const added = { ...known, ...news }
+  const fields: Partial<Record<keyof OrderNews, unknown>> = added
+  for (const key of Object.keys(news) as Array<keyof OrderNews>) {
+    if (news[key] === undefined) {
+      if (Object.hasOwn(known, key)) fields[key] = known[key]
+      else delete added[key]
+    }
   }
+  // Over is over, whatever arrives late.
+  if (isOver(known.state)) {
+    added.state = known.state
+    added.why = known.why
+  }
+  // An exchange forgets the trigger of an order once it went off, and may
+  // call that the moment the order began.
+  added.trigger = news.trigger ?? known.trigger
+  added.createdAt =
+    known.createdAt === undefined
+      ? news.createdAt
+      : Math.min(known.createdAt, news.createdAt ?? Infinity)
+  added.updatedAt = Math.max(known.updatedAt ?? 0, news.updatedAt ?? 0)
+  // A list may be from the moment before a trade.
+  added.filled =
+    known.filled && news.filled && isMore(known.filled, news.filled)
+      ? known.filled
+      : added.filled
+  return added
 }
 
 /**
@@ -204,21 +243,35 @@ export function addNews(known: OrderNews, news: OrderNews): OrderNews {
 export const asFirst = (
   { ownId: _, trigger: __, ...now }: OrderNews,
   id: string,
-): OrderNews => ({ ...now, id, nowId: now.nowId ?? now.id })
+): OrderNews => {
+  now.nowId ??= now.id
+  now.id = id
+  return now
+}
 
 /** Numbers of orders begin again on every market of some exchanges. */
 const placeOf = (marketId: string, id: string): string => `${marketId} ${id}`
 
+/** The same news, about the number the order began with. */
+function nameOf(
+  firsts: Map<string, string> | undefined,
+  news: OrderNews,
+): OrderNews {
+  if (!firsts) return news
+  const first = firsts.get(placeOf(news.marketId, news.id))
+  return first === undefined ? news : asFirst(news, first)
+}
+
 /** One list out of several that may tell of the same order. */
 export function joinNews(all: Array<OrderNews>): Array<OrderNews> {
-  const firsts = new Map<string, string>()
+  let firsts: Map<string, string> | undefined
   for (const { id, nowId, marketId } of all) {
-    if (nowId && nowId !== id) firsts.set(placeOf(marketId, nowId), id)
+    if (nowId && nowId !== id)
+      (firsts ??= new Map()).set(placeOf(marketId, nowId), id)
   }
   const found = new Map<string, OrderNews>()
   for (const news of all) {
-    const first = firsts.get(placeOf(news.marketId, news.id))
-    const each = first === undefined ? news : asFirst(news, first)
+    const each = nameOf(firsts, news)
     const place = placeOf(each.marketId, each.id)
     const known = found.get(place)
     found.set(place, known ? addNews(known, each) : each)
@@ -235,53 +288,64 @@ export function fillsOf(fills: Array<Fill>): (news: OrderNews) => Array<Fill> {
     if (there) there.push(fill)
     else found.set(place, [fill])
   }
-  return ({ marketId, id }) => found.get(placeOf(marketId, id)) ?? []
+  return ({ marketId, id, nowId }) =>
+    (nowId && found.get(placeOf(marketId, nowId))) ||
+    found.get(placeOf(marketId, id)) ||
+    []
 }
 
 const isMore = (a: string, b: string): boolean =>
-  compare(decimal(a), decimal(b)) > 0
+  a !== b && compare(decimal(a), decimal(b)) > 0
 
 export const coins = (size: string, market: Market): string =>
   writeDecimal(multiply(decimal(size), decimal(market.contractSize)))
 
-export class OrderKeeper {
-  /** By market and number. */
-  private readonly kept = new Map<string, Kept>()
-  /** Orders on their way out, by our id. What we know of them nobody says. */
-  private readonly ours = new Map<string, Partial<OrderNews>>()
-  /** The number an order began with, by the place of what it became. */
-  private readonly firsts = new Map<string, string>()
-  private readonly held = new Map<string, Held>()
-  private readonly lookingUp = new Set<string>()
-  private looking = false
-  private wake: (() => void) | null = null
-  private hasList = false
-  /** The next list is the first one after a time without a connection. */
-  private isBack = false
-  private stopped = false
+export type OrderKeeper = ReturnType<typeof createOrderKeeper>
 
-  constructor(private readonly opts: OrderKeeperOptions) {}
+export function createOrderKeeper(opts: OrderKeeperOptions) {
+  /** By market and number. */
+  const ordersById = new Map<string, Kept>()
+  /** Orders on their way out, by our id. What we know of them nobody says. */
+  let sendingById: Recent<Partial<OrderNews>> | undefined
+  /** The number an order began with, by the place of what it became. */
+  let firstIds: Recent | undefined
+  let heldById: Map<string, Held> | undefined
+  let lookingUp: Set<string> | undefined
+  let next: ReturnType<typeof setTimeout> | undefined
+  // Once a full history is all open, skip the scan until an order ends.
+  let mayDrop = false
+  let hasList = false
+  // A new order only has to look among pending triggers. Rebuild in the
+  // original order if the trigger is learned after the order itself.
+  let triggers: Array<Kept> | null = []
+  /** The next list is the first one after a time without a connection. */
+  let isBack = false
+  let stopped = false
 
   /** An order is about to leave. Its first word may come before its answer. */
-  sending(order: OrderOut): void {
-    this.ours.set(order.id, {
-      ownId: order.id,
-      type: order.type,
-      price: order.type === 'limit' ? order.price : null,
-      trigger: order.trigger,
-      otherTrigger: order.otherTrigger,
-      reduceOnly: order.reduceOnly,
-      wholePosition: false,
-      ...(order.isMoney ? {} : { size: order.size }),
-    })
-    if (this.ours.size > KEPT_ORDERS) forgetFirst(this.ours)
+  function sending(order: OrderOut): void {
+    keep(
+      (sendingById ??= new Map()),
+      order.id,
+      {
+        ownId: order.id,
+        type: order.type,
+        price: order.type === 'limit' ? order.price : null,
+        trigger: order.trigger,
+        otherTrigger: order.otherTrigger,
+        reduceOnly: order.reduceOnly,
+        wholePosition: false,
+        ...(order.isMoney ? {} : { size: order.size }),
+      },
+      KEPT_ORDERS,
+    )
   }
 
   /** It was taken. Should its first word go by unheard, a list will miss it. */
-  sent(id: string, order: OrderOut): void {
+  function sent(id: string, order: OrderOut): void {
     const marketId = order.market.id
-    if (this.kept.has(placeOf(marketId, id))) return
-    this.keep({
+    if (ordersById.has(placeOf(marketId, id))) return
+    record({
       id,
       marketId,
       side: order.side,
@@ -292,377 +356,395 @@ export class OrderKeeper {
   }
 
   /** The connection is back, and something may have gone by unheard. */
-  back(): void {
-    this.isBack = true
+  function back(): void {
+    isBack = true
   }
 
   /** With the trades that were told of in the same breath. */
-  takeOrders(all: Array<OrderNews>, fills: Array<Fill> = []): void {
-    const tradesOf = fillsOf(fills)
-    for (const news of all) this.take(news, tradesOf(news), true)
+  function takeOrders(all: Array<OrderNews>, fills?: Array<Fill>): void {
+    const tradesOf = fills?.length ? fillsOf(fills) : undefined
+    for (const news of all) take(news, tradesOf?.(news), true)
   }
 
   /** All that is open now. */
-  takeList(all: Array<OrderNews>): void {
+  function takeList(all: Array<OrderNews>): void {
     const listed = new Set<string>()
-    const isFirst = !this.hasList
-    this.hasList = true
+    const isFirst = !hasList
+    hasList = true
     for (const each of joinNews(all)) {
-      const news = this.nameOf(each)
+      const news = nameOf(firstIds, each)
       const place = placeOf(news.marketId, news.id)
       listed.add(place)
-      if (isFirst && !this.kept.has(place) && !this.held.has(place)) {
+      if (isFirst && !ordersById.has(place) && !heldById?.has(place)) {
         // What was open before anybody listened is not news.
-        const kept = this.keep(news)
-        const order = this.orderOf(kept)
+        const kept = record(news, place)
+        if (isOver(kept.news.state)) mayDrop = true
+        const order = orderOf(kept)
         if (order) kept.told = wordsOf(order)
-      } else this.take(news)
+      } else take(news)
     }
-    const patience = this.isBack ? 1 : 2
-    this.isBack = false
-    for (const [place, kept] of this.kept) {
-      if (listed.has(place) || isOver(kept.news.state) || !kept.news.state) {
+    const patience = isBack ? 1 : 2
+    isBack = false
+    for (const [place, kept] of ordersById) {
+      if (listed.has(place) || kept.news.state !== 'open') {
         kept.missing = 0
-      } else if (++kept.missing >= patience) this.lookUp(place)
+      } else if (++kept.missing >= patience) lookUp(place)
     }
   }
 
-  takeFills(all: Array<Fill>, areOld = false): void {
+  /** A retry belongs only to the order that asked. It may have been
+   * replaced while the request was in flight. Its caller reviews it once. */
+  function takeFills(all: Array<Fill>, areOld = false, only?: Kept): void {
     const touched = new Set<string>()
     for (const fill of all) {
-      const place = placeOf(fill.marketId, fill.orderId)
-      let kept = this.kept.get(place)
+      const id =
+        firstIds?.get(placeOf(fill.marketId, fill.orderId)) ?? fill.orderId
+      const place = placeOf(fill.marketId, id)
+      let kept = ordersById.get(place)
+      if (only && only !== kept) continue
       if (!kept) {
         if (areOld) continue
-        kept = this.keep({
-          id: fill.orderId,
-          marketId: fill.marketId,
-          side: fill.side,
-          ...(fill.ownId === null ? {} : { ownId: fill.ownId }),
-          updatedAt: fill.ts,
-        })
+        kept = record(
+          {
+            id,
+            marketId: fill.marketId,
+            side: fill.side,
+            ...(fill.ownId === null ? {} : { ownId: fill.ownId }),
+            updatedAt: fill.ts,
+          },
+          place,
+        )
       }
-      if (addFill(kept, fill)) touched.add(place)
+      if (addFill(kept, fill) && !only) touched.add(place)
     }
-    for (const place of touched) this.review(place)
+    for (const place of touched) review(place)
   }
 
-  stop(): void {
-    this.stopped = true
-    this.wake?.()
-    for (const { timer } of this.kept.values()) if (timer) clearTimeout(timer)
-    for (const { timer } of this.held.values()) clearTimeout(timer)
-    this.kept.clear()
-    this.held.clear()
-    this.lookingUp.clear()
+  function stop(): void {
+    stopped = true
+    clearTimeout(next)
+    for (const { timer } of ordersById.values())
+      if (timer !== undefined) clearTimeout(timer)
+    for (const { timer } of heldById?.values() ?? []) clearTimeout(timer)
+    ordersById.clear()
+    triggers = null
+    heldById = firstIds = sendingById = undefined
+    lookingUp?.clear()
   }
 
-  private take(
-    said: OrderNews,
-    fills: Array<Fill> = [],
-    mayHold = false,
-  ): void {
-    if (!this.opts.market(said.marketId)) return
-    const news = this.nameOf(said)
+  function take(said: OrderNews, fills?: Array<Fill>, mayHold = false): void {
+    const market = opts.market(said.marketId)
+    if (!market) return
+    const news = nameOf(firstIds, said)
     const place = placeOf(news.marketId, news.id)
-    const held = this.held.get(place)
+    const held = heldById?.get(place)
     if (held) {
       held.news.push([news, fills])
       return
     }
-    if (mayHold && this.mayBeAnother(place, news)) {
-      this.hold(place, [news, fills])
+    const waited = triggers?.length !== 0 && trigger(place, news, mayHold)
+    if (waited === 'hold') {
+      const pending: Held['news'] = [[news, fills]]
+      const timer = setTimeout(() => {
+        heldById?.delete(place)
+        // Nobody said so, then it is an order like any other.
+        for (const [each, trades] of pending) take(each, trades)
+      }, opts.holdMs ?? HOLD_MS)
+      ;(heldById ??= new Map()).set(place, { news: pending, timer })
       return
     }
-    const waited = this.withOwnIdOf(place, news)
     if (waited) {
-      this.link(waited, news.id)
-      this.take(news, fills)
+      link(waited, news.id)
+      take(news, fills)
       return
     }
-    const kept = this.keep(news)
-    for (const fill of fills) addFill(kept, fill)
-    if (news.nowId && news.nowId !== news.id) this.link(news, news.nowId)
-    this.review(place)
+    const kept = record(news, place, fills)
+    review(place, market, kept)
     // Its trigger went off, and nobody says what it became.
-    if (this.opts.follows && !news.state && !news.nowId) this.lookUp(place)
+    if (opts.follows && !news.state && !news.nowId) lookUp(place)
   }
 
   // Orders that go on under another number
 
-  /** The same news, about the number the order began with. */
-  private nameOf(news: OrderNews): OrderNews {
-    const first = this.firsts.get(placeOf(news.marketId, news.id))
-    return first === undefined ? news : asFirst(news, first)
-  }
-
   /** What was heard of `nowId` was about this order. */
-  private link({ marketId, id }: OrderNews, nowId: string): void {
+  function link(kept: Kept, nowId: string): void {
+    const { marketId, id } = kept.news
     const now = placeOf(marketId, nowId)
-    if (this.firsts.has(now)) return
-    this.firsts.set(now, id)
-    if (this.firsts.size > KEPT_ORDERS) forgetFirst(this.firsts)
-    const kept = this.kept.get(placeOf(marketId, id)) as Kept
-    const held = this.held.get(now)
+    const firsts = (firstIds ??= new Map())
+    if (firsts.has(now)) return
+    keep(firsts, now, id, KEPT_ORDERS)
+    const held = heldById?.get(now)
     if (held) {
       clearTimeout(held.timer)
-      this.held.delete(now)
+      heldById?.delete(now)
       for (const [news, fills] of held.news) {
         kept.news = addNews(kept.news, asFirst(news, id))
-        for (const fill of fills) addFill(kept, fill)
+        if (fills) for (const fill of fills) addFill(kept, fill)
       }
     }
-    const other = this.kept.get(now)
+    const other = ordersById.get(now)
     if (other) {
-      if (other.timer) clearTimeout(other.timer)
-      this.kept.delete(now)
+      drop(other)
       kept.news = addNews(kept.news, asFirst(other.news, id))
-      for (const fill of other.fills.values()) addFill(kept, fill)
+      const { fills } = other
+      if (fills instanceof Map) {
+        for (const fill of fills.values()) addFill(kept, fill)
+      } else if (fills) addFill(kept, fills)
     }
   }
 
-  /** Whether this could be what became of an order that waited for a trigger. */
-  private mayBeAnother(place: string, news: OrderNews): boolean {
-    if (!this.opts.linksLater || this.kept.has(place)) return false
-    if (news.trigger || news.nowId) return false
-    const isOurs = news.ownId !== undefined && this.ours.has(news.ownId ?? '')
-    for (const { news: other } of this.kept.values()) {
-      if (
-        other.trigger &&
-        other.marketId === news.marketId &&
-        other.side === news.side &&
-        !isOver(other.state) &&
-        // One we placed goes by our id, and could only have kept that.
-        (!isOurs || other.ownId === news.ownId)
-      ) {
-        return true
+  /** A trigger may give an order another number. Some exchanges send the
+   * link a little later. Otherwise our own id is enough to match it now. */
+  function trigger(
+    place: string,
+    news: OrderNews,
+    mayHold: boolean,
+  ): Kept | 'hold' | null {
+    const hold = mayHold && opts.linksLater && !news.nowId
+    const { ownId } = news
+    if (news.trigger || (!hold && !ownId) || ordersById.has(place)) return null
+    const ours = ownId !== undefined && sendingById?.has(ownId ?? '')
+    let match: Kept | null = null
+    triggers ??= [...ordersById.values()].filter(({ news }) => news.trigger)
+    for (const kept of triggers) {
+      const other = kept.news
+      if (other.marketId !== news.marketId || isOver(other.state)) continue
+      if (hold && other.side === news.side && (!ours || other.ownId === ownId))
+        return 'hold'
+      if (ownId && other.ownId === ownId) {
+        if (!hold) return kept
+        match ??= kept
       }
     }
-    return false
-  }
-
-  /**
-   * One that waits for a trigger under this very id of ours. An id is one
-   * order's alone, so this is what became of it.
-   */
-  private withOwnIdOf(place: string, news: OrderNews): OrderNews | null {
-    if (!news.ownId || news.trigger || this.kept.has(place)) return null
-    for (const { news: other } of this.kept.values()) {
-      if (
-        other.trigger &&
-        other.ownId === news.ownId &&
-        other.marketId === news.marketId &&
-        !isOver(other.state)
-      ) {
-        return other
-      }
-    }
-    return null
-  }
-
-  private hold(place: string, first: Held['news'][number]): void {
-    const timer = setTimeout(() => {
-      const held = this.held.get(place)
-      this.held.delete(place)
-      // Nobody said so, then it is an order like any other.
-      for (const [news, fills] of held?.news ?? []) this.take(news, fills)
-    }, this.opts.holdMs ?? HOLD_MS)
-    this.held.set(place, { news: [first], timer })
+    return match
   }
 
   /** Adds what this says to what is known. */
-  private keep(news: OrderNews): Kept {
-    const place = placeOf(news.marketId, news.id)
-    const there = this.kept.get(place)
+  function record(
+    news: OrderNews,
+    place = placeOf(news.marketId, news.id),
+    fills?: Array<Fill>,
+  ): Kept {
+    const there = ordersById.get(place)
     const known = there?.news
     const ownId = news.ownId ?? known?.ownId
-    const ours = ownId ? this.ours.get(ownId) : undefined
-    const merged = addNews({ ...news, ...ours, ...known }, news)
+    const ours = ownId ? sendingById?.get(ownId) : undefined
+    // A first update has nothing to merge. Own a copy either way, since
+    // later fills advance its time without changing the original message.
+    const merged =
+      !there && !ours
+        ? { ...news, updatedAt: Math.max(0, news.updatedAt ?? 0) }
+        : addNews({ ...news, ...ours, ...known }, news)
     const kept: Kept = there ?? {
       news: merged,
-      fills: new Map(),
+      fills: null,
+      total: null,
       told: '',
       missing: 0,
       asked: 0,
       unknown: 0,
-      timer: null,
+      timer: undefined,
     }
     kept.news = merged
+    if (merged.trigger && !known?.trigger && !isOver(merged.state)) {
+      if (there) triggers = null
+      else triggers?.push(kept)
+    }
+    if (fills) for (const fill of fills) addFill(kept, fill)
+    if (news.nowId && news.nowId !== news.id) link(kept, news.nowId)
     if (!there) {
-      this.kept.set(place, kept)
-      if (this.kept.size > KEPT_ORDERS) this.forget()
+      // A late link may already have made room. Never drop what came in
+      // before it is reviewed, even if it is the only order that is over.
+      if (ordersById.size >= KEPT_ORDERS) makeRoom()
+      ordersById.set(place, kept)
     }
     return kept
   }
 
-  private orderOf(kept: Kept): AccountOrder | null {
-    const market = this.opts.market(kept.news.marketId)
-    const sum = sumOf(kept.fills.values())
-    const name = this.opts.nameOf?.(kept.news)
+  function orderOf(
+    kept: Kept,
+    market = opts.market(kept.news.marketId),
+  ): AccountOrder | null {
+    const sum = kept.total?.sum() ?? null
+    const name = opts.nameOf?.(kept.news)
     return market && wholeOrder(kept.news, market, sum, name)
   }
 
-  private review(place: string): void {
-    const kept = this.kept.get(place)
-    if (!kept || this.stopped) return
+  function review(
+    place: string,
+    market?: Market,
+    kept = ordersById.get(place),
+  ): void {
+    if (!kept || stopped) return
+    if (isOver(kept.news.state)) mayDrop = true
     const isVague = kept.news.type === undefined || kept.news.size === undefined
     if (isVague && kept.unknown < LOOK_UPS_EACH) {
-      this.lookUp(place)
+      lookUp(place)
       return
     }
-    const order = this.orderOf(kept)
-    if (!order) return
-    if (this.waitsForFills(place, kept, order)) return
-    const words = wordsOf(order)
-    if (words !== kept.told) {
-      kept.told = words
-      this.opts.say(order)
-    }
-    this.askWhatItCost(place, kept, order)
-  }
-
-  /** An order that is over, and nobody said the fee. Told again with it. */
-  private askWhatItCost(place: string, kept: Kept, order: AccountOrder): void {
-    const { fillsOf } = this.opts
-    if (!fillsOf || !isOver(order.state) || order.fee || kept.timer) return
-    if (compare(decimal(order.filled), ZERO) === 0) return
-    const pause = FILLS_AFTER_MS.at(kept.asked)
-    if (pause === undefined) return
-    const { id, nowId = id } = kept.news
-    kept.timer = setTimeout(() => {
-      kept.asked++
-      const then = (all: Array<Fill>): void => {
-        kept.timer = null
-        const [sum, known] = [sumOf(all), sumOf(kept.fills.values())]
-        // The whole of it, and not next to what is there: a trade may go by one
-        // number in a message and by another in a list.
-        if (sum && (!known || compare(sum.filled, known.filled) >= 0)) {
-          kept.fills = new Map(all.map((fill) => [fill.id, fill]))
-        }
-        this.review(place)
+    // Compare quantities in contracts before converting either to coins.
+    // Wait for a fill price before reporting the order. The fee can arrive later.
+    const { fills, fillsOf } = opts
+    const { news } = kept
+    const missing =
+      fills &&
+      compare(kept.total?.filled ?? ZERO, decimal(news.filled ?? 0)) < 0
+    const pause = FILLS_AFTER_MS[kept.asked]
+    if (!missing || (pause === undefined && kept.timer === undefined)) {
+      if (fills && kept.timer !== undefined) {
+        clearTimeout(kept.timer)
+        kept.timer = undefined
       }
-      fillsOf(order.market, nowId).then(then, () => then([]))
-    }, pause)
-  }
-
-  /** Whether trades are still to come that say what it filled at. */
-  private waitsForFills(
-    place: string,
-    kept: Kept,
-    order: AccountOrder,
-  ): boolean {
-    const { fills, market } = this.opts
-    if (!fills) return false
-    const of = market(kept.news.marketId) as Market
-    const sum = sumOf(kept.fills.values())
-    const added = decimal(sum ? coins(writeDecimal(sum.filled), of) : '0')
-    if (compare(added, decimal(order.filled)) >= 0) {
-      if (kept.timer) clearTimeout(kept.timer)
-      kept.timer = null
-      return false
-    }
-    if (kept.timer) return true
-    const pause = FILLS_AFTER_MS.at(kept.asked)
-    // Better an order without its price than none.
-    if (pause === undefined) return false
-    const { id } = kept.news
-    kept.timer = setTimeout(() => {
-      kept.asked++
-      const then = (): void => {
-        kept.timer = null
-        this.review(place)
+      const order = orderOf(kept, market)
+      if (!order) return
+      const words = wordsOf(order)
+      if (words !== kept.told) {
+        kept.told = words
+        opts.say(order)
       }
-      fills().then((all) => {
-        this.takeFills(
-          all.filter(({ orderId }) => orderId === id),
-          true,
-        )
-        then()
-      }, then)
+      if (
+        !fillsOf ||
+        stopped ||
+        !isOver(order.state) ||
+        order.fee ||
+        order.filled === '0'
+      )
+        return
+      market = order.market
+    }
+    if (kept.timer !== undefined || pause === undefined) return
+    kept.timer = setTimeout(async () => {
+      kept.asked++
+      try {
+        if (missing) takeFills(await fills(), true, kept)
+        else replaceFills(kept, await fillsOf!(market!, news.nowId ?? news.id))
+      } catch {
+        // The next review asks again if there are attempts left.
+      }
+      kept.timer = undefined
+      review(place)
     }, pause)
-    return true
   }
 
   // Orders nobody told us enough about
 
-  private lookUp(place: string): void {
-    if (this.lookingUp.has(place)) return
-    this.lookingUp.add(place)
-    if (this.lookingUp.size > LOOK_UPS_WAITING) forgetFirst(this.lookingUp)
-    void this.lookUpAll()
+  function lookUp(place: string): void {
+    const waiting = lookingUp
+    if (waiting) {
+      waiting.add(place)
+      if (waiting.size > LOOK_UPS_WAITING)
+        waiting.delete(waiting.keys().next().value!)
+    } else {
+      lookingUp = new Set([place])
+      void lookUpAll(lookingUp)
+    }
   }
 
-  /** One after the other, and slower while the exchange does not answer. */
-  private async lookUpAll(): Promise<void> {
-    if (this.looking) return
-    this.looking = true
-    let failed = 0
-    for (const place of this.lookingUp) {
-      if (this.stopped) return
-      this.lookingUp.delete(place)
-      const kept = this.kept.get(place)
-      const market = kept && this.opts.market(kept.news.marketId)
+  /** Look up one order at a time and wait longer after each failure. */
+  async function lookUpAll(waiting: Set<string>, failed = 0): Promise<void> {
+    for (const place of waiting) {
+      if (stopped) return
+      waiting.delete(place)
+      const kept = ordersById.get(place)
+      const market = kept && opts.market(kept.news.marketId)
       if (!kept || !market) continue
       try {
-        const found = await this.opts.order(market, kept.news.id)
+        const found = await opts.order(market, kept.news.id)
+        if (stopped) return
         const wasMissing = kept.missing > 0
         failed = 0
         kept.missing = 0
-        if (found) this.take(found)
+        if (found) take(found)
         else {
           kept.unknown++
           // It was open, is not any more, and did not trade lately.
-          if (this.opts.forgets && wasMissing) {
+          if (opts.forgets && wasMissing) {
             kept.news = addNews(kept.news, {
               ...kept.news,
               state: 'cancelled',
               updatedAt: Date.now(),
             })
           }
-          this.review(place)
+          review(place)
         }
       } catch {
+        if (stopped) return
         failed++
-        this.lookingUp.add(place)
+        waiting.add(place)
       }
-      await new Promise<void>((resolve) => {
-        const pause = LOOK_UP_EVERY_MS * 2 ** failed
-        const timer = setTimeout(
-          resolve,
-          Math.min(pause, LOOK_UP_AT_LEAST_EVERY_MS),
-        )
-        this.wake = () => {
-          clearTimeout(timer)
-          resolve()
-        }
-      })
-    }
-    this.looking = false
-  }
-
-  private forget(): void {
-    for (const [place, { news, timer }] of this.kept) {
-      if (!isOver(news.state) || timer) continue
-      this.kept.delete(place)
+      if (stopped) return
+      const pause = LOOK_UP_EVERY_MS * 2 ** failed
+      next = setTimeout(
+        () => lookUpAll(waiting, failed),
+        Math.min(pause, LOOK_UP_AT_LEAST_EVERY_MS),
+      )
       return
     }
-    forgetFirst(this.kept)
+    lookingUp = next = undefined
   }
+
+  /** Prefer the oldest finished order that is not waiting for fills. */
+  function makeRoom(): void {
+    if (mayDrop) {
+      for (const old of ordersById.values()) {
+        if (isOver(old.news.state) && old.timer === undefined) return drop(old)
+      }
+    }
+    mayDrop = false
+    drop(ordersById.values().next().value!)
+  }
+
+  function drop(kept: Kept): void {
+    clearTimeout(kept.timer)
+    if (kept.news.trigger) triggers = null
+    ordersById.delete(placeOf(kept.news.marketId, kept.news.id))
+  }
+
+  return { sending, sent, back, takeOrders, takeList, takeFills, stop }
+}
+
+function replaceFills(kept: Kept, all: Array<Fill>) {
+  // A trade may go by one number in a message and by another in a list.
+  const fills = new Map<string, Fill>()
+  for (const fill of all) fills.set(fill.id, fill)
+  const total = new Total(fills.values())
+  if (
+    !total.filled.digits ||
+    (kept.total && compare(total.filled, kept.total.filled) < 0)
+  )
+    return
+  kept.fills = fills
+  kept.total = total
 }
 
 /** Whether it was new. One that says what it cost beats one that does not. */
 function addFill(kept: Kept, fill: Fill): boolean {
-  const known = kept.fills.get(fill.id)
+  const { fills } = kept
+  const known =
+    fills instanceof Map
+      ? fills.get(fill.id)
+      : fills?.id === fill.id
+        ? fills
+        : undefined
   if (known && (known.fee || !fill.fee)) return false
-  kept.fills.set(fill.id, fill)
+  const total = (kept.total ??= new Total())
+  total.add(fill, known)
+  if (fills instanceof Map) fills.set(fill.id, fill)
+  else if (!fills || known) kept.fills = fill
+  else
+    kept.fills = new Map([
+      [fills.id, fills],
+      [fill.id, fill],
+    ])
   kept.news.updatedAt = Math.max(kept.news.updatedAt ?? 0, fill.ts)
   return true
 }
 
-export function forgetFirst(all: Map<string, unknown> | Set<string>): void {
-  all.delete(all.keys().next().value as string)
-}
-
-/** Everything about an order but the moment. */
-const wordsOf = ({ market, updatedAt: _, ...order }: AccountOrder): string =>
-  JSON.stringify([market.id, order])
+/**
+ * Everything about an order but the moment. `wholeOrder` always writes the
+ * fields in the same order, so there is no need to keep their names as well.
+ */
+const wordsOf = (order: AccountOrder): string =>
+  JSON.stringify(
+    Object.values({ ...order, market: order.market.id, updatedAt: 0 }),
+  )

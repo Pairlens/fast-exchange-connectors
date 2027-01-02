@@ -17,5 +17,9 @@ import { digest, hex } from './hmac'
 /** Enough of a hash that no two orders ever share it. */
 const DIGITS = 32
 
-export const fitId = (id: string, fits: RegExp, digits = DIGITS): string =>
-  fits.test(id) ? id : hex(digest(id)).slice(0, digits)
+// A prefix can leave less room than the exchange normally allows.
+// Check that length separately so the character rule is reusable.
+export const fitId = (id: string, fits: RegExp, limit = Infinity): string =>
+  id.length <= limit && fits.test(id)
+    ? id
+    : hex(digest(id)).slice(0, Math.min(DIGITS, limit))

@@ -144,6 +144,22 @@ describe('sortCandlesAscending', () => {
     expect(out[0].close).toBe(150)
   })
 
+  it('keeps the last write even when timestamps descend with ties', () => {
+    const input = [candle(3), candle(2, 102), candle(2, 103), candle(1)]
+    expect(sortCandlesAscending(input)).toEqual([
+      candle(1),
+      candle(2, 103),
+      candle(3),
+    ])
+  })
+
+  it('returns a fresh list for an already ordered update', () => {
+    const input = [candle(1)]
+    const sorted = sortCandlesAscending(input)
+    sorted.push(candle(2))
+    expect(input).toHaveLength(1)
+  })
+
   it('does not mutate the input array', () => {
     const input = [candle(2000), candle(1000)]
     sortCandlesAscending(input)

@@ -9,33 +9,48 @@
 const TOO_LONG = 16
 const LONG_VALUE = /([:[,]\s*)(-?\d{16,})(?=\s*[,}\]])/g
 
-/** The codes of 0 and 9. */
-const isDigit = (code: number): boolean => code >= 48 && code <= 57
+function digitAt(text: string, at: number): boolean {
+  // Unsigned subtraction also excludes characters below zero.
+  return (text.charCodeAt(at) - 48) >>> 0 < 10
+}
 
 /**
- * Whether so many digits stand in a row somewhere. They have to cover every
- * sixteenth place, so only those are looked at. Every message comes by here, and
- * in Chrome and Node a search for them takes as long as reading the message does.
+ * Every 16-digit run starting in this window includes its last character.
+ * Probe backwards in sevens to find separators quickly among prices and
+ * millisecond timestamps. Any non-digit rules out every start through it.
+ * Only a full scan can confirm a run.
  */
 export function hasLong(text: string): boolean {
   for (let at = TOO_LONG - 1; at < text.length; at += TOO_LONG) {
-    if (!isDigit(text.charCodeAt(at))) continue
-    let first = at
-    let last = at
-    while (isDigit(text.charCodeAt(first - 1))) first--
-    while (isDigit(text.charCodeAt(last + 1))) last++
-    if (last - first + 1 >= TOO_LONG) return true
+    if (!digitAt(text, at)) continue
+    if (digitAt(text, at - 7)) {
+      if (digitAt(text, at - 14)) {
+        let left = TOO_LONG - 1
+        while (digitAt(text, --at)) {
+          if (!--left) return true
+        }
+      } else at -= 14
+    } else at -= 7
   }
   return false
 }
 
 export function readJson(text: string): unknown {
-  if (!hasLong(text)) return JSON.parse(text)
+  // A quoted order number is already exact. For small replies, look for a
+  // number in a value position before paying for the global replacement.
+  if (text.length < 512 ? !/[:[,]\s*-?\d{16}/.test(text) : !hasLong(text))
+    return JSON.parse(text)
   try {
     return JSON.parse(text.replace(LONG_VALUE, '$1"$2"'))
   } catch {
-    // The number stood inside somebody's sentence. Then nothing was at stake.
-    return JSON.parse(text)
+    // A sentence can contain ":1234...," alongside a real order number.
+    // Skip entire strings, including escaped quotes, on this rare second pass.
+    return JSON.parse(
+      text.replace(
+        /"(?:[^"\\]|\\.)*"|([:[,]\s*)(-?\d{16,})(?=\s*[,}\]])/g,
+        (match, before, digits) => (digits ? `${before}"${digits}"` : match),
+      ),
+    )
   }
 }
 
@@ -47,3 +62,8 @@ export const exact = (text: string): string => `#${text}`
 
 export const writeJson = (value: unknown): string =>
   JSON.stringify(value).replace(/"#(-?\d+(?:\.\d+)?)"/g, '$1')
+
+/** A JSON string can be embedded verbatim only when it needs no escaping. */
+export function simpleJson(value: unknown): value is string {
+  return typeof value === 'string' && !/["\\\x00-\x1f\ud800-\udfff]/.test(value)
+}

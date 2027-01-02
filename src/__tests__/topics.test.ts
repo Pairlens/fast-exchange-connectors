@@ -10,6 +10,18 @@ import type { ExchangeFile, News, SocketRule } from '../format'
 let open: Exchange | null = null
 afterEach(() => open?.close())
 
+/** A slow test runner must not spend the next frame's budget for us. */
+async function inOneWindow<T>(work: () => Promise<T>): Promise<T> {
+  const now = Date.now
+  const start = now()
+  Date.now = () => start
+  try {
+    return await work()
+  } finally {
+    Date.now = now
+  }
+}
+
 function start(
   rule: Partial<SocketRule> = {},
   more: Partial<ExchangeFile> = {},
@@ -118,10 +130,12 @@ describe('topics', () => {
       perFrame: 2,
       pace: { frames: 2, perMs: 60 },
     })
-    'ABCDEF'.split('').forEach(watch)
-    await until(() => net.sockets.length > 0 && net.socket.sent.length === 2)
-    await wait(20)
-    expect(net.socket.sent).toHaveLength(2)
+    await inOneWindow(async () => {
+      'ABCDEF'.split('').forEach(watch)
+      await until(() => net.sockets.length > 0 && net.socket.sent.length === 2)
+      await wait(20)
+      expect(net.socket.sent).toHaveLength(2)
+    })
     await until(() => net.socket.sent.length === 3)
     expect(net.socket.asked).toHaveLength(6)
   })
@@ -134,13 +148,21 @@ describe('topics', () => {
         throw new Error('Nobody asks for this')
       },
     })
-    const [a, b] = [watch('A'), watch('B')]
-    await until(() => net.sockets.length > 0 && net.socket.sent.length > 0)
-    expect(net.socket.sent).toEqual(['{"join":["ticker:AUSD","ticker:BUSD"]}'])
-    // While it waits for its turn, more comes and goes. One frame says it all.
-    a.stop()
-    await wait(20)
-    watch('C')
+    const b = await inOneWindow(async () => {
+      const first = watch('A')
+      const second = watch('B')
+      await until(() => net.sockets.length > 0 && net.socket.sent.length > 0)
+      expect(net.socket.sent).toEqual([
+        '{"join":["ticker:AUSD","ticker:BUSD"]}',
+      ])
+      // While it waits for its turn, more comes and goes. One frame says it all.
+      first.stop()
+      await wait(20)
+      watch('C')
+      await wait(20)
+      expect(net.socket.sent).toHaveLength(1)
+      return second
+    })
     await until(() => net.socket.sent.length > 1)
     await wait(80)
     expect(net.socket.sent.slice(1)).toEqual([

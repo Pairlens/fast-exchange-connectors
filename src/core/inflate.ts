@@ -6,22 +6,8 @@
  * the order they came.
  */
 
-const LENGTH_BASE = [
-  3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67,
-  83, 99, 115, 131, 163, 195, 227, 258,
-]
-const LENGTH_BITS = [
-  0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5,
-  5, 5, 0,
-]
-const DISTANCE_BASE = [
-  1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769,
-  1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
-]
-const DISTANCE_BITS = [
-  0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11,
-  11, 12, 12, 13, 13,
-]
+import { fromBase64 } from './base64'
+
 /** The order in which the lengths of the length codes are written down. */
 const CODE_ORDER = [
   16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
@@ -32,7 +18,7 @@ type Codes = { counts: Uint16Array; symbols: Uint16Array }
 
 function codesFrom(lengths: Uint8Array): Codes {
   const counts = new Uint16Array(16)
-  for (const length of lengths) counts[length]++
+  for (let i = 0; i < lengths.length; i++) counts[lengths[i]]++
   counts[0] = 0
   const next = new Uint16Array(16)
   for (let i = 1; i < 16; i++) next[i] = next[i - 1] + counts[i - 1]
@@ -60,9 +46,14 @@ function fixedCodes(): { literals: Codes; distances: Codes } {
   return fixed
 }
 
+const cutOff = () => new Error('The packed frame is cut off')
+const badCode = () => new Error('The packed frame has a code nobody defined')
+
 /** `most` stops a small frame from filling the memory. */
 export function inflate(packed: Uint8Array, most = 32 << 20): Uint8Array {
-  let out = new Uint8Array(Math.max(1024, packed.length * 4))
+  const buffer = (size: number) => new Uint8Array(Math.min(size, most))
+  // Most compressed updates fit in a few hundred bytes.
+  let out = buffer(Math.max(256, packed.length * 4))
   let size = 0
   let at = 0
   let held = 0
@@ -70,7 +61,7 @@ export function inflate(packed: Uint8Array, most = 32 << 20): Uint8Array {
 
   const bits = (count: number): number => {
     while (heldBits < count) {
-      if (at >= packed.length) throw new Error('The packed frame is cut off')
+      if (at >= packed.length) throw cutOff()
       held |= packed[at++] << heldBits
       heldBits += 8
     }
@@ -80,25 +71,40 @@ export function inflate(packed: Uint8Array, most = 32 << 20): Uint8Array {
     return value
   }
 
-  const symbol = (codes: Codes): number => {
+  // Read a symbol one bit at a time from a local copy. Only write the
+  // remaining bits back once, when we know how long the symbol was.
+  const symbol = ({ counts, symbols }: Codes): number => {
+    let word = held
+    let left = heldBits
     let code = 0
-    let first = 0
     let index = 0
     for (let length = 1; length < 16; length++) {
-      code |= bits(1)
-      const count = codes.counts[length]
-      if (code - count < first) return codes.symbols[index + (code - first)]
+      if (left === 0) {
+        if (at >= packed.length) throw cutOff()
+        word = packed[at++]
+        left = 8
+      }
+      code |= word & 1
+      word >>>= 1
+      left--
+      const count = counts[length]
+      if (code < count) {
+        held = word
+        heldBits = left
+        return symbols[index + code]
+      }
       index += count
-      first = (first + count) << 1
-      code <<= 1
+      // Skip this length's codes. Each remaining prefix has two
+      // possible next bits. Count from the first code of that length.
+      code = (code - count) << 1
     }
-    throw new Error('The packed frame has a code nobody defined')
+    throw badCode()
   }
 
   const room = (more: number): void => {
     if (size + more > most) throw new Error('The packed frame is too large')
     if (size + more <= out.length) return
-    const larger = new Uint8Array(Math.max(out.length * 2, size + more))
+    const larger = buffer(Math.max(out.length * 2, size + more))
     larger.set(out)
     out = larger
   }
@@ -112,7 +118,7 @@ export function inflate(packed: Uint8Array, most = 32 << 20): Uint8Array {
       const length = packed[at] | (packed[at + 1] << 8)
       at += 4
       if (at + length > packed.length) {
-        throw new Error('The packed frame is cut off')
+        throw cutOff()
       }
       room(length)
       out.set(packed.subarray(at, at + length), size)
@@ -154,10 +160,25 @@ export function inflate(packed: Uint8Array, most = 32 << 20): Uint8Array {
         out[size++] = value
         continue
       }
-      const length = LENGTH_BASE[value - 257] + bits(LENGTH_BITS[value - 257])
+      // Lengths 3 to 10 need no extra bits. Then four codes share
+      // each width. Their low two bits select a group of 2 ** width.
+      // The last code stands for a match of exactly 258 bytes.
+      if (value > 285) throw badCode()
+      const run = value - 257
+      const width = (run >> 2) - 1
+      const length =
+        run < 8
+          ? run + 3
+          : value === 285
+            ? 258
+            : 3 + ((4 + (run & 3)) << width) + bits(width)
       const step = symbol(distances)
-      const back = DISTANCE_BASE[step] + bits(DISTANCE_BITS[step])
-      if (!(back <= size)) throw new Error('The packed frame points outside')
+      if (step >= 30) throw badCode()
+      // Distances work the same way, with two codes per width.
+      const extra = (step >> 1) - 1
+      const back =
+        step < 4 ? step + 1 : 1 + ((2 + (step & 1)) << extra) + bits(extra)
+      if (back > size) throw new Error('The packed frame points outside')
       room(length)
       for (let i = 0; i < length; i++, size++) out[size] = out[size - back]
     }
@@ -188,8 +209,5 @@ export function unzip(file: Uint8Array): string {
 
 /** Text that was packed and then written as base64, the way it travels in JSON. */
 export function unpackText(base64: string): string {
-  const raw = atob(base64)
-  const bytes = new Uint8Array(raw.length)
-  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
-  return text.decode(inflate(bytes))
+  return text.decode(inflate(fromBase64(base64)))
 }

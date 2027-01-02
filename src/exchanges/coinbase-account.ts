@@ -32,7 +32,7 @@
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { p256 } from '@noble/curves/nist.js'
 
-import { base64, bytesOf, hex } from '../core/hmac'
+import { base64url, jwtPart, bytesOf, hex } from '../core/hmac'
 import { decimal, plus, writeDecimal } from '../core/decimal'
 import { BEFORE_ED25519, bytesAfter, readPem } from '../core/pem'
 import type { ErrorKind } from '../errors'
@@ -91,9 +91,6 @@ function keyTrouble({ secret }: Key): string | null {
     : 'That is no secret of Coinbase. Theirs is a long line that ends in "==", or a text that begins with "-----BEGIN EC PRIVATE KEY-----"'
 }
 
-const forUrl = (bytes: Uint8Array): string =>
-  base64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-
 /** Good for two minutes, and for one address when it names one. */
 export function tokenFor(
   { apiKey, secret }: Key,
@@ -103,18 +100,16 @@ export function tokenFor(
   const signs = readSecret(secret)
   if (!signs) throw new Error('That is no secret of Coinbase')
   const now = Math.floor(at / 1_000)
-  const said = [
-    {
+  const said =
+    jwtPart({
       alg: signs.alg,
       typ: 'JWT',
       kid: apiKey,
       nonce: hex(crypto.getRandomValues(new Uint8Array(16))),
-    },
-    { iss: 'cdp', sub: apiKey, nbf: now, exp: now + 120, uri },
-  ]
-    .map((part) => forUrl(bytesOf(JSON.stringify(part))))
-    .join('.')
-  return `${said}.${forUrl(signs.sign(said))}`
+    }) +
+    '.' +
+    jwtPart({ iss: 'cdp', sub: apiKey, nbf: now, exp: now + 120, uri })
+  return `${said}.${base64url(signs.sign(said))}`
 }
 
 function sign(ask: Ask<unknown>, key: Key, at: number): Signature {

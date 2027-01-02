@@ -17,7 +17,7 @@
  * - Its European company has none of these. Prices are the same for everybody.
  */
 
-import { withAccount } from '../core/connect'
+import { withLeverage } from '../core/connect'
 import { TIMEFRAME_MS } from '../format'
 import {
   kucoinFuturesAccount,
@@ -49,7 +49,7 @@ import {
 import type { OlderCandle, OlderFrame } from './kucoin-shared'
 import type { ApiKey, ExchangeFile, PriceFile, News } from '../format'
 import type { Candle, FundingRate, Market, Ticker, Timeframe } from '../types'
-import type { KucoinBroker } from './kucoin-private'
+import type { KucoinBroker } from './kucoin-broker'
 
 type KucoinContract = {
   symbol: string
@@ -300,7 +300,7 @@ export const kucoinFuturesPrices: PriceFile = {
 }
 
 export const kucoinFutures: ExchangeFile<ApiKey | 'passphrase', KucoinBroker> =
-  /* @__PURE__ */ withAccount(kucoinFuturesPrices, () => ({
+  /* @__PURE__ */ withLeverage(kucoinFuturesPrices, () => ({
     account: kucoinFuturesAccount,
     sockets: {
       ...kucoinFuturesAccountSocket,

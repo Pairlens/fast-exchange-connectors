@@ -7,7 +7,8 @@
  * coins and a perpetual.
  */
 
-import { decimal, writeDecimal } from '../core/decimal'
+import { fields } from '../core/query'
+import { above0, level, candle } from '../core/rows'
 import { isEuropean } from '../core/europe'
 import type {
   Ask,
@@ -18,7 +19,7 @@ import type {
   SocketRule,
   Where,
 } from '../format'
-import type { Candle, Level, Market, Side, Ticker, Trade } from '../types'
+import type { Candle, Market, Side, Ticker, Trade } from '../types'
 
 /** What a request is about, in its own word for it. */
 export type Category = 'spot' | 'linear'
@@ -94,7 +95,11 @@ export function hostOf(category: Category, { region, paper }: Where): string {
 export const restOf =
   (category: Category) =>
   (where: Where): string =>
-    `https://api${where.paper ? '-' : '.'}${hostOf(category, where)}`
+    where.paper
+      ? 'https://api-testnet.bybit.com'
+      : category === 'spot' && where.region && isEuropean(where.region)
+        ? 'https://api.bybit.eu'
+        : 'https://api.bybit.com'
 
 export const socketOf =
   (category: Category, path: string) =>
@@ -109,10 +114,7 @@ export const BUDGET: ExchangeFile['budget'] = { weight: 500, perMs: 5_000 }
 export type Fields = Record<string, string | number | undefined>
 
 const query = (path: string, about: Fields): string =>
-  `/v5${path}?${Object.entries(about)
-    .filter(([, value]) => value !== undefined)
-    .map(([name, value]) => `${name}=${encodeURIComponent(String(value))}`)
-    .join('&')
+  `/v5${path}?${fields(about)
     // Words in a row, as its manual writes them. The signature is of this text.
     .replaceAll('%2C', ',')}`
 
@@ -154,23 +156,12 @@ export const pages = <T>(
 
 // Reading
 
-export const plain = (text: string): string => writeDecimal(decimal(text))
+export { plain } from '../core/decimal'
 
-/** Zero and nothing at all are both how it says that there is none. */
-export const above0 = (text: string | undefined): number | null =>
-  Number(text) > 0 ? Number(text) : null
+export { above0 }
 
 export const sideOf = (side: BybitSide): Side =>
   side === 'Buy' ? 'buy' : 'sell'
-
-const candle = (raw: BybitCandle): Candle => ({
-  ts: Number(raw[0]),
-  open: Number(raw[1]),
-  high: Number(raw[2]),
-  low: Number(raw[3]),
-  close: Number(raw[4]),
-  volume: Number(raw[5]),
-})
 
 const candleNews = (raw: BybitCandleNews): Candle => ({
   ts: raw.start,
@@ -197,43 +188,39 @@ const tradeNews = (raw: BybitTradeNews): Trade => ({
   ts: raw.T,
 })
 
-const number = (text: string): number => Number(text)
-const TICKER: Partial<
-  Record<keyof BybitTicker, [keyof Ticker, (text: string) => number | null]>
-> = {
-  lastPrice: ['last', number],
-  bid1Price: ['bid', above0],
-  ask1Price: ['ask', above0],
-  highPrice24h: ['high24h', above0],
-  lowPrice24h: ['low24h', above0],
-  volume24h: ['volume24h', number],
-  turnover24h: ['quoteVolume24h', number],
-  // A share of one: -0.0123 is 1.23% down.
-  price24hPcnt: [
+/** Read the same fields on each frame without rebuilding a list of entries. */
+const TICKER: Array<
+  [keyof BybitTicker, keyof Ticker, (text: string) => number | null]
+> = [
+  ['lastPrice', 'last', Number],
+  ['bid1Price', 'bid', above0],
+  ['ask1Price', 'ask', above0],
+  ['highPrice24h', 'high24h', above0],
+  ['lowPrice24h', 'low24h', above0],
+  ['volume24h', 'volume24h', Number],
+  ['turnover24h', 'quoteVolume24h', Number],
+  // A share of one. A value of -0.0123 is 1.23% down.
+  [
+    'price24hPcnt',
     'change24h',
-    (text) => Number((number(text) * 100).toFixed(6)),
+    (text) => Number((Number(text) * 100).toFixed(6)),
   ],
-  markPrice: ['mark', above0],
-  indexPrice: ['index', above0],
-  fundingRate: ['funding', number],
-  // `openInterest` counts what is held twice, once for each side.
-  singleOpenInterest: ['openInterest', number],
-}
+  ['markPrice', 'mark', above0],
+  ['indexPrice', 'index', above0],
+  ['fundingRate', 'funding', Number],
+  // The other field, openInterest, counts both sides.
+  ['singleOpenInterest', 'openInterest', Number],
+]
 
 /** Only what it says: the stream of a future leaves out what has not changed. */
 export function ticker(raw: Partial<BybitTicker>, at: number): Partial<Ticker> {
   const found: Partial<Ticker> = { ts: at }
-  for (const [name, [as, read]] of Object.entries(TICKER)) {
-    const text = raw[name as keyof BybitTicker]
+  for (const [name, as, read] of TICKER) {
+    const text = raw[name]
     if (text !== undefined && text !== '') found[as] = read(text) as number
   }
   return found
 }
-
-const level = ([price, size]: [string, string]): Level => [
-  Number(price),
-  Number(size),
-]
 
 const LEVELS = 200
 
@@ -288,7 +275,8 @@ function news({ topic: on = '', type, data, ts }: BybitFrame): Array<News> {
       return [{ on, ticker: ticker(data, ts as number) }]
     case 'orderbook':
       if (depth === '1') {
-        const [bid, ask] = [data.b, data.a].map((side) => above0(side[0]?.[0]))
+        const bid = above0(data.b[0]?.[0])
+        const ask = above0(data.a[0]?.[0])
         return [{ on, ticker: { bid, ask, ts } }]
       }
       return [{ on, book: book(data, type === 'snapshot', ts) }]
@@ -366,7 +354,7 @@ export function reads(category: Category) {
           limit,
           end: before === null ? undefined : before - 1,
         },
-        ({ list }) => list.map(candle),
+        ({ list }: { list: Array<BybitCandle> }) => list.map(candle),
       ),
     watchCandles: (market, every) => ({
       topics: [topicOf(`kline.${TIMEFRAMES[every]}`, market)],

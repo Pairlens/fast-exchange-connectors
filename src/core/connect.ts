@@ -10,8 +10,17 @@
  */
 
 import { isExchangeError } from '../errors'
-import { createAccount } from './account'
+import { walk, worstFromBook, notPassed } from './order'
+import {
+  createAccount,
+  margin,
+  orderFills,
+  say,
+  look,
+  type AccountTools,
+} from './account'
 import { askAll, inTurn } from './asker'
+import { forgetKey } from './hmac'
 import { createLater } from './later'
 import { fullBook } from './watch'
 import type { ErrorKind, ExchangeError, Trouble } from '../errors'
@@ -19,6 +28,7 @@ import type {
   AccountFile,
   Ask,
   ExchangeFile,
+  Signature,
   SocketRule,
   Topic,
   Where,
@@ -67,14 +77,11 @@ export type OpenAccount = (
   onClose: () => void,
 ) => Account
 
-export const openAccount: OpenAccount = (
-  host,
-  rules,
-  { key: given, region },
-  onClose,
-) => {
-  const { file, network, where, kinds, ask, onError } = host
-  const { trouble, broken, unreadable } = host
+const openAccount: (
+  tools: AccountTools,
+  ...args: Parameters<OpenAccount>
+) => Account = (tools, host, rules, { key: given, region }, onClose) => {
+  const { file, network, where, ask, trouble, unreadable } = host
   const checked = (one: Key): Key => {
     const missing = rules.keyFields.find((field) => !one[field])
     const wrong = missing
@@ -89,20 +96,31 @@ export const openAccount: OpenAccount = (
 
   /** Its own country does not move when somebody goes on a trip. */
   const home: Where = region === undefined ? where : { ...where, region }
+  let closed = false
   let lastMoment = 0
   const moment = () => (lastMoment = Math.max(Date.now(), lastMoment + 1))
   // Without the reason, which could have the key in it.
   const cannotSign = () =>
     trouble('key', `This key for ${file.name} cannot sign`, { unsent: true })
-  const sign: Signer = async (question) => {
+  const finishSign = (signed?: Signature): Signature => {
+    // An earlier request can still be waiting for its budget at close.
+    if (closed) forgetKey(key)
+    if (!signed) throw cannotSign()
+    return signed
+  }
+  const failSign = () => finishSign()
+  const sign: Signer = (question) => {
     const barred = network.isWebPage && rules.needsApp?.(home)
     if (barred) {
       throw trouble('needs-app', `${file.name} lets no web page into ${barred}`)
     }
     try {
-      return await rules.sign(question, key, moment(), home)
+      const sent = rules.sign(question, key, moment(), home)
+      return 'then' in sent
+        ? Promise.resolve(sent).then(finishSign, failSign)
+        : finishSign(sent)
     } catch {
-      throw cannotSign()
+      return failSign()
     }
   }
   const signIn = (rule: SocketRule): string => {
@@ -114,24 +132,22 @@ export const openAccount: OpenAccount = (
   }
   /** What the exchange said of a key it does not want to see again so soon. */
   let wrongKey: { error: ExchangeError; until: number } | null = null
-  const askWithKey: Asker = async (question, by) => {
-    if (by && wrongKey && Date.now() < wrongKey.until) throw wrongKey.error
-    try {
-      return await ask(question, by)
-    } catch (error) {
-      if (isExchangeError(error) && error.kind === 'key') {
-        const { retryAfterMs } = error
-        if (retryAfterMs) {
-          wrongKey = { error, until: Date.now() + retryAfterMs }
-        }
-      }
-      throw error
+  const remember = (error: unknown): never => {
+    if (isExchangeError(error) && error.kind === 'key' && error.retryAfterMs) {
+      wrongKey = { error, until: Date.now() + error.retryAfterMs }
     }
+    throw error
   }
+  const askWithKey: Asker = (question, by) =>
+    by && wrongKey && Date.now() < wrongKey.until
+      ? Promise.reject(wrongKey.error)
+      : ask(question, by).catch(remember)
   const own = new Map<string, TopicPool>()
-  const asks = rules.inTurn ? inTurn(askWithKey) : askWithKey
+  const asks = rules.inTurn ? tools.inTurn!(askWithKey) : askWithKey
   const mode = where.paper ? 'paper' : 'live'
   const end = (): void => {
+    closed = true
+    forgetKey(key)
     onClose()
     for (const each of own.values()) {
       each.close()
@@ -144,24 +160,17 @@ export const openAccount: OpenAccount = (
       throw trouble('refused', `${file.name} takes no paper order from here`)
     }
     return createAccount({
-      name: file.name,
+      tools,
+      host,
       file: of,
       key,
       where: home,
       mode,
-      kinds,
       ask: asks,
-      refusal: (answer) => file.refusal?.(200, answer) ?? null,
       sign,
-      trouble,
-      broken,
-      named: host.named,
-      isAskedEach: file.outcomes !== undefined,
-      find: host.find,
       book: async (of, levels = 1) =>
         fullBook(await ask({ ...file.book(of), urgent: true }), of, levels),
       pool: host.poolIn(own, home, { ask: asks, sign, signIn }),
-      onError,
       onClose: end,
     })
   }
@@ -169,21 +178,27 @@ export const openAccount: OpenAccount = (
   const isOther = otherKind?.is(home) ?? false
   const ofKind = (other: boolean) =>
     other && otherKind ? otherKind.file : rules
-  const askFor = async (): Promise<Key> => {
-    if (typeof given !== 'function') return key
-    try {
-      return checked(await given())
-    } catch (error) {
-      if (isExchangeError(error)) throw error
-      throw trouble(
-        'key',
-        error instanceof Error ? error.message : String(error),
-        { cause: error },
-      )
+  const isClear = typeof isOther === 'boolean'
+  if (!isLater && isClear && !ofKind(isOther).about)
+    return open(ofKind(isOther))
+
+  return createLater(host, mode, end, async () => {
+    if (isLater) {
+      // A previous attempt can have signed a request before it failed.
+      forgetKey(key)
+      try {
+        key = checked(await given())
+      } catch (error) {
+        if (isExchangeError(error)) throw error
+        throw trouble(
+          'key',
+          error instanceof Error ? error.message : String(error),
+          { cause: error },
+        )
+      }
     }
-  }
-  /** Asks what its requests have to repeat, each with what was said before. */
-  const learn = async (of: AccountFile): Promise<void> => {
+    const of = ofKind(isClear ? isOther : await asks(isOther, sign))
+    // Each request may need what the previous one found out.
     for (const about of of.about ?? []) {
       const question = about(key)
       if (!question) continue
@@ -192,26 +207,11 @@ export const openAccount: OpenAccount = (
         ? askAll(one, question, unreadable)
         : one(question))
       if (typeof said === 'string') throw trouble('no-account', said)
+      forgetKey(key)
       key = { ...key, ...said }
     }
-  }
-  const isClear = typeof isOther === 'boolean'
-  return isLater || !isClear || ofKind(isOther).about
-    ? createLater({
-        mode,
-        open: async () => {
-          key = await askFor()
-          const of = ofKind(isClear ? isOther : await asks(isOther, sign))
-          await learn(of)
-          return open(of)
-        },
-        closed: () => trouble('closed', 'This account was closed'),
-        onError,
-        odd: (cause) =>
-          trouble('refused', `${file.name} was not asked`, { cause }),
-        onClose: end,
-      })
-    : open(ofKind(isOther))
+    return open(of)
+  })
 }
 
 type WithAccount<KeyField extends string, BrokerField extends string> = {
@@ -226,6 +226,7 @@ type WithAccount<KeyField extends string, BrokerField extends string> = {
  * An exchange that somebody can trade at: its prices, and what it takes to have
  * an account there. That comes as a function, so a bundler sees that nothing
  * happens here and leaves all of it out of an app that asks for prices only.
+ * @internal
  */
 export const withAccount = <
   KeyField extends string,
@@ -233,11 +234,13 @@ export const withAccount = <
 >(
   prices: ExchangeFile<any, any>,
   accounts: () => WithAccount<KeyField, BrokerField>,
+  tools: AccountTools = {},
 ): ExchangeFile<KeyField, BrokerField> => {
   const { account, sockets, atPractice } = accounts()
+  const open = openAccount.bind(null, tools)
   const opened = (rules: AccountFile<KeyField, BrokerField>) => ({
     ...rules,
-    open: openAccount,
+    open,
   })
   return {
     ...prices,
@@ -253,3 +256,34 @@ export const withAccount = <
       : {}),
   }
 }
+
+/** Keep the rules for changing margin out of a spot-only page.
+ * @internal
+ */
+export const withLeverage = <
+  KeyField extends string,
+  BrokerField extends string,
+>(
+  prices: ExchangeFile<any, any>,
+  accounts: () => WithAccount<KeyField, BrokerField>,
+  tools?: AccountTools,
+): ExchangeFile<KeyField, BrokerField> =>
+  withAccount(prices, accounts, { ...tools, margin })
+
+/** A custom account file can use either kind of socket and all book checks. */
+export const withAllTools = <
+  KeyField extends string,
+  BrokerField extends string,
+>(
+  prices: ExchangeFile<any, any>,
+  accounts: () => WithAccount<KeyField, BrokerField>,
+): ExchangeFile<KeyField, BrokerField> =>
+  withLeverage(prices, accounts, {
+    say,
+    look,
+    walk,
+    worstFromBook,
+    notPassed,
+    inTurn,
+    orderFills,
+  })

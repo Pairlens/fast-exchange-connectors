@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 /** Requests: the budget, the no in each of its forms, and what it lists. */
 import { describe, expect, it } from 'bun:test'
+import { inTurn } from '../core/asker'
 import { createExchange } from '../core/exchange'
 import { isExchangeError } from '../errors'
 import { FakeNet, keptList, market, pretend, until, wait } from './pretend'
@@ -304,6 +305,44 @@ describe('a list in pages', () => {
 })
 
 describe('a request', () => {
+  it('lets orders pass a read and waits for every order before the next signed read', async () => {
+    const first = Promise.withResolvers<void>()
+    const order = Promise.withResolvers<void>()
+    const cancel = Promise.withResolvers<void>()
+    const sent: Array<string> = []
+    const ask = inTurn(async ({ to, read }) => {
+      sent.push(to)
+      if (to === '/balances') await first.promise
+      if (to === '/order') await order.promise
+      if (to === '/cancel') await cancel.promise
+      return read(to)
+    })
+    const send = (to: string, urgent?: true) =>
+      ask(
+        { to, signed: true, urgent, read: (text: string) => text },
+        async () => ({ to }),
+      )
+
+    const balances = send('/balances').catch((error) => error)
+    await until(() => sent.length === 1)
+    const positions = send('/positions')
+    const placed = send('/order', true).catch((error) => error)
+    const cancelled = send('/cancel', true)
+    expect(sent).toEqual(['/balances', '/order', '/cancel'])
+
+    const lost = new Error('No answer')
+    first.reject(lost)
+    expect(await balances).toBe(lost)
+    order.reject(lost)
+    expect(await placed).toBe(lost)
+    await wait(0)
+    expect(sent).not.toContain('/positions')
+    cancel.resolve()
+    expect(await cancelled).toBe('/cancel')
+    expect(await positions).toBe('/positions')
+    expect(sent).toEqual(['/balances', '/order', '/cancel', '/positions'])
+  })
+
   it('goes out once when it is asked twice at the same time', async () => {
     const { net, exchange } = start()
     net.answer('AUSD', { bids: [[1, 1]], asks: [] })
@@ -441,6 +480,101 @@ describe('what it lists', () => {
       null,
     ])
     expect(net.asked).toHaveLength(1)
+  })
+
+  it('prefers exact names and keeps list order for ties, including perpetuals', async () => {
+    const perp = market('AA', { kind: 'perp', settle: 'USD', id: 'perp' })
+    const mixed = market('aA', { id: 'mixed' })
+    const exact = market('AA', { id: 'exact' })
+    const list = [perp, mixed, exact, market('AA', { id: 'last' })]
+    const { exchange } = start({}, { markets: keptList(pretend(), list) })
+    const asked = { base: 'AA', quote: 'USD' }
+    expect(await exchange.market(asked)).toBe(exact)
+    expect(await exchange.market({ ...asked, base: 'aa' })).toBe(mixed)
+    expect(await exchange.market({ ...asked, settle: 'usd' })).toBe(perp)
+    // Neither the saved list nor an array handed out for display owns the index.
+    list.length = 0
+    const displayed = await exchange.markets()
+    displayed.reverse()
+    displayed.pop()
+    expect(await exchange.market(asked)).toBe(exact)
+    expect(await exchange.markets()).toHaveLength(4)
+    exchange.close()
+  })
+
+  it('keeps spot and settlement distinct before and after indexing a long list', async () => {
+    const perp = market('AA', { kind: 'perp', settle: 'USD', id: 'perp' })
+    const spot = market('AA')
+    const many = Array.from({ length: 50 }, (_, i) => market('A' + i))
+    const { exchange } = start(
+      {},
+      { markets: keptList(pretend(), [perp, spot, ...many]) },
+    )
+    const name = { base: 'AA', quote: 'USD' }
+    for (let pass = 0; pass < 2; pass++) {
+      expect(await exchange.market({ ...name, settle: 'USD' })).toBe(perp)
+      expect(await exchange.market(name)).toBe(spot)
+      expect(await exchange.market(name)).toBe(spot)
+      for (const item of many)
+        expect(await exchange.market({ base: item.base, quote: 'USD' })).toBe(
+          item,
+        )
+    }
+    exchange.close()
+  })
+
+  it('uses the replacement list for both names and ticker contract sizes', async () => {
+    const price = { id: 'AUSD', ticker: { last: 12, volume24h: 10 } }
+    const { net, exchange } = start(
+      {
+        tickers: () => ({ asks: [], read: () => [price] }),
+      },
+      {
+        markets: keptList(pretend(), [market('A')], {
+          at: Date.now() - 120_000,
+        }),
+        onMarkets: ({ list }) => {
+          list.length = 0
+        },
+      },
+    )
+    expect((await exchange.tickers()).get('AUSD')?.volume24h).toBe(10)
+    expect((await exchange.market(name)).contractSize).toBe(1)
+    net.answer('/markets', [market('A', { contractSize: 0.1 }), market('B')])
+    await exchange.market({ ...name, base: 'B' })
+    expect((await exchange.market(name)).contractSize).toBe(0.1)
+    expect((await exchange.tickers()).get('AUSD')?.volume24h).toBe(1)
+    exchange.close()
+  })
+
+  it('starts no socket if the exchange closed while looking for a market', async () => {
+    const { net, exchange } = start()
+    const { promise, resolve } = Promise.withResolvers<Array<Market>>()
+    net.answer('/markets', () => promise)
+    exchange.watchBook(name, () => {})
+    await until(() => net.asked.length > 0)
+    exchange.close()
+    resolve([market('A')])
+    await wait(10)
+    expect(net.sockets).toHaveLength(0)
+  })
+
+  it('stops a pending watch even when the market lookup fails late', async () => {
+    const { net, exchange } = start()
+    const { promise, reject } = Promise.withResolvers<Array<Market>>()
+    net.answer('/markets', () => promise)
+    const states: Array<string> = []
+    exchange.watchBook(
+      name,
+      () => {},
+      (state) => states.push(state.is),
+    )
+    await until(() => net.asked.length > 0)
+    exchange.close()
+    reject(new Error('offline'))
+    await wait(10)
+    expect(states).toEqual(['starting'])
+    expect(net.sockets).toHaveLength(0)
   })
 
   it('may still be on its way out of a storage', async () => {

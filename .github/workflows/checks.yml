@@ -23,8 +23,13 @@ jobs:
       - run: bun run format:check
       - run: bun run typecheck
       - run: bun run test
+      - name: Test benchmark scoring and failure detection
+        run: node --test scripts/competition/check-*.mjs
       - run: bun run build
       - name: Lint published package shape
         run: bun run lint:package
-      - name: Install the packed package somewhere else and use it
-        run: bun run smoke
+      - name: Test the installed JavaScript and compare browser bundles with 0.2.3
+        run: |
+          previous="$RUNNER_TEMP/previous"
+          npm install --prefix "$previous" --ignore-scripts --no-save --no-audit --no-fund @pairlens/fast-exchange-connectors@0.2.3
+          bun run smoke --test-built --max-growth-percent 10 "$previous/node_modules/@pairlens/fast-exchange-connectors/dist"

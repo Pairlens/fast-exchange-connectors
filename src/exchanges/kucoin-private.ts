@@ -12,9 +12,9 @@
  * account only, and its own address. Prices come from the other one for all.
  */
 
-import { decimal, divide, writeDecimal } from '../core/decimal'
+import { decimal, quotient } from '../core/decimal'
 import { isEuropean } from '../core/europe'
-import { base64, hmacSha256 } from '../core/hmac'
+import { base64, signSha256 } from '../core/hmac'
 import { fitId } from '../core/own-id'
 import { kindOf } from '../core/trigger'
 import {
@@ -38,11 +38,11 @@ import type {
 } from '../format'
 import type { Broker, Key, OrderState } from '../types'
 import type { Fields, OlderFrame } from './kucoin-shared'
+import type { KucoinBroker } from './kucoin-broker'
 
 const HOST_EUROPE = 'https://api.kucoin.eu'
 
-const seal = (key: Key, words: string): string =>
-  base64(hmacSha256(key.secret, words))
+const seal = (key: Key, words: string): string => base64(signSha256(key, words))
 
 /** Who this is, for something that says `words` at that moment. */
 const badge = (key: Key, at: number, words: string) => ({
@@ -51,12 +51,6 @@ const badge = (key: Key, at: number, words: string) => ({
   timestamp: String(at),
   passphrase: seal(key, key.passphrase),
 })
-
-/**
- * The tag it gave somebody, the name that goes with it, and the key that proves
- * whose tag it is. Coins and futures have a set each.
- */
-export type KucoinBroker = 'partner' | 'name' | 'key'
 
 const markedBy = (broker: Broker, key: Key, at: number) => ({
   'KC-API-PARTNER': broker.partner,
@@ -140,8 +134,13 @@ export const ownPages = <T>(
       const page = Number(data[names.page])
       return page < Number(data[names.last]) ? to(page + 1) : null
     },
-    read: (pages: Array<{ data: { items: Array<any> | null } }>) =>
-      pages.flatMap(({ data }) => (data.items ?? []).map(read)),
+    read: (pages: Array<{ data: { items: Array<any> | null } }>) => {
+      const all: Array<T> = []
+      pages.forEach(({ data }) =>
+        data.items?.forEach((item) => all.push(read(item))),
+      )
+      return all
+    },
   }
 }
 
@@ -171,7 +170,7 @@ export const averageOf = (
   size: string | null | undefined,
 ): string | null =>
   money && size && above0(money) && above0(size)
-    ? writeDecimal(divide(decimal(money), decimal(size), PLACES))
+    ? quotient(decimal(money), decimal(size), PLACES)
     : null
 
 export const priceIf = (type: string, price: string | null | undefined) =>

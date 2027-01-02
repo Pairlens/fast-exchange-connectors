@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Juan Ignacio Molina Estrada
+// SPDX-License-Identifier: MIT
 // What somebody gets who installs the package.
 //
 // Packs it exactly as npm would publish it, and in a project of its own:
@@ -8,14 +10,33 @@
 //      much of it a web page has to load.
 //   4. Reads its declarations, and the examples of the README, with each major
 //      version of TypeScript that people still build with.
+//   5. With --test-built, runs the test suite against the installed JavaScript.
 
+import { checkSigners } from './check-signers.mjs'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
-import { brotliCompressSync } from 'node:zlib'
+import {
+  browserOptions,
+  browserPages,
+  fitsBudget,
+  sizesOf,
+} from './browser-pages.mjs'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
+const { values, positionals, maxGrowth } = browserOptions(
+  process.argv.slice(2),
+  {
+    'test-built': { type: 'boolean' },
+  },
+)
+const [reference] = positionals
+if (positionals.length > 1 || (maxGrowth !== undefined && !reference))
+  throw new Error(
+    'Usage: smoke [--test-built] [[--max-growth-percent N] reference-dist]',
+  )
 const { name, exports: entries } = JSON.parse(
   fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'),
 )
@@ -58,7 +79,9 @@ function install() {
   }
   const extra = files.filter((file) => /^src\/|__tests__/.test(file))
   if (extra.length > 0) throw new Error(`It ships ${extra.join(', ')}`)
-  log(`${files.length} files, ${Math.round(info.size / 1024)} KB packed`)
+  log(
+    `${files.length} files, ${info.size} bytes packed, ${info.unpackedSize} unpacked`,
+  )
 
   fs.writeFileSync(
     inWork('package.json'),
@@ -67,7 +90,7 @@ function install() {
       type: 'module',
       dependencies: { [name]: `file:${inWork(info.filename)}` },
       devDependencies: {
-        esbuild: '^0.28.0',
+        esbuild: '0.28.2',
         ...Object.fromEntries(
           Object.entries(TYPESCRIPT).map(([alias, range]) => [
             alias,
@@ -83,8 +106,23 @@ function install() {
 function load() {
   fs.writeFileSync(
     inWork('load.mjs'),
-    `for (const path of ${JSON.stringify(paths)}) {
-  if (Object.keys(await import(path)).length === 0 && !path.endsWith('/format')) {
+    `import assert from 'node:assert/strict'
+const root = new URL('./node_modules/${name}/', import.meta.url)
+const entries = ${JSON.stringify(entries)}
+for (const path of ${JSON.stringify(paths)}) {
+  const entry = entries['.' + path.slice(${name.length})]
+  const actual = await import(path)
+  assert.equal(import.meta.resolve(path), new URL(entry.node, root).href)
+  const original = await import(new URL(entry.default, root))
+  const keys = Object.keys(actual)
+  assert.deepEqual(keys, Object.keys(original), path)
+  for (const key of keys) {
+    assert.equal(typeof actual[key], typeof original[key], path + ' ' + key)
+    if (typeof original[key] !== 'function') continue
+    assert.equal(actual[key].name, original[key].name, path + ' ' + key)
+    assert.equal(actual[key].length, original[key].length, path + ' ' + key)
+  }
+  if (keys.length === 0 && !path.endsWith('/format')) {
     throw new Error(path + ' has nothing in it')
   }
 }
@@ -136,32 +174,128 @@ const stop = exchange.watchBook({ base: 'BTC', quote: 'USDC' }, (heard) => {
   log('A book arrives in Node')
 }
 
+// Use the release budget for the built-in OKX checks. Pin esbuild in
+// the consumer project so a change of minifier does not move the goalposts.
+const sizesIn023 = {
+  okxPrices: [55132, 21215, 19232],
+  okx: [100385, 38602, 34665],
+}
+
 function bundle() {
-  for (const [file, code] of Object.entries({
-    'one.js': `import { createExchange } from '${name}'
-import { hyperliquid } from '${name}/hyperliquid'
-console.log(createExchange(hyperliquid))`,
-    'all.js': paths
+  const { buildSync } = createRequire(inWork('package.json'))('esbuild')
+  function measure(contents, alias) {
+    const { outputFiles, metafile } = buildSync({
+      absWorkingDir: work,
+      stdin: { contents, resolveDir: work },
+      platform: 'browser',
+      format: 'esm',
+      bundle: true,
+      minify: true,
+      metafile: true,
+      write: false,
+      alias,
+    })
+    const bytes = outputFiles[0].contents
+    const sizes = sizesOf(bytes)
+    const included = Object.entries(Object.values(metafile.outputs)[0].inputs)
+      .filter(([, value]) => value.bytesInOutput > 0)
+      .map(([source]) => source)
+    return { sizes, included }
+  }
+
+  // With a second checkout's dist directory, build the same pages against
+  // both releases. A normal smoke run checks the representative imports.
+  // An explicit reference without a percentage still requires shrinkage.
+  const budget = reference ? maxGrowth : 10
+  if (budget !== undefined)
+    log(`Each browser size may grow by at most ${budget}%.`)
+  // Only compare like for like. Adding a new exchange should not make
+  // the old package fail to resolve an import it never offered.
+  const manifest = reference && path.resolve(reference, '..', 'package.json')
+  const earlier =
+    manifest && fs.existsSync(manifest)
+      ? JSON.parse(fs.readFileSync(manifest, 'utf8')).exports
+      : undefined
+  const shared = earlier
+    ? Object.fromEntries(
+        Object.entries(earlier).filter(([key]) => entries[key]?.default),
+      )
+    : entries
+  const aliases =
+    reference &&
+    Object.fromEntries(
+      Object.entries(shared)
+        .filter(([, entry]) => entry.default)
+        .map(([key, entry]) => [
+          name + key.slice(1),
+          path.resolve(reference, path.relative('./dist', entry.default)),
+        ]),
+    )
+  if (aliases && !aliases[name])
+    throw new Error('The reference has no root import')
+  const failures = []
+  function check(label, code, prices = false, reader = false) {
+    const { sizes, included } = measure(code)
+    const previous = aliases && !reader && measure(code, aliases).sizes
+    const [minified, gzip, brotli] = sizes
+    const change = previous ? ` (previously ${previous.join(', ')})` : ''
+    log(
+      `${label} uses ${minified} bytes minified, ${gzip} with gzip and ${brotli} with Brotli${change}`,
+    )
+
+    for (const limit of [sizesIn023[label], previous]) {
+      if (limit && !fitsBudget(sizes, limit, budget)) {
+        failures.push(label)
+        break
+      }
+    }
+    // Check the installed JavaScript as well as the TypeScript in prices-only.test.
+    if (prices) {
+      const accounts =
+        /core\/(account|connect|encoding|hmac|node-hmac|later|names|order|order-keeper)\.js$|@noble\//
+      const live = /core\/(session|socket|pool|wake|traded|asked)\.js$/
+      const extra = included.filter(
+        (source) => accounts.test(source) || (reader && live.test(source)),
+      )
+      if (extra.length)
+        throw new Error(label + ' still includes ' + extra.join(', '))
+    }
+  }
+  const pages = [...browserPages(name, shared)]
+  for (const { symbol, page } of pages) {
+    if (symbol === 'okx')
+      check('okxReader', page('okxPrices', 'createMarketReader'), true, true)
+    if (reference || symbol === 'okx')
+      check(symbol + 'Prices', page(symbol + 'Prices'), true)
+    if (reference || symbol === 'okx' || symbol === 'hyperliquid')
+      check(symbol, page(symbol))
+  }
+  if (maxGrowth !== undefined) {
+    for (const prices of [true, false]) {
+      const code = pages
+        .map(({ symbol, page }, i) =>
+          page(prices ? symbol + 'Prices' : symbol, 'createExchange', i === 0),
+        )
+        .join('\n')
+      check(prices ? 'full prices' : 'full trading', code, prices)
+    }
+  }
+  check(
+    'all',
+    (aliases ? Object.keys(aliases) : paths)
       .map(
         (entry, at) =>
           `import * as e${at} from '${entry}'\nconsole.log(e${at})`,
       )
       .join('\n'),
-  })) {
-    fs.writeFileSync(inWork(file), code)
-    const out = inWork(`bundled-${file}`)
-    run('npx', [
-      'esbuild',
-      file,
-      '--bundle',
-      '--minify',
-      '--format=esm',
-      '--platform=browser',
-      `--outfile=${out}`,
-    ])
-    const size = brotliCompressSync(fs.readFileSync(out)).length
-    log(`${file}: ${Math.round(size / 1024)} KB for a web page (brotli)`)
-  }
+  )
+  if (failures.length)
+    throw new Error(
+      (budget === undefined
+        ? 'One or more measurements failed to shrink for '
+        : `Browser sizes exceeded the ${budget}% growth limit for `) +
+        failures.join(', '),
+    )
 }
 
 /** An example that goes on from the first one, with what it takes from there. */
@@ -230,12 +364,43 @@ function readTypes() {
   )
 }
 
+/** Only the tests come from the checkout. Their relative imports must land
+ * on the JavaScript that left the build, including the code inside the core. */
+function testBuilt() {
+  const installed = inWork(path.join('node_modules', name))
+  const cwd = inWork('tests')
+  fs.cpSync(path.join(installed, 'dist'), path.join(cwd, 'src'), {
+    recursive: true,
+    filter: (file) => !file.endsWith('.d.ts'),
+  })
+  // Let the package's private imports and the tests' relative imports
+  // resolve to the very same modules, including their key state.
+  fs.mkdirSync(path.join(cwd, 'dist'))
+  fs.symlinkSync(
+    path.join(cwd, 'src/core'),
+    path.join(cwd, 'dist/core'),
+    'junction',
+  )
+  for (const file of ['package.json', 'README.md'])
+    fs.copyFileSync(path.join(installed, file), path.join(cwd, file))
+  for (const dir of ['src/__tests__', 'scripts/nightly'])
+    fs.cpSync(path.join(ROOT, dir), path.join(cwd, dir), { recursive: true })
+  log('Testing the installed JavaScript')
+  execFileSync('bun', ['test', '--parallel', '--reporter=dots'], {
+    cwd,
+    stdio: 'inherit',
+  })
+}
+
 try {
   install()
   load()
+  await checkSigners(inWork(path.join('node_modules', name, 'dist')))
+  log('The Node signer matches the portable signer')
   stream()
   bundle()
   readTypes()
+  if (values['test-built']) testBuilt()
   fs.rmSync(work, { recursive: true, force: true })
 } catch (error) {
   console.error(`[smoke] failed in ${work}\n${error.message}`)

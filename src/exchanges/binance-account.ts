@@ -18,10 +18,11 @@
  *   browser, because Binance does not say that it may come.
  */
 
-import { decimal, divide, plus, writeDecimal } from '../core/decimal'
-import { hex, hmacSha256 } from '../core/hmac'
+import { AMOUNT, decimal, plus, quotient, writeDecimal } from '../core/decimal'
+import { signHex } from '../core/hmac'
 import {
   above0,
+  named,
   act,
   own,
   broker,
@@ -39,7 +40,6 @@ import type {
   News,
   OrderNews,
   OrderOut,
-  Placed,
   SocketRule,
   Trigger,
 } from '../format'
@@ -98,10 +98,26 @@ function triggerOf(type: string, at: string): Trigger | null {
   return type.startsWith('TAKE_PROFIT') ? { kind: 'target', price } : null
 }
 
-const averageOf = (money: string, coins: string): string | null =>
-  above0(coins) && above0(money)
-    ? writeDecimal(divide(decimal(money), decimal(coins), PLACES))
-    : null
+// The filled quantity also sets the average price. Read it only once.
+function placed(
+  raw: Pick<BinanceOrder, 'executedQty' | 'cummulativeQuoteQty' | 'orderId'>,
+) {
+  const { executedQty, cummulativeQuoteQty, orderId } = raw
+  if (executedQty === '0') return { id: String(orderId), filled: '0' }
+  const size = decimal(executedQty)
+  const id = String(orderId)
+  const filled =
+    typeof executedQty === 'string' && AMOUNT.test(executedQty)
+      ? executedQty
+      : writeDecimal(size)
+  return above0(executedQty) && above0(cummulativeQuoteQty)
+    ? {
+        id,
+        filled,
+        averagePrice: quotient(decimal(cummulativeQuoteQty), size, PLACES),
+      }
+    : { id, filled }
+}
 
 /** What both ways of telling an order have in common. */
 function order(
@@ -121,10 +137,10 @@ function order(
 ): Omit<OrderNews, 'ownId'> {
   const { type } = raw
   const isMarket = !type.includes('LIMIT')
-  const filled = plain(raw.executedQty)
+  const { id, filled, averagePrice } = placed(raw)
   const trigger = triggerOf(type, raw.stopPrice)
   return {
-    id: String(raw.orderId),
+    id,
     marketId: raw.symbol,
     side: sideOf(raw.side),
     type: isMarket ? 'market' : 'limit',
@@ -134,7 +150,7 @@ function order(
     // One in money has no size in coins until it has bought some.
     size: above0(raw.origQty) ? plain(raw.origQty) : filled,
     filled,
-    averagePrice: averageOf(raw.cummulativeQuoteQty, raw.executedQty),
+    averagePrice: averagePrice ?? null,
     reduceOnly: false,
     wholePosition: false,
     state: stateOf(raw.status),
@@ -201,7 +217,7 @@ type BinanceAnswer = {
 }
 
 const request = (id: string, method: string, params?: object): string =>
-  JSON.stringify({ id, method, ...(params ? { params } : {}) })
+  JSON.stringify({ id, method, params })
 
 /** What it says by itself. The rest of it is about money, and we ask for that. */
 function event(raw: { e: string }): Array<News> {
@@ -237,7 +253,7 @@ export const accountSocket: SocketRule = {
     return request(SIGN_IN, 'userDataStream.subscribe.signature', {
       apiKey: key.apiKey,
       timestamp: at,
-      signature: hex(hmacSha256(key.secret, said)),
+      signature: signHex(key, said),
     })
   },
   // Being let in is listening already. The answer to this says that it works.
@@ -262,31 +278,30 @@ export const accountSocket: SocketRule = {
 
 // Orders
 
+// Both endpoints return the same list, under different request budgets.
+function orders(
+  path: string,
+  fields: { symbol?: string; limit?: number },
+  weight: number,
+) {
+  return {
+    asks: [own(path, fields, weight, (all: BinanceOrder[]) => all.map(listed))],
+    read: ([all]: [Array<OrderNews>]) => all,
+  }
+}
+
 const ORDER = '/api/v3/order'
+const cancelled = () => {}
 
 /** The target of a pair, next to the stop that has our id as it is. */
 const TARGET = '-t'
 const PAIR = '-p'
 
-const TYPES = {
-  stop: { market: 'STOP_LOSS', limit: 'STOP_LOSS_LIMIT' },
-  target: { market: 'TAKE_PROFIT', limit: 'TAKE_PROFIT_LIMIT' },
-} as const
-
-function placed(raw: BinanceOrder): Placed {
-  const averagePrice = averageOf(raw.cummulativeQuoteQty, raw.executedQty)
-  return {
-    id: String(raw.orderId),
-    filled: plain(raw.executedQty),
-    ...(averagePrice ? { averagePrice } : {}),
-  }
-}
-
 function placePair(out: OrderOut, trigger: Trigger, other: Trigger) {
-  const [stop, target] =
-    trigger.kind === 'stop' ? [trigger, other] : [other, trigger]
-  const isSale = out.side === 'sell'
-  const [at, limit] = isSale ? ['below', 'above'] : ['above', 'below']
+  const stop = trigger.kind === 'stop' ? trigger : other
+  const target = trigger.kind === 'target' ? trigger : other
+  const at = out.side === 'sell' ? 'below' : 'above'
+  const limit = at === 'below' ? 'above' : 'below'
   return act(
     'POST',
     '/api/v3/orderList/oco',
@@ -327,55 +342,47 @@ export const binanceAccount: AccountFile<ApiKey, 'code'> = {
     const { trigger, otherTrigger, type } = out
     if (trigger && otherTrigger) return placePair(out, trigger, otherTrigger)
     const isLimit = type === 'limit'
-    return act(
-      'POST',
-      ORDER,
-      {
-        symbol: out.market.id,
-        side: out.side.toUpperCase(),
-        type: trigger
-          ? TYPES[trigger.kind][type]
-          : out.postOnly
-            ? 'LIMIT_MAKER'
-            : type.toUpperCase(),
-        timeInForce: isLimit && !out.postOnly ? 'GTC' : undefined,
-        [out.isMoney ? 'quoteOrderQty' : 'quantity']: out.size,
-        price: isLimit && out.price !== null ? out.price : undefined,
-        stopPrice: trigger?.price,
-        newClientOrderId: out.id,
-        newOrderRespType: 'RESULT',
-      },
-      placed,
-    )
+    const kind = trigger
+      ? (trigger.kind === 'stop' ? 'STOP_LOSS' : 'TAKE_PROFIT') +
+        (isLimit ? '_LIMIT' : '')
+      : out.postOnly
+        ? 'LIMIT_MAKER'
+        : isLimit
+          ? 'LIMIT'
+          : 'MARKET'
+    // Size and prices are canonical decimals. Escape both identifiers.
+    const side = out.side === 'buy' ? 'BUY' : 'SELL'
+    let to = `${ORDER}?${named(out.market.id)}&side=${side}&type=${kind}`
+    if (isLimit && !out.postOnly) to += '&timeInForce=GTC'
+    to += (out.isMoney ? '&quoteOrderQty=' : '&quantity=') + out.size
+    if (isLimit && out.price !== null) to += '&price=' + out.price
+    if (trigger) to += '&stopPrice=' + trigger.price
+    to += `&newClientOrderId=${encodeURIComponent(out.id)}&newOrderRespType=RESULT`
+    return act('POST', to, null, placed)
   },
   cancel: ({ id: symbol }, id) => [
-    act('DELETE', ORDER, { symbol, orderId: id }, () => {}),
+    act(
+      'DELETE',
+      ORDER + '?' + named(symbol) + '&orderId=' + encodeURIComponent(id),
+      null,
+      cancelled,
+    ),
   ],
+  cancelOwn: ({ id: symbol }, origClientOrderId) =>
+    act('DELETE', ORDER, { symbol, origClientOrderId }, () => {}),
   order: ({ id: symbol }, which) => [
     own(
       ORDER,
-      {
-        symbol,
-        ...('id' in which
-          ? { orderId: which.id }
-          : { origClientOrderId: which.ownId }),
-      },
+      'id' in which
+        ? { symbol, orderId: which.id }
+        : { symbol, origClientOrderId: which.ownId },
       4,
       listed,
     ),
   ],
-  openOrders: () => ({
-    asks: [own('/api/v3/openOrders', {}, 80, (all) => all.map(listed))],
-    read: ([all]: [Array<OrderNews>]) => all,
-  }),
-  pastOrdersOf: ({ id: symbol }) => ({
-    asks: [
-      own('/api/v3/allOrders', { symbol, limit: 100 }, 20, (all) =>
-        all.map(listed),
-      ),
-    ],
-    read: ([all]: [Array<OrderNews>]) => all,
-  }),
+  openOrders: () => orders('/api/v3/openOrders', {}, 80),
+  pastOrdersOf: ({ id: symbol }) =>
+    orders('/api/v3/allOrders', { symbol, limit: 100 }, 20),
   watch: () => [{ name: ACCOUNT, ask: null, socket: 'account' }],
 
   balances: () => ({
